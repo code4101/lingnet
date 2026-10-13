@@ -1,0 +1,291 @@
+"""Codex 本机对话：codex exec --json 驱动本机 Codex，会话即 Codex 自身的会话记录（~/.codex/sessions）。
+
+与 Codex 桌面应用（ChatGPT.app）共用会话：桌面应用里的会话在这里能看到、能接着聊，反之亦然。
+exec 是非交互模式，没有逐项审批，权限由沙箱模式决定；事件按条目（item）推送，没有逐字输出。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import mimetypes
+import shlex
+from pathlib import Path
+from typing import Any
+
+from lingnet.runtime.codex import codex_command, codex_env
+
+from .base import ChatBackend, ChatError, Run, with_file_note
+
+CODEX_HOME = Path.home() / ".codex"
+SHELL_PREFIXES = (["/bin/zsh", "-lc"], ["/bin/bash", "-lc"], ["bash", "-lc"], ["zsh", "-lc"])
+
+
+# ---------- 条目归一化：实时事件（snake_case）与历史记录（CamelCase）转成同一种 item ----------
+
+def _snake(name: str) -> str:
+    return "".join(f"_{c.lower()}" if c.isupper() else c for c in name).lstrip("_")
+
+
+def _command_text(command: Any) -> str:
+    if isinstance(command, list):
+        for prefix in SHELL_PREFIXES:
+            if command[:2] == prefix and len(command) == 3:
+                return command[2]
+        return shlex.join(command)
+    text = str(command or "")
+    for prefix in SHELL_PREFIXES:
+        head = f"{prefix[0]} {prefix[1]} "
+        if text.startswith(head):
+            rest = text[len(head):]
+            try:
+                return shlex.split(rest)[0] if rest.startswith(("'", '"')) else rest
+            except ValueError:
+                return rest
+    return text
+
+
+def _texts(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and "text" in part)
+
+
+def _local_image(path: str) -> dict[str, Any]:
+    file = Path(path)
+    if not file.is_file():
+        return {"kind": "user", "text": "[图片]"}
+    media_type = mimetypes.guess_type(file.name)[0] or "image/png"
+    return {"kind": "image", "src": f"data:{media_type};base64,{base64.b64encode(file.read_bytes()).decode()}"}
+
+
+def _tool(item: dict[str, Any], name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "tool", "id": item.get("id") or "", "name": name, "input": tool_input}
+
+
+def _result(item: dict[str, Any], content: str, is_error: bool) -> dict[str, Any]:
+    return {"kind": "tool_result", "tool_use_id": item.get("id") or "", "content": content, "is_error": is_error}
+
+
+def tool_call(item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """工具类条目 → (工具调用, 结果)；还在进行中的条目结果为 None。不是工具类返回 None。"""
+    kind = _snake(item.get("type") or "")
+    finished = item.get("status") not in ("in_progress", None) or kind == "web_search"
+    if kind == "command_execution":
+        exit_code = item.get("exit_code")
+        return (_tool(item, "Bash", {"command": _command_text(item.get("command"))}),
+                _result(item, item.get("aggregated_output") or "", exit_code not in (0, None) or item.get("status") == "failed")
+                if finished else None)
+    if kind == "file_change":
+        changes = item.get("changes") or {}
+        pairs = ([(path, (change or {}).get("type", "update")) for path, change in changes.items()]
+                 if isinstance(changes, dict) else [(c.get("path", ""), c.get("kind", "update")) for c in changes])
+        summary = "\n".join(f"{kind_} {path}" for path, kind_ in pairs)
+        return (_tool(item, "FileChange", {"file_path": ", ".join(path for path, _ in pairs), "changes": summary}),
+                _result(item, item.get("stdout") or summary, item.get("status") == "failed") if finished else None)
+    if kind == "mcp_tool_call":
+        result = item.get("result") or {}
+        text = _texts(result.get("content")) if isinstance(result, dict) else str(result)
+        error = item.get("error")
+        return (_tool(item, f"mcp__{item.get('server')}__{item.get('tool')}", item.get("arguments") or {}),
+                _result(item, text or str((error or {}).get("message") or ""),
+                        bool(error) or item.get("status") == "failed" or bool(result.get("isError")))
+                if finished else None)
+    if kind == "web_search" or (kind == "extension" and item.get("kind") == "web.search"):
+        return _tool(item, "WebSearch", {"query": item.get("query") or ""}), _result(item, "", False)
+    if kind == "todo_list":
+        todos = [{"content": t.get("text", ""), "status": "completed" if t.get("completed") else "pending"}
+                 for t in item.get("items") or []]
+        return _tool(item, "TodoWrite", {"todos": todos}), _result(item, "", False)
+    return None
+
+
+def message_items(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """消息类条目（用户、回复、思考）。"""
+    kind = _snake(item.get("type") or "")
+    if kind == "user_message":
+        items = []
+        for part in item.get("content") or []:
+            if part.get("type") == "text" and part.get("text", "").strip():
+                items.append({"kind": "user", "text": part["text"].strip()})
+            elif part.get("type") == "local_image":
+                items.append(_local_image(part.get("path", "")))
+            elif part.get("type") == "image" and str(part.get("image_url") or part.get("url") or "").startswith("data:"):
+                items.append({"kind": "image", "src": part.get("image_url") or part.get("url")})
+        return items
+    if kind == "agent_message":
+        text = item.get("text") if "text" in item else _texts(item.get("content"))
+        return [{"kind": "text", "text": text}] if (text or "").strip() else []
+    if kind == "reasoning":
+        text = item.get("text") or "\n\n".join(item.get("summary_text") or [])
+        return [{"kind": "thinking", "text": text}] if text.strip() else []
+    return []
+
+
+# ---------- 运行 ----------
+
+class CodexRun(Run):
+    backend: CodexChat
+
+    def __init__(self, *args: Any):
+        super().__init__(*args)
+        self.proc: asyncio.subprocess.Process | None = None
+
+    async def execute(self) -> None:
+        executable = self.backend.executable() or "codex"
+        node = self.backend.node
+        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id,
+                                mcp_servers=node.mcp_servers(node.new_trace()),
+                                images=[a["path"] for a in self.attachments if a["kind"] == "image"])
+        self.proc = await asyncio.create_subprocess_exec(
+            *node.platform.resolve_command(command), cwd=self.backend.session_cwd(self.session_id),
+            env=codex_env(executable), limit=16 * 1024 * 1024, **node.platform.popen_kwargs(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.proc.stdin.write(with_file_note(self.prompt, self.attachments).encode("utf-8"))
+        await self.proc.stdin.drain()
+        self.proc.stdin.close()
+        started: set[str] = set()
+        failed = False
+        async for raw in self.proc.stdout:
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            failed = self.handle(event, started) or failed
+        stderr = (await self.proc.stderr.read()).decode("utf-8", "replace")
+        code = await self.proc.wait()
+        if code and not failed and code > 0:
+            self.emit({"type": "error", "message": f"Codex 退出码 {code}：{stderr.strip()[-500:]}"})
+
+    def handle(self, event: dict[str, Any], started: set[str]) -> bool:
+        kind = event.get("type")
+        if kind == "thread.started":
+            self.session_id = event.get("thread_id") or self.session_id
+            self.emit({"type": "session", "session_id": self.session_id, "permission_mode": self.permission_mode})
+        elif kind in ("item.started", "item.completed"):
+            item = event.get("item") or {}
+            call = tool_call(item)
+            if call:
+                tool, result = call
+                items = [] if item.get("id") in started else [tool]
+                started.add(item.get("id"))
+                if kind == "item.completed" and result:
+                    items.append(result)
+                if items:
+                    self.emit({"type": "items", "items": items})
+            elif kind == "item.completed":
+                if _snake(item.get("type") or "") == "error":
+                    self.emit({"type": "error", "message": item.get("message") or "Codex 出错"})
+                elif items := message_items(item):
+                    self.emit({"type": "items", "items": items})
+        elif kind == "turn.completed":
+            usage = event.get("usage") or {}
+            self.emit({"type": "result", "is_error": False, "subtype": "success", "result": None,
+                       "duration_ms": 0, "num_turns": 1, "total_cost_usd": None,
+                       "tokens": {"input": usage.get("input_tokens"), "output": usage.get("output_tokens")}})
+        elif kind in ("turn.failed", "error"):
+            message = (event.get("error") or {}).get("message") or event.get("message") or "Codex 执行失败"
+            self.emit({"type": "error", "message": message})
+            return True
+        return False
+
+    async def stop(self) -> bool:
+        if not self.proc or self.proc.returncode is not None:
+            return False
+        self.proc.terminate()
+        try:
+            await asyncio.wait_for(self.proc.wait(), 3)
+        except asyncio.TimeoutError:
+            self.backend.node.platform.kill_tree(self.proc.pid)
+            self.proc.kill()
+        self.emit({"type": "error", "message": "已停止"})
+        return True
+
+
+class CodexChat(ChatBackend):
+    id = "codex"
+    label = "Codex"
+    executable_name = "codex"
+    permission_modes = {"read-only": "只读", "workspace-write": "可写工作区", "danger-full-access": "完全访问"}
+    default_mode = "danger-full-access"
+    run_class = CodexRun
+
+    def _files(self) -> dict[str, Path]:
+        """会话 id → 记录文件；文件名形如 rollout-<时间>-<id>.jsonl。"""
+        files = sorted((CODEX_HOME / "sessions").glob("**/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return {path.stem[-36:]: path for path in files}
+
+    def _names(self) -> dict[str, str]:
+        names: dict[str, str] = {}
+        try:
+            for line in (CODEX_HOME / "session_index.jsonl").read_text(encoding="utf-8").splitlines():
+                entry = json.loads(line)
+                names[entry.get("id")] = entry.get("thread_name") or ""
+        except (OSError, json.JSONDecodeError):
+            pass
+        return names
+
+    @staticmethod
+    def _peek(path: Path) -> tuple[str, str]:
+        """读出会话的工作目录和第一句用户输入（没有命名的会话用它当标题）。"""
+        cwd, first = "", ""
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                payload = record.get("payload") or {}
+                if record.get("type") == "session_meta":
+                    cwd = payload.get("cwd") or ""
+                elif payload.get("type") == "item_completed" and (payload.get("item") or {}).get("type") == "UserMessage":
+                    first = next((i["text"] for i in message_items(payload["item"]) if i["kind"] == "user"), "")
+                    break
+        return cwd, first
+
+    def session_cwd(self, session_id: str | None) -> str:
+        """续接时回到会话原来的工作目录（桌面应用的会话各有各的目录），新会话用节点的工作目录。"""
+        path = self._files().get(session_id or "")
+        cwd = self._peek(path)[0] if path else ""
+        return cwd if cwd and Path(cwd).is_dir() else self.workdir()
+
+    def sessions(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        active, names = self.active_runs(), self._names()
+        result = []
+        # 只读当前这一页会话文件的开头；其余文件只取修改时间排序。
+        for session_id, path in list(self._files().items())[offset:offset + limit]:
+            cwd, first = self._peek(path)
+            result.append({"session_id": session_id, "title": names.get(session_id) or first[:80] or session_id,
+                           "last_modified": int(path.stat().st_mtime * 1000), "git_branch": None, "cwd": cwd,
+                           "active_run_id": active.get(session_id)})
+        return result
+
+    def session_items(self, session_id: str) -> list[dict[str, Any]]:
+        path = self._files().get(session_id)
+        if path is None:
+            raise FileNotFoundError(session_id)
+        items: list[dict[str, Any]] = []
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                payload = record.get("payload") or {}
+                if record.get("type") != "event_msg" or payload.get("type") != "item_completed":
+                    continue
+                item = payload.get("item") or {}
+                call = tool_call(item)
+                items.extend([part for part in call if part] if call else message_items(item))
+        return items
+
+    def remove_session(self, session_id: str) -> None:
+        self.ensure_idle(session_id)
+        if session_id not in self._files():
+            raise FileNotFoundError(session_id)
+        executable = self.executable() or "codex"
+        # 非交互环境下 codex delete 必须带 --force（无法确认提示）。
+        proc = self.node.platform.run([executable, "delete", "--force", session_id], env=codex_env(executable), timeout=30)
+        if proc.returncode:
+            raise ChatError(f"删除失败：{(proc.stderr or proc.stdout).strip()[-300:]}")

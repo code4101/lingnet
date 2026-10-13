@@ -1,0 +1,61 @@
+<script setup lang="ts">
+import { provide, ref, type PropType } from 'vue'
+
+import { API_KEY, createApi, type HttpClient } from './api'
+import ChatHub from './chat/ChatHub.vue'
+import CollabPanel from './CollabPanel.vue'
+import NodePanel from './NodePanel.vue'
+
+/** 灵网页面：宿主传入自己的 http 客户端与鉴权头即可嵌入。 */
+// axios 实例本身是函数，运行时类型要同时允许 Function。
+const props = defineProps({
+  http: { type: [Object, Function] as PropType<HttpClient>, required: true },
+  authHeaders: { type: Function as PropType<() => Record<string, string>>, required: true },
+  apiRoot: { type: String, default: undefined },
+})
+provide(API_KEY, createApi(props))
+
+type Tab = 'chat' | 'collab' | 'node'
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'chat', label: '本机对话' }, { key: 'collab', label: '设备协作' }, { key: 'node', label: '节点与设备' },
+]
+const TAB_KEY = 'lingnet:tab'
+function readTab(): Tab {
+  try { return (localStorage.getItem(TAB_KEY) as Tab) || 'chat' } catch { return 'chat' }
+}
+const tab = ref<Tab>(readTab())
+const visited = ref(new Set<Tab>([tab.value]))
+
+function select(next: Tab) {
+  tab.value = next
+  visited.value.add(next)
+  try { localStorage.setItem(TAB_KEY, next) } catch { /* 隐私模式下忽略 */ }
+}
+</script>
+
+<template>
+  <div class="lingnet">
+    <nav>
+      <button v-for="t in TABS" :key="t.key" class="tab" :class="{ active: tab === t.key }" @click="select(t.key)">{{ t.label }}</button>
+    </nav>
+    <div class="body">
+      <!-- 切换标签时保留各页状态（对话流、轮询），首次打开才挂载。 -->
+      <ChatHub v-if="visited.has('chat')" v-show="tab === 'chat'" />
+      <CollabPanel v-if="visited.has('collab')" v-show="tab === 'collab'" />
+      <div v-show="tab === 'node'" class="scroll">
+        <NodePanel />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.lingnet { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f5f7fa; }
+nav { display: flex; align-items: center; gap: 4px; height: 44px; flex: none; padding: 0 12px; background: #fff; border-bottom: 1px solid #e4e7ed; }
+.tab { border: 0; background: transparent; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; color: #606266; }
+.tab:hover { background: #f0f2f5; }
+.tab.active { background: #ecf5ff; color: #409eff; font-weight: 600; }
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.body > * { flex: 1; min-height: 0; }
+.scroll { overflow-y: auto; }
+</style>

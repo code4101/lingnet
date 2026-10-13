@@ -1,0 +1,362 @@
+"""灵网 HTTP 接口。
+
+- 节点接口（其他设备调用）：凭本节点访问令牌，路径与字段同 device-agent v1，旧实现（CodeYun）可直接对接。
+- 管理接口 /admin（本机的人使用）：由宿主的管理员鉴权，含节点配置、对端名录、向任意节点发消息、本机对话。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from lingnet.chat import ChatBackend, ChatError
+from lingnet.chat.base import save_upload
+from lingnet.errors import LingnetError, PeerError
+from lingnet.node import Node
+from lingnet.roles import ROLES
+from lingnet.runtime import RUNTIMES, RuntimeError_, create_runtime
+
+SELF = "self"
+
+
+class Requester(BaseModel):
+    kind: Literal["device", "user", "system"] = "device"
+    id: str = ""
+    display_name: str = ""
+
+
+class TurnRequest(BaseModel):
+    requester: Requester = Field(default_factory=Requester)
+    request_type: Literal["ask", "diagnose", "delegate", "repair"] = "ask"
+    instruction: str
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionCreateRequest(TurnRequest):
+    title: Optional[str] = None
+
+
+class NodeUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    display_name: Optional[str] = None
+    public_url: Optional[str] = None
+    role: Optional[str] = None
+    role_notes: Optional[str] = None
+    device_role: Optional[str] = None
+    local_context: Optional[str] = None
+    responsibilities: Optional[str] = None
+    runtime: Optional[str] = None
+    model: Optional[str] = None
+    permission_mode: Optional[str] = None
+    cwd: Optional[str] = None
+    timeout_seconds: Optional[int] = None
+    notify: Optional[bool] = None
+
+
+class PeerCreate(BaseModel):
+    connection: str = ""
+    url: str = ""
+    token: str = ""
+    name: str = ""
+    notes: str = ""
+
+
+class PeerUpdate(BaseModel):
+    name: Optional[str] = None
+    url: Optional[str] = None
+    token: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class Message(BaseModel):
+    instruction: str = Field(min_length=1)
+    request_type: Literal["ask", "diagnose", "delegate", "repair"] = "ask"
+    title: Optional[str] = None
+
+
+class Attachment(BaseModel):
+    path: str
+    name: str = ""
+    media_type: str = ""
+
+
+class ChatRunRequest(BaseModel):
+    prompt: str = Field(default="", max_length=200_000)
+    session_id: Optional[str] = None
+    permission_mode: Optional[str] = None
+    attachments: list[Attachment] = Field(default_factory=list, max_length=20)
+
+
+class PermissionAnswer(BaseModel):
+    allow: bool
+    message: str = ""
+    interrupt: bool = False
+    updated_input: Optional[dict[str, Any]] = None
+
+
+def _call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc).strip("'\"")) from exc
+    except (LingnetError, RuntimeError_) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except PeerError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+def peer_router(node: Node) -> APIRouter:
+    def require_token(authorization: str = Header(""), x_device_token: str = Header("")):
+        scheme, _, bearer = authorization.partition(" ")
+        token = bearer.strip() if scheme.lower() == "bearer" else ""
+        if not (node.check_token(token) or node.check_token(x_device_token.strip())):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "灵网令牌无效",
+                                headers={"WWW-Authenticate": "Bearer"})
+
+    router = APIRouter(dependencies=[Depends(require_token)])
+
+    @router.get("/manifest")
+    def manifest():
+        return node.manifest()
+
+    @router.get("/config")
+    def get_config():
+        return node.public_config()
+
+    @router.put("/config")
+    def put_config():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "请在本机的灵网配置页修改")
+
+    @router.get("/sessions")
+    def list_sessions(limit: int = Query(30, ge=1, le=200)):
+        return {"items": node.list_sessions(limit)}
+
+    @router.post("/sessions")
+    def create_session(payload: SessionCreateRequest):
+        return _call(node.create_session, requester=payload.requester.model_dump(), request_type=payload.request_type,
+                     instruction=payload.instruction, context=payload.context, title=payload.title)
+
+    @router.get("/sessions/{session_id}")
+    def session_detail(session_id: str):
+        return _call(node.session_detail, session_id)
+
+    @router.post("/sessions/{session_id}/turns")
+    def append_turn(session_id: str, payload: TurnRequest):
+        return _call(node.append_turn, session_id, requester=payload.requester.model_dump(),
+                     request_type=payload.request_type, instruction=payload.instruction, context=payload.context)
+
+    @router.get("/turns/{turn_id}")
+    def get_turn(turn_id: str):
+        return _call(node.get_turn, turn_id)
+
+    return router
+
+
+def admin_router(node: Node, chats: dict[str, ChatBackend]) -> APIRouter:
+    router = APIRouter(dependencies=[Depends(node.host.admin_dependency())])
+
+    def node_view() -> dict[str, Any]:
+        config = node.config()
+        runtime = _call(create_runtime, config["runtime"], node.platform)
+        return {"config": config, "endpoint": node.endpoint(config), "connection": node.connection_string(config),
+                "display_name": node.display_name(config), "status": node.manifest()["status"],
+                "platform": node.platform.describe(), "host": node.host.name, "runtime": runtime.describe(),
+                "runtimes": [{"id": key, "label": cls.label} for key, cls in RUNTIMES.items()],
+                "roles": [{"id": role.id, "label": role.label, "duty": role.duty} for role in ROLES.values()]}
+
+    @router.get("/node")
+    def get_node():
+        return node_view()
+
+    @router.put("/node")
+    def update_node(payload: NodeUpdate):
+        _call(node.save_config, payload.model_dump(exclude_none=True))
+        return node_view()
+
+    @router.post("/node/token")
+    def regenerate_token():
+        node.config_store.regenerate_token()
+        return node_view()
+
+    # ---------- 对端名录 ----------
+
+    @router.get("/peers")
+    def list_peers():
+        return node.config_store.peers()
+
+    @router.post("/peers")
+    def add_peer(payload: PeerCreate):
+        return _call(node.add_peer, **payload.model_dump())
+
+    @router.put("/peers/{peer_id}")
+    def update_peer(peer_id: str, payload: PeerUpdate):
+        _call(node.config_store.update_peer, peer_id, payload.model_dump(exclude_none=True))
+        return _call(node.check_peer, peer_id)
+
+    @router.post("/peers/{peer_id}/check")
+    def check_peer(peer_id: str):
+        return _call(node.check_peer, peer_id)
+
+    @router.delete("/peers/{peer_id}")
+    def delete_peer(peer_id: str):
+        _call(node.config_store.delete_peer, peer_id)
+        return {"ok": True}
+
+    # ---------- 协作：target 为 self（本节点）或对端 id ----------
+
+    def client(target: str):
+        return _call(node.peer_client, _call(node.config_store.peer, target))
+
+    def human() -> dict[str, Any]:
+        return node.requester("user", f"{node.host.name} 管理员")
+
+    @router.get("/targets/{target}/sessions")
+    def target_sessions(target: str, limit: int = Query(30, ge=1, le=200)):
+        if target == SELF:
+            return node.list_sessions(limit)
+        return _call(client(target).list_sessions, limit)
+
+    @router.get("/targets/{target}/sessions/{session_id}")
+    def target_session(target: str, session_id: str):
+        if target == SELF:
+            return _call(node.session_detail, session_id)
+        return _call(client(target).get_session, session_id)
+
+    @router.get("/targets/{target}/turns/{turn_id}")
+    def target_turn(target: str, turn_id: str):
+        if target == SELF:
+            return _call(node.get_turn, turn_id)
+        return _call(client(target).get_turn, turn_id)
+
+    @router.post("/targets/{target}/sessions")
+    def target_new_session(target: str, payload: Message):
+        if target == SELF:
+            session = _call(node.create_session, requester=human(), request_type=payload.request_type,
+                            instruction=payload.instruction, context={}, title=payload.title)
+            return session["turns"][0]
+        return _call(node.send_to_peer, target, instruction=payload.instruction, request_type=payload.request_type,
+                     title=payload.title, requester=human())
+
+    @router.post("/targets/{target}/sessions/{session_id}/turns")
+    def target_append(target: str, session_id: str, payload: Message):
+        if target == SELF:
+            return _call(node.append_turn, session_id, requester=human(), request_type=payload.request_type,
+                         instruction=payload.instruction, context={})
+        return _call(node.send_to_peer, target, instruction=payload.instruction, request_type=payload.request_type,
+                     session_id=session_id, requester=human())
+
+    # ---------- 本机对话：ai 为 claude-code、codex 等，各自的会话互不混合 ----------
+
+    def backend(ai: str) -> ChatBackend:
+        if ai not in chats:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"本机没有这个 AI：{ai}")
+        return chats[ai]
+
+    def get_run(ai: str, run_id: str):
+        try:
+            return backend(ai).get_run(run_id)
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    @router.get("/chat")
+    def chat_backends():
+        return [chat.info() for chat in chats.values()]
+
+    @router.post("/chat/uploads")
+    async def chat_upload(files: list[UploadFile] = File(...)):
+        """粘贴、拖入或选择的文件先存到本节点上传目录，发送时作为附件引用。"""
+        directory = next(iter(chats.values())).uploads_dir()
+        saved = []
+        for upload in files:
+            try:
+                saved.append(save_upload(directory, upload.filename or "", upload.content_type or "", await upload.read()))
+            except ChatError as exc:
+                raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
+        return saved
+
+    @router.get("/chat/{ai}/sessions")
+    def chat_sessions(ai: str, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+        # 多取一条判断是否还有下一页。
+        page = backend(ai).sessions(limit + 1, offset)
+        return {"items": page[:limit], "has_more": len(page) > limit}
+
+    @router.get("/chat/{ai}/sessions/{session_id}/messages")
+    def chat_messages(ai: str, session_id: str, limit: int = Query(default=200, ge=1, le=2000),
+                      before: Optional[int] = Query(default=None, ge=0)):
+        """从末尾往前分页：默认返回最近 limit 条；before 为上一页的 start，取它之前的 limit 条。"""
+        try:
+            items = backend(ai).session_items(session_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "会话不存在") from exc
+        end = len(items) if before is None else min(before, len(items))
+        start = max(0, end - limit)
+        # 不把工具结果和它的工具调用拆到两页。
+        while start > 0 and items[start].get("kind") == "tool_result":
+            start -= 1
+        return {"items": items[start:end], "start": start, "total": len(items)}
+
+    @router.delete("/chat/{ai}/sessions/{session_id}")
+    def chat_delete(ai: str, session_id: str):
+        try:
+            backend(ai).remove_session(session_id)
+        except ChatError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "会话不存在") from exc
+        return {"ok": True}
+
+    @router.get("/chat/{ai}/runs")
+    def chat_runs(ai: str):
+        return [run.summary() for run in backend(ai).runs.values() if not run.done]
+
+    @router.post("/chat/{ai}/runs")
+    async def chat_start(ai: str, payload: ChatRunRequest):
+        try:
+            if not payload.prompt.strip() and not payload.attachments:
+                raise ChatError("消息不能为空")
+            run = backend(ai).start_run(payload.prompt, payload.session_id, payload.permission_mode,
+                                        [a.model_dump() for a in payload.attachments])
+        except ChatError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        return run.summary()
+
+    @router.get("/chat/{ai}/runs/{run_id}/events")
+    async def chat_events(ai: str, run_id: str, request: Request, after: int = Query(default=0, ge=0)):
+        run = get_run(ai, run_id)
+
+        async def stream():
+            cursor = after
+            while not await request.is_disconnected():
+                await run.wait(cursor, timeout=15)
+                if len(run.events) <= cursor:
+                    if run.done:
+                        return
+                    yield ": ping\n\n"
+                    continue
+                for event in run.events[cursor:]:
+                    yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+                cursor = len(run.events)
+                if run.done:
+                    return
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @router.post("/chat/{ai}/runs/{run_id}/interrupt")
+    async def chat_interrupt(ai: str, run_id: str):
+        await get_run(ai, run_id).interrupt()
+        return {"ok": True}
+
+    @router.post("/chat/{ai}/runs/{run_id}/permissions/{request_id}")
+    def chat_permission(ai: str, run_id: str, request_id: str, payload: PermissionAnswer):
+        try:
+            get_run(ai, run_id).answer(request_id, payload.model_dump())
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return {"ok": True}
+
+    return router

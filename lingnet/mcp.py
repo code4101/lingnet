@@ -1,0 +1,149 @@
+"""灵网 MCP 服务（stdio）：把“联系其他设备”的能力交给本机 AI 运行时，令牌只在本进程内使用。
+
+由节点在启动运行时时拉起：python -m lingnet.mcp --data-dir <灵网数据目录>；
+环境变量 LINGNET_TRACE 携带当前调用链，向外发出的请求跳数加一。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from lingnet.config import ConfigStore
+from lingnet.errors import PeerError
+from lingnet.peers import PeerClient
+
+SERVER_INFO = {"name": "lingnet", "version": "0.1"}
+DEFAULT_PROTOCOL = "2025-06-18"
+TRACE_KEY = "_lingnet"
+
+TOOLS = [
+    {
+        "name": "list_peers",
+        "description": "列出灵网中已连接的其他设备（名称、职责、状态），决定该找谁。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ask_peer",
+        "description": "向另一台设备的 AI 主体发消息并等待它的执行报告。对方看不到你的上下文，指令要自成一体："
+                       "写清目标、具体路径、期望结果。追问时传 session_id 接续同一会话。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "peer": {"type": "string", "description": "设备名称或 id（见 list_peers）"},
+                "instruction": {"type": "string"},
+                "request_type": {"type": "string", "enum": ["ask", "diagnose", "delegate", "repair"],
+                                 "description": "只读询问 ask，排查 diagnose，委托修改 delegate，修复 repair"},
+                "session_id": {"type": "string", "description": "接续已有会话时填写"},
+                "wait_seconds": {"type": "integer", "description": "最多等待秒数，默认 600；超时后用 get_turn 继续查"},
+            },
+            "required": ["peer", "instruction"],
+        },
+    },
+    {
+        "name": "get_turn",
+        "description": "查询之前发给某台设备的一轮请求的状态与报告（不等待）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "turn_id": {"type": "string"}},
+            "required": ["peer", "turn_id"],
+        },
+    },
+]
+
+
+class Server:
+    def __init__(self, data_dir: Path, trace: dict[str, Any]):
+        self.config = ConfigStore(data_dir)
+        self.trace = trace
+
+    def _client(self, peer: dict[str, Any]) -> PeerClient:
+        return PeerClient(peer["url"], peer["token"])
+
+    def list_peers(self) -> Any:
+        return [{"peer": p.get("name") or p["id"], "id": p["id"], "node_id": p.get("node_id"), "status": p.get("status"),
+                 "device_role": (p.get("manifest") or {}).get("device_role"),
+                 "responsibilities": (p.get("manifest") or {}).get("responsibilities"),
+                 "runtime": (p.get("manifest") or {}).get("configured_provider"), "notes": p.get("notes")}
+                for p in self.config.peers()]
+
+    def ask_peer(self, peer: str, instruction: str, request_type: str = "ask", session_id: str | None = None,
+                 wait_seconds: int = 600) -> Any:
+        target = self.config.peer(peer)
+        if target.get("node_id") and target["node_id"] == self.trace.get("origin"):
+            raise PeerError("不要把请求转回调用链的发起设备，直接在报告里说明需要它补充什么")
+        node = self.config.node()
+        body = {"requester": {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"]},
+                "request_type": request_type, "instruction": instruction,
+                "context": {TRACE_KEY: {**self.trace, "hops": int(self.trace.get("hops") or 0) + 1}}}
+        client = self._client(target)
+        turn = client.send(body, session_id)
+        turn = client.wait(turn, timeout=max(10, min(int(wait_seconds), 1800)))
+        return {"peer": target.get("name"), "session_id": turn.get("session_id"), "turn_id": turn.get("id"),
+                "status": turn.get("status"), "report": turn.get("result_report") or {}}
+
+    def get_turn(self, peer: str, turn_id: str) -> Any:
+        turn = self._client(self.config.peer(peer)).get_turn(turn_id)
+        return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
+                "report": turn.get("result_report") or {}}
+
+    def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        handler = {"list_peers": self.list_peers, "ask_peer": self.ask_peer, "get_turn": self.get_turn}.get(name)
+        if handler is None:
+            return {"content": [{"type": "text", "text": f"未知工具：{name}"}], "isError": True}
+        try:
+            result = handler(**arguments)
+        except (PeerError, LookupError, TypeError) as exc:
+            return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}]}
+
+    def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        method, params = message.get("method"), message.get("params") or {}
+        if "id" not in message:
+            return None  # 通知（如 notifications/initialized）无需回复
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion") or DEFAULT_PROTOCOL,
+                      "capabilities": {"tools": {}}, "serverInfo": SERVER_INFO}
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            result = self.call(params.get("name", ""), params.get("arguments") or {})
+        elif method == "ping":
+            result = {}
+        else:
+            return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": f"未知方法：{method}"}}
+        return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+    def serve(self) -> None:
+        # 协议按 UTF-8 收发；Windows 的默认编码不是 UTF-8，中文会乱码。
+        for stream in (sys.stdin, sys.stdout):
+            stream.reconfigure(encoding="utf-8")
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            try:
+                response = self.handle(json.loads(line))
+            except json.JSONDecodeError:
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON 解析失败"}}
+            if response is not None:
+                sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        trace = json.loads(os.environ.get("LINGNET_TRACE") or "{}")
+    except json.JSONDecodeError:
+        trace = {}
+    Server(args.data_dir, trace if isinstance(trace, dict) else {}).serve()
+
+
+if __name__ == "__main__":
+    main()

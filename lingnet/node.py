@@ -1,0 +1,363 @@
+"""灵网节点：本机 AI 主体在网络里的化身。接待其他设备、执行轮次、联系对端都经过它。"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from lingnet.config import ConfigStore, normalize_url, parse_connection
+from lingnet.errors import LingnetError
+from lingnet.host import Host
+from lingnet.peers import PeerClient, check_peer
+from lingnet.platform import Platform, current_platform
+from lingnet.roles import ROLES, get_role
+from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
+from lingnet.store import Store
+
+PROTOCOL_VERSION = "v1"
+LINGNET_VERSION = "0.1"
+REQUEST_TYPES = ("ask", "diagnose", "delegate", "repair")
+REPORT_LIST_FIELDS = ("findings", "actions_taken", "not_verified", "suggested_next_steps")
+#: 调用链上限：A→B→C→D 之后不再提供联系其他设备的工具，并拒绝更深的请求，防止互相回调成环。
+MAX_HOPS = 3
+TRACE_KEY = "_lingnet"
+
+
+def new_trace(origin: str) -> dict[str, Any]:
+    return {"trace_id": uuid.uuid4().hex, "hops": 0, "origin": origin}
+
+
+class Node:
+    def __init__(self, host: Host, platform: Platform | None = None):
+        self.host = host
+        self.platform = platform or current_platform()
+        self.dir = Path(host.data_dir()) / "lingnet"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.config_store = ConfigStore(self.dir, host.node_defaults())
+        self.store = Store(self.dir / "lingnet.db")
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+
+    # ---------- 配置与身份 ----------
+
+    def config(self) -> dict[str, Any]:
+        return self.config_store.node()
+
+    def runtime(self, config: dict[str, Any] | None = None) -> Runtime:
+        return create_runtime((config or self.config())["runtime"], self.platform)
+
+    def _validate(self, key: str, value: Any) -> Any:
+        if key == "runtime" and value not in RUNTIMES:
+            raise LingnetError(f"未知运行时：{value}")
+        if key == "role" and value not in ROLES:
+            raise LingnetError(f"未知角色：{value}")
+        if key == "permission_mode" and value not in self.runtime().permission_modes:
+            raise LingnetError(f"不支持的权限模式：{value}")
+        if key == "cwd" and not Path(str(value)).expanduser().is_dir():
+            raise LingnetError(f"工作目录不存在：{value}")
+        if key == "public_url":
+            return normalize_url(value) if str(value).strip() else ""
+        if key == "timeout_seconds":
+            return max(30, min(int(value), 3600))
+        return value
+
+    def save_config(self, changes: dict[str, Any]) -> dict[str, Any]:
+        return self.config_store.save_node(changes, validate=self._validate)
+
+    def check_token(self, token: str | None) -> bool:
+        return bool(token) and hmac.compare_digest(token, self.config()["token"])
+
+    def endpoint(self, config: dict[str, Any] | None = None, prefix: str = "/api/lingnet") -> str:
+        public_url = (config or self.config())["public_url"]
+        return f"{public_url}{prefix}" if public_url else ""
+
+    def connection_string(self, config: dict[str, Any] | None = None) -> str:
+        config = config or self.config()
+        endpoint = self.endpoint(config)
+        return f"{endpoint}#{config['token']}" if endpoint else ""
+
+    def display_name(self, config: dict[str, Any] | None = None) -> str:
+        config = config or self.config()
+        return config["display_name"] or f"{self.host.name}@{self.platform.describe()['hostname']}"
+
+    def public_config(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        """对其他设备公开的配置（device-agent v1 的 GET /config 字段）。"""
+        config = config or self.config()
+        return {"enabled": config["enabled"], "display_name": self.display_name(config),
+                "device_role": config["device_role"], "local_context": config["local_context"],
+                "responsibilities": config["responsibilities"], "default_provider": config["runtime"],
+                "default_model": config["model"]}
+
+    def manifest(self) -> dict[str, Any]:
+        config = self.config()
+        runtime = self.runtime(config).describe()
+        status = "disabled" if not config["enabled"] else "available" if runtime["available"] else "degraded"
+        platform = self.platform.describe()
+        return {
+            "device_id": config["node_id"],
+            "hostname": platform["hostname"],
+            **self.public_config(config),
+            "configured_provider": config["runtime"],
+            "configured_model": config["model"],
+            "status": status,
+            "ai_provider": {"id": runtime["id"], "available": runtime["available"]},
+            "agent": {"name": "LingNet", "module": "lingnet", "version": PROTOCOL_VERSION, "implementation": "lingnet"},
+            "lingnet": {"version": LINGNET_VERSION, "node_id": config["node_id"], "host": self.host.name,
+                        "role": config["role"], "platform": platform, "max_hops": MAX_HOPS},
+        }
+
+    # ---------- 对端 ----------
+
+    def peer_client(self, peer: dict[str, Any], timeout: float = 30) -> PeerClient:
+        return PeerClient(peer["url"], peer["token"], timeout=timeout)
+
+    def add_peer(self, *, connection: str = "", url: str = "", token: str = "", name: str = "",
+                 notes: str = "") -> dict[str, Any]:
+        if connection.strip():
+            url, token = parse_connection(connection)
+        peer = self.config_store.add_peer(url=url, token=token, name=name, notes=notes)
+        return self.check_peer(peer["id"])
+
+    def check_peer(self, peer_id: str) -> dict[str, Any]:
+        return check_peer(self.config_store, peer_id)
+
+    def new_trace(self) -> dict[str, Any]:
+        """本机发起的新调用链（人在本机对话或配置页里发起）。"""
+        return new_trace(self.config()["node_id"])
+
+    def requester(self, kind: str = "device", display_name: str = "") -> dict[str, Any]:
+        config = self.config()
+        return {"kind": kind, "id": config["node_id"], "display_name": display_name or self.display_name(config)}
+
+    def send_to_peer(self, peer_key: str, *, instruction: str, request_type: str = "ask",
+                     session_id: str | None = None, title: str | None = None, requester: dict[str, Any] | None = None,
+                     trace: dict[str, Any] | None = None) -> dict[str, Any]:
+        peer = self.config_store.peer(peer_key)
+        trace = trace or self.new_trace()
+        body = {"requester": requester or self.requester(), "request_type": request_type, "instruction": instruction,
+                "context": {TRACE_KEY: {**trace, "hops": int(trace.get("hops") or 0) + 1}}}
+        if title and not session_id:
+            body["title"] = title
+        return self.peer_client(peer).send(body, session_id)
+
+    # ---------- 接待：会话与轮次 ----------
+
+    def _ensure_enabled(self) -> None:
+        if not self.config()["enabled"]:
+            raise LingnetError("本节点未开启接待")
+
+    @staticmethod
+    def _normalize_requester(value: Any) -> dict[str, Any]:
+        raw = value if isinstance(value, dict) else {}
+        kind = raw.get("kind") if raw.get("kind") in ("device", "user", "system") else "device"
+        return {"kind": kind, "id": str(raw.get("id") or ""), "display_name": str(raw.get("display_name") or "")}
+
+    @staticmethod
+    def _check_trace(context: dict[str, Any]) -> None:
+        trace = context.get(TRACE_KEY)
+        if isinstance(trace, dict) and int(trace.get("hops") or 0) > MAX_HOPS:
+            raise LingnetError(f"调用链超过 {MAX_HOPS} 跳，已拒绝（trace {trace.get('trace_id')}）")
+
+    def create_session(self, *, requester: Any, request_type: str, instruction: str,
+                       context: dict[str, Any] | None = None, title: str | None = None) -> dict[str, Any]:
+        self._ensure_enabled()
+        requester = self._normalize_requester(requester)
+        self._check_trace(context or {})
+        first_line = instruction.strip().splitlines()[0] if instruction.strip() else "灵网请求"
+        session = self.store.create_session(peer_node_id=requester["id"], peer_name=requester["display_name"],
+                                            requester_kind=requester["kind"],
+                                            title=(title or "").strip() or first_line[:60])
+        turn = self._create_turn(session, requester, request_type, instruction, context)
+        return self.serialize_session(self.store.get_session(session["id"]), [turn])
+
+    def append_turn(self, session_id: str, *, requester: Any, request_type: str, instruction: str,
+                    context: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._ensure_enabled()
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise LookupError("会话不存在")
+        self._check_trace(context or {})
+        return self.serialize_turn(self._create_turn(session, self._normalize_requester(requester), request_type,
+                                                     instruction, context))
+
+    def _create_turn(self, session: dict[str, Any], requester: dict[str, Any], request_type: str, instruction: str,
+                     context: dict[str, Any] | None) -> dict[str, Any]:
+        if not instruction.strip():
+            raise LingnetError("instruction 不能为空")
+        turn = self.store.create_turn(session_id=session["id"], requester=requester, instruction=instruction,
+                                      request_type=request_type if request_type in REQUEST_TYPES else "ask",
+                                      context=context or {})
+        self.store.update_session(session["id"], status="pending", last_turn_id=turn["id"])
+        self.start_turn(turn["id"])
+        return self.store.get_turn(turn["id"])
+
+    def start_turn(self, turn_id: str) -> None:
+        threading.Thread(target=self.run_turn, args=(turn_id,), name=f"lingnet-{turn_id[:8]}", daemon=True).start()
+
+    def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
+        return [self.serialize_session(item) for item in self.store.list_sessions(limit)]
+
+    def session_detail(self, session_id: str) -> dict[str, Any]:
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise LookupError("会话不存在")
+        return self.serialize_session(session, self.store.list_turns(session_id))
+
+    def get_turn(self, turn_id: str) -> dict[str, Any]:
+        turn = self.store.get_turn(turn_id)
+        if turn is None:
+            raise LookupError("轮次不存在")
+        return self.serialize_turn(turn)
+
+    def serialize_session(self, item: dict[str, Any], turns: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        payload = {"id": item["id"], "local_device_id": self.config()["node_id"], "peer_device_id": item["peer_node_id"],
+                   "peer_name": item["peer_name"], "requester_kind": item["requester_kind"], "title": item["title"],
+                   "status": item["status"], "last_turn_id": item["last_turn_id"],
+                   "created_at": item["created_at"], "updated_at": item["updated_at"]}
+        if turns is not None:
+            payload["turns"] = [self.serialize_turn(turn) for turn in turns]
+        return payload
+
+    @staticmethod
+    def serialize_turn(turn: dict[str, Any]) -> dict[str, Any]:
+        keys = ("id", "session_id", "requester", "request_type", "instruction", "context", "status", "stage",
+                "stage_label", "heartbeat_at", "result_report", "error_message", "created_at", "started_at",
+                "finished_at", "updated_at")
+        return {"role": "requester", "queue_task_id": None, **{key: turn[key] for key in keys}}
+
+    def reconcile(self) -> int:
+        """轮次在进程内线程执行，宿主重启后未完成的轮次不会继续，启动时统一标记失败。"""
+        turns = self.store.unfinished_turns()
+        for turn in turns:
+            self._finish(turn, failed=True, report=failed_report("宿主重启，本轮执行中断，请重新发送"))
+        return len(turns)
+
+    # ---------- 执行 ----------
+
+    def _session_lock(self, session_id: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._session_locks.setdefault(session_id, threading.Lock())
+
+    def _finish(self, turn: dict[str, Any], *, failed: bool, report: dict[str, Any]) -> None:
+        now = time.time()
+        status = "failed" if failed else "completed"
+        self.store.update_turn(turn["id"], status=status, stage=status, result_report=report,
+                               stage_label="执行失败" if failed else "已完成",
+                               error_message=report["summary"] if failed else None,
+                               heartbeat_at=now, finished_at=now)
+        self.store.update_session(turn["session_id"], status=status, last_turn_id=turn["id"])
+
+    def run_turn(self, turn_id: str) -> dict[str, Any]:
+        turn = self.store.get_turn(turn_id)
+        if turn is None:
+            raise LookupError("轮次不存在")
+        # 同一会话的轮次串行，保证运行时会话按顺序接续。
+        with self._session_lock(turn["session_id"]):
+            session = self.store.get_session(turn["session_id"])
+            try:
+                config = self.config()
+                if not config["enabled"]:
+                    raise LingnetError("本节点未开启接待")
+                runtime = self.runtime(config)
+                now = time.time()
+                self.store.update_turn(turn_id, status="running", stage="calling_ai", started_at=now, heartbeat_at=now,
+                                       stage_label=f"{runtime.label} 处理中")
+                trace = turn["context"].get(TRACE_KEY)
+                result = runtime.run(RunRequest(
+                    prompt=self.build_prompt(session, turn, resumed=bool(session["runtime_thread_id"])),
+                    system_prompt=self.build_system_prompt(config),
+                    cwd=Path(config["cwd"]).expanduser(),
+                    timeout=float(config["timeout_seconds"]),
+                    resume=session["runtime_thread_id"],
+                    permission_mode=config["permission_mode"],
+                    model=config["model"],
+                    mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
+                ))
+                if result.thread_id and result.thread_id != session["runtime_thread_id"]:
+                    self.store.update_session(session["id"], runtime_thread_id=result.thread_id)
+                self._finish(turn, failed=False, report=parse_report(result.text))
+            except Exception as exc:  # noqa: BLE001  任何失败都要落成可查询的失败报告
+                self._finish(turn, failed=True, report=failed_report(str(exc)))
+        finished = self.get_turn(turn_id)
+        self._notify(finished)
+        return finished
+
+    def _notify(self, turn: dict[str, Any]) -> None:
+        requester = turn["requester"] or {}
+        if requester.get("kind") != "device" or not self.config()["notify"]:
+            return
+        report = turn["result_report"] or {}
+        self.platform.notify(f"灵网 · {requester.get('display_name') or requester.get('id') or '其他设备'}",
+                             report.get("summary") or turn["instruction"][:100])
+
+    def mcp_servers(self, trace: dict[str, Any]) -> dict[str, Any]:
+        """给运行时的灵网工具（联系其他设备）；调用链到上限后不再提供。"""
+        if int(trace.get("hops") or 0) >= MAX_HOPS:
+            return {}
+        return {"lingnet": {"command": sys.executable, "args": ["-m", "lingnet.mcp", "--data-dir", str(self.dir)],
+                            "env": {"LINGNET_TRACE": json.dumps(trace)}}}
+
+    def build_system_prompt(self, config: dict[str, Any]) -> str:
+        role = get_role(config["role"])
+        platform = self.platform.describe()
+        return "\n".join([
+            role.duty,
+            "你所在的「灵网」是用户本人各台设备上的 AI 主体组成的协作网络：人与主体、主体与主体、设备与设备之间直接协同。",
+            f"- 本节点：{self.display_name(config)}（{config['node_id']}），角色：{role.label}，宿主：{self.host.name}",
+            f"- 平台：{platform['os']} {platform['release']} {platform['arch']}，主机名 {platform['hostname']}",
+            f"- 设备职责：{config['device_role'] or '未配置'}",
+            f"- 本机上下文：{config['local_context'] or '未配置'}",
+            f"- 负责事项：{config['responsibilities'] or '未配置'}",
+            *([f"- 补充说明：{config['role_notes']}"] if config["role_notes"] else []),
+            "",
+            "要求：",
+            "1. 基于本机真实状态处理，不要假装执行过未执行的检查；被权限拒绝的操作如实写进 not_verified。",
+            "2. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn）直接联系对方，不要让请求方转述；"
+            "不要把请求原样转回来源设备。",
+            "3. 不原文返回密钥、令牌、密码、Cookie，必要时脱敏。",
+            "4. 最终回复只输出一个 JSON 对象，不要 Markdown 代码块，字段：status（completed/partial/failed）、summary、"
+            "findings、actions_taken、not_verified、suggested_next_steps、final_message。",
+        ])
+
+    @staticmethod
+    def build_prompt(session: dict[str, Any], turn: dict[str, Any], *, resumed: bool) -> str:
+        context = {k: v for k, v in (turn["context"] or {}).items() if k != TRACE_KEY}
+        payload = {"requester": turn["requester"], "request_type": turn["request_type"],
+                   "instruction": turn["instruction"], "context": context,
+                   "session": {"id": session["id"], "title": session["title"], "peer_name": session["peer_name"]}}
+        lead = "同一会话的新一轮请求" if resumed else "请处理以下请求"
+        return f"{lead}，完成后返回结构化执行报告：\n\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+
+
+def failed_report(message: str) -> dict[str, Any]:
+    return {"status": "failed", "summary": message, **{key: [] for key in REPORT_LIST_FIELDS},
+            "final_message": f"执行失败：{message}"}
+
+
+def parse_report(content: str) -> dict[str, Any]:
+    text = content.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+    candidate = fenced.group(1) if fenced else text[text.find("{"):text.rfind("}") + 1] if "{" in text else text
+    try:
+        payload = json.loads(candidate)
+    except json.JSONDecodeError:
+        payload = None
+    if not isinstance(payload, dict):
+        return {"status": "partial", "summary": text[:200] or "返回了非 JSON 文本",
+                **{key: [] for key in REPORT_LIST_FIELDS}, "not_verified": ["模型返回内容不是 JSON 对象"],
+                "final_message": text}
+    report = {
+        "status": str(payload.get("status") or "completed"),
+        "summary": str(payload.get("summary") or payload.get("final_message") or "").strip(),
+        "final_message": str(payload.get("final_message") or payload.get("summary") or "").strip(),
+    }
+    for key in REPORT_LIST_FIELDS:
+        report[key] = payload.get(key) if isinstance(payload.get(key), list) else []
+    return report

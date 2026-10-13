@@ -1,0 +1,120 @@
+import json
+import time
+
+import pytest
+from claude_agent_sdk import (
+    AssistantMessage, ResultMessage, SessionMessage, SystemMessage, TextBlock, ToolPermissionContext, ToolUseBlock,
+)
+
+from lingnet.chat import claude_code as chat_module
+from tests.test_lingnet import ADMIN, client, lingnet, runs  # noqa: F401  复用节点与应用夹具
+
+URL = "/api/lingnet/admin/chat/claude-code"
+
+
+class FakeClient:
+    """模拟 ClaudeSDKClient：发起一次工具审批，再按审批结果回复。"""
+
+    def __init__(self, options):
+        self.options = options
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def query(self, prompt):
+        self.prompt = prompt
+
+    async def interrupt(self):
+        pass
+
+    async def receive_response(self):
+        yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "claude-test", "permissionMode": "default"})
+        yield AssistantMessage(content=[ToolUseBlock(id="t1", name="Write", input={"file_path": "a.txt"})], model="m")
+        decision = await self.options.can_use_tool("Write", {"file_path": "a.txt"}, ToolPermissionContext(tool_use_id="t1"))
+        yield AssistantMessage(content=[TextBlock(text=f"{decision.behavior}:{self.prompt}")], model="m")
+        yield ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=False, num_turns=1, session_id="s1")
+
+
+@pytest.fixture
+def fake_claude(monkeypatch):
+    clients = []
+
+    def factory(options):
+        clients.append(FakeClient(options))
+        return clients[-1]
+
+    monkeypatch.setattr(chat_module, "ClaudeSDKClient", factory)
+    return clients
+
+
+def events(client, run_id, after=0):
+    with client.stream("GET", f"{URL}/runs/{run_id}/events", params={"after": after}, headers=ADMIN) as response:
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                event = json.loads(line[6:])
+                yield event
+                if event["type"] == "done":
+                    return
+
+
+def test_admin_only_and_backends(client, lingnet, fake_claude):
+    assert client.get("/api/lingnet/admin/chat").status_code == 403
+    backends = client.get("/api/lingnet/admin/chat", headers=ADMIN).json()
+    assert [b["id"] for b in backends] == ["claude-code", "codex"]
+    assert backends[0]["available"] and backends[0]["cwd"] == lingnet.chats["claude-code"].workdir()
+    assert backends[1]["default_mode"] == "danger-full-access"
+    assert client.get("/api/lingnet/admin/chat/gemini/sessions", headers=ADMIN).status_code == 404
+
+
+def test_run_streams_events_and_waits_for_approval(client, lingnet, fake_claude):
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "写文件", "permission_mode": "default"}).json()
+    # TestClient 会缓冲整个响应，先通过运行列表拿到待审批项（也是页面断线重连的路径）。
+    for _ in range(100):
+        pending = client.get(f"{URL}/runs", headers=ADMIN).json()[0]["pending_permissions"]
+        if pending:
+            break
+        time.sleep(0.02)
+    assert pending[0]["tool_name"] == "Write" and pending[0]["tool_use_id"] == "t1"
+    assert client.post(f"{URL}/runs/{run['run_id']}/permissions/{pending[0]['request_id']}", headers=ADMIN,
+                       json={"allow": False, "message": "不行"}).status_code == 200
+    seen = list(events(client, run["run_id"]))
+    assert [e["type"] for e in seen] == ["session", "items", "permission", "permission_resolved", "items", "result", "done"]
+    assert seen[4]["items"] == [{"kind": "text", "text": "deny:写文件"}]
+    assert seen[-1]["session_id"] == "s1"
+    # 续接只返回游标之后的事件。
+    assert [e["type"] for e in events(client, run["run_id"], after=5)] == ["result", "done"]
+    assert client.get(f"{URL}/runs", headers=ADMIN).json() == []
+    # 本机对话使用原生提示词，只额外挂上灵网工具。
+    options = fake_claude[0].options
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code"} and "lingnet" in options.mcp_servers
+
+
+def test_rejects_unknown_permission_mode(client, fake_claude):
+    response = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "hi", "permission_mode": "yolo"})
+    assert response.status_code == 409
+
+
+def test_session_items_normalizes_history(lingnet, monkeypatch):
+    def message(kind, content, parent=None):
+        return SessionMessage(type=kind, uuid="u", session_id="s1", message={"content": content}, parent_tool_use_id=parent)
+
+    history = [
+        message("user", "<system-reminder>内部提醒</system-reminder>"),
+        message("user", [{"type": "text", "text": "你好"},
+                         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw"}}]),
+        message("assistant", [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "要读文件"},
+                              {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a"}}]),
+        message("user", [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "内容"}]}]),
+        message("assistant", [{"type": "text", "text": "子代理内部"}], parent="t0"),
+    ]
+    monkeypatch.setattr(chat_module, "get_session_messages", lambda session_id, directory: history)
+    assert lingnet.chats["claude-code"].session_items("s1") == [
+        {"kind": "user", "text": "你好"},
+        {"kind": "image", "src": "data:image/png;base64,iVBORw"},
+        {"kind": "text", "text": "要读文件"},
+        {"kind": "tool", "id": "t1", "name": "Read", "input": {"file_path": "a"}},
+        {"kind": "tool_result", "tool_use_id": "t1", "content": "内容", "is_error": False},
+    ]

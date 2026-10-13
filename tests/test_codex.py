@@ -1,0 +1,148 @@
+import json
+
+import pytest
+
+from lingnet.chat import codex as codex_module
+from lingnet.chat.codex import CodexChat, message_items, tool_call
+from lingnet.runtime.codex import codex_command
+from tests.test_lingnet import ADMIN, client, lingnet, runs  # noqa: F401  复用节点与应用夹具
+
+URL = "/api/lingnet/admin/chat/codex"
+
+LIVE_EVENTS = [
+    {"type": "thread.started", "thread_id": "th-1"},
+    {"type": "turn.started"},
+    {"type": "item.completed", "item": {"id": "i0", "type": "reasoning", "text": "先看看"}},
+    {"type": "item.started", "item": {"id": "i1", "type": "command_execution", "command": "/bin/zsh -lc 'ls / | head -1'",
+                                      "aggregated_output": "", "exit_code": None, "status": "in_progress"}},
+    {"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "/bin/zsh -lc 'ls / | head -1'",
+                                        "aggregated_output": "Applications\n", "exit_code": 0, "status": "completed"}},
+    {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "根目录第一项是 Applications"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}},
+]
+
+
+def test_live_items_normalize():
+    started = tool_call(LIVE_EVENTS[3]["item"])
+    assert started == ({"kind": "tool", "id": "i1", "name": "Bash", "input": {"command": "ls / | head -1"}}, None)
+    _, result = tool_call(LIVE_EVENTS[4]["item"])
+    assert result == {"kind": "tool_result", "tool_use_id": "i1", "content": "Applications\n", "is_error": False}
+    assert message_items(LIVE_EVENTS[2]["item"]) == [{"kind": "thinking", "text": "先看看"}]
+    assert message_items({"type": "agent_message", "text": "  "}) == []
+
+
+def write_history(home):
+    session_id = "01a133ed-4e14-7821-b92c-0ae2cb29fa87"
+    day = home / "sessions" / "2026" / "10" / "13"
+    day.mkdir(parents=True)
+    records = [
+        {"type": "session_meta", "payload": {"id": session_id, "cwd": "/tmp/work"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context/>"}]}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [{"type": "text", "text": "看下磁盘\n"}, {"type": "local_image", "path": "/nonexistent.png"}]}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "Reasoning", "summary_text": ["**想一想**"]}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "id": "c1", "command": ["/bin/zsh", "-lc", "df -h"], "aggregated_output": "100G",
+            "exit_code": 1, "status": "completed"}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "FileChange", "id": "f1", "changes": {"/tmp/a.txt": {"type": "add", "content": "x"}}, "status": "completed"}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [{"type": "Text", "text": "还剩 100G"}]}}},
+    ]
+    (day / f"rollout-2026-10-13T14-22-32-{session_id}.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8")
+    (home / "session_index.jsonl").write_text(json.dumps({"id": session_id, "thread_name": "磁盘空间"}) + "\n")
+    return session_id
+
+
+def test_history_sessions_and_items(lingnet, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path / "codex")
+    session_id = write_history(tmp_path / "codex")
+    chat = lingnet.chats["codex"]
+    [session] = chat.sessions()
+    assert session["session_id"] == session_id and session["title"] == "磁盘空间" and session["cwd"] == "/tmp/work"
+    assert chat.session_items(session_id) == [
+        {"kind": "user", "text": "看下磁盘"},
+        {"kind": "user", "text": "[图片]"},
+        {"kind": "thinking", "text": "**想一想**"},
+        {"kind": "tool", "id": "c1", "name": "Bash", "input": {"command": "df -h"}},
+        {"kind": "tool_result", "tool_use_id": "c1", "content": "100G", "is_error": True},
+        {"kind": "tool", "id": "f1", "name": "FileChange", "input": {"file_path": "/tmp/a.txt", "changes": "add /tmp/a.txt"}},
+        {"kind": "tool_result", "tool_use_id": "f1", "content": "add /tmp/a.txt", "is_error": False},
+        {"kind": "text", "text": "还剩 100G"},
+    ]
+    with pytest.raises(FileNotFoundError):
+        chat.session_items("missing")
+
+
+@pytest.fixture
+def fake_codex(tmp_path, monkeypatch):
+    """假的 codex：记录参数和 stdin，按 LIVE_EVENTS 输出事件。"""
+    script = tmp_path / "codex"
+    log = tmp_path / "codex.log"
+    lines = "\n".join(json.dumps(event, ensure_ascii=False) for event in LIVE_EVENTS)
+    script.write_text(f"#!/bin/sh\necho \"$@\" > {log}\ncat >> {log}\ncat <<'EOF'\n{lines}\nEOF\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(CodexChat, "executable", lambda self: str(script))
+    return log
+
+
+def stream(client, run_id):
+    with client.stream("GET", f"{URL}/runs/{run_id}/events", headers=ADMIN) as response:
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                event = json.loads(line[6:])
+                yield event
+                if event["type"] == "done":
+                    return
+
+
+def test_run_streams_codex_events(client, fake_codex):
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "看看根目录"}).json()
+    assert run["permission_mode"] == "danger-full-access" and run["ai"] == "codex"
+    events = list(stream(client, run["run_id"]))
+    assert [e["type"] for e in events] == ["session", "items", "items", "items", "items", "result", "done"]
+    assert events[2]["items"][0]["name"] == "Bash" and events[3]["items"][0]["kind"] == "tool_result"
+    assert events[-1]["session_id"] == "th-1"
+    args = fake_codex.read_text()
+    assert "exec --json" in args and 'sandbox_mode="danger-full-access"' in args and args.rstrip().endswith("看看根目录")
+    assert client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "x", "permission_mode": "bypassPermissions"}).status_code == 409
+
+
+def test_codex_command_resume_and_mcp():
+    command = codex_command("/bin/codex", sandbox="read-only", resume="th-1", model="gpt-x",
+                            mcp_servers={"lingnet": {"command": "/py", "args": ["-m", "lingnet.mcp"], "env": {"LINGNET_TRACE": '{"hops": 0}'}}})
+    assert command[:5] == ["/bin/codex", "exec", "resume", "--json", "--skip-git-repo-check"]
+    assert command[-2:] == ["th-1", "-"]
+    assert 'mcp_servers.lingnet.args=["-m", "lingnet.mcp"]' in command
+    assert 'mcp_servers.lingnet.env={LINGNET_TRACE = "{\\"hops\\": 0}"}' in command
+
+
+def test_sessions_and_messages_paginate(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path / "codex")
+    session_id = write_history(tmp_path / "codex")
+    page = client.get(f"{URL}/sessions", params={"limit": 1}, headers=ADMIN).json()
+    assert [s["session_id"] for s in page["items"]] == [session_id] and page["has_more"] is False
+    assert client.get(f"{URL}/sessions", params={"offset": 1}, headers=ADMIN).json() == {"items": [], "has_more": False}
+    # 共 8 条：最近 3 条从下标 5 开始；再往前 1 条本应从 4 开始，但那是工具结果，连同下标 3 的工具调用一起返回。
+    last = client.get(f"{URL}/sessions/{session_id}/messages", params={"limit": 3}, headers=ADMIN).json()
+    assert (last["start"], last["total"], len(last["items"])) == (5, 8, 3)
+    earlier = client.get(f"{URL}/sessions/{session_id}/messages", params={"limit": 1, "before": 5}, headers=ADMIN).json()
+    assert earlier["start"] == 3 and [i["kind"] for i in earlier["items"]] == ["tool", "tool_result"]
+    assert client.get(f"{URL}/sessions/missing/messages", headers=ADMIN).status_code == 404
+
+
+def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
+    files = [("files", ("shot.png", b"\x89PNG fake", "image/png")), ("files", ("a b.txt", "你好".encode(), "text/plain"))]
+    image, text = client.post("/api/lingnet/admin/chat/uploads", headers=ADMIN, files=files).json()
+    assert image["kind"] == "image" and text["kind"] == "file" and text["path"].endswith("a_b.txt")
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "", "attachments": [image, text]}).json()
+    list(stream(client, run["run_id"]))
+    log = fake_codex.read_text()
+    assert f"--image={image['path']}" in log and text["path"] in log  # 图片走 --image，其他文件以路径写进消息
+    # 只能引用上传目录里的文件。
+    outside = tmp_path / "secret.txt"
+    outside.write_text("x")
+    bad = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "看看", "attachments": [{"path": str(outside)}]})
+    assert bad.status_code == 409 and "附件不存在" in bad.json()["detail"]
+    assert client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": " "}).status_code == 409

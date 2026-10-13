@@ -1,0 +1,207 @@
+/** 灵网前端接口：宿主传入自己的 http 客户端（带登录态，baseURL 指向 /api），灵网只拼路径。 */
+import { inject, type InjectionKey } from 'vue'
+
+export interface HttpClient {
+  get<T = unknown>(url: string, config?: { params?: Record<string, unknown> }): Promise<{ data: T }>
+  post<T = unknown>(url: string, data?: unknown, config?: { timeout?: number }): Promise<{ data: T }>
+  put<T = unknown>(url: string, data?: unknown): Promise<{ data: T }>
+  delete<T = unknown>(url: string): Promise<{ data: T }>
+}
+
+export interface LingnetHostBinding {
+  http: HttpClient
+  /** SSE 用 fetch 直连，需要宿主给出请求头（含登录令牌）与 /api 的根路径。 */
+  authHeaders: () => Record<string, string>
+  apiRoot?: string
+}
+
+// ---------- 本节点与对端 ----------
+
+export type RequestType = 'ask' | 'diagnose' | 'delegate' | 'repair'
+
+export interface NodeConfig {
+  node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
+  role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
+  runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
+}
+export interface NodeView {
+  config: NodeConfig; endpoint: string; connection: string; display_name: string; status: string; host: string
+  platform: { id: string; os: string; release: string; arch: string; hostname: string }
+  runtime: { id: string; label: string; available: boolean; executable: string; permission_modes: string[] }
+  runtimes: { id: string; label: string }[]
+  roles: { id: string; label: string; duty: string }[]
+}
+export interface Peer {
+  id: string; name: string; url: string; token: string; notes: string; node_id: string; status: string
+  error?: string; checked_at: number | null
+  manifest: { display_name?: string; hostname?: string; device_role?: string; responsibilities?: string; configured_provider?: string; lingnet?: boolean }
+}
+export interface Report {
+  status?: string; summary?: string; final_message?: string
+  findings?: unknown[]; actions_taken?: unknown[]; not_verified?: unknown[]; suggested_next_steps?: unknown[]
+}
+export interface Turn {
+  id: string; session_id: string; requester: { kind: string; id: string; display_name: string }
+  request_type: RequestType; instruction: string; status: string; stage_label: string
+  result_report: Report; error_message: string | null; created_at: number; finished_at: number | null
+}
+export interface AgentSession {
+  id: string; peer_name: string; peer_device_id: string; requester_kind: string; title: string; status: string
+  created_at: number; updated_at: number; turns?: Turn[]
+}
+
+// ---------- 本机对话 ----------
+
+/** 各 AI 的权限模式取值不同（Claude Code：bypassPermissions 等；Codex：danger-full-access 等），以后端给出的为准。 */
+export type PermissionMode = string
+
+export type ChatItem =
+  | { kind: 'user' | 'text' | 'thinking'; text: string }
+  | { kind: 'image'; src: string }
+  | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
+  | { kind: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+
+export interface PermissionRequest {
+  type: 'permission'
+  request_id: string
+  tool_name: string
+  tool_use_id?: string
+  input: Record<string, unknown>
+  title?: string | null
+  description?: string | null
+  blocked_path?: string | null
+  decision_reason?: string | null
+}
+
+export type RunEvent = { seq: number } & (
+  | { type: 'session'; session_id: string; model?: string; permission_mode?: string }
+  | { type: 'delta'; kind: 'text' | 'thinking'; text: string }
+  | { type: 'items'; items: ChatItem[] }
+  | PermissionRequest
+  | { type: 'permission_resolved'; request_id: string }
+  | { type: 'result'; is_error: boolean; subtype: string; result?: string | null; duration_ms: number; num_turns: number; total_cost_usd?: number | null; tokens?: { input?: number; output?: number } }
+  | { type: 'error'; message: string }
+  | { type: 'done'; session_id?: string | null }
+)
+
+export interface ChatInfo {
+  id: string; label: string; cwd: string; executable: string; available: boolean
+  /** 权限模式 → 页面上的说明，顺序即下拉顺序。 */
+  permission_modes: Record<string, string>; default_mode: string
+}
+export interface ChatSession { session_id: string; title: string; last_modified: number; git_branch?: string | null; cwd?: string; active_run_id?: string | null }
+export interface RunSummary {
+  run_id: string; ai: string; session_id: string | null; done: boolean; prompt: string; permission_mode: PermissionMode
+  pending_permissions: PermissionRequest[]; event_count: number
+}
+/** 已上传到本节点的附件；图片直接交给 AI，其他文件在消息里给出本机路径。 */
+export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }
+export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
+
+const ADMIN = '/lingnet/admin'
+
+export function createApi(binding: LingnetHostBinding) {
+  const { http } = binding
+  const data = <T>(promise: Promise<{ data: T }>) => promise.then(r => r.data)
+  return {
+    getNode: () => data(http.get<NodeView>(`${ADMIN}/node`)),
+    updateNode: (changes: Partial<NodeConfig>) => data(http.put<NodeView>(`${ADMIN}/node`, changes)),
+    regenerateToken: () => data(http.post<NodeView>(`${ADMIN}/node/token`)),
+    listPeers: () => data(http.get<Peer[]>(`${ADMIN}/peers`)),
+    addPeer: (payload: { connection?: string; url?: string; token?: string; name?: string; notes?: string }) =>
+      data(http.post<Peer>(`${ADMIN}/peers`, payload, { timeout: 30_000 })),
+    updatePeer: (id: string, payload: Partial<Pick<Peer, 'name' | 'url' | 'token' | 'notes'>>) =>
+      data(http.put<Peer>(`${ADMIN}/peers/${id}`, payload)),
+    checkPeer: (id: string) => data(http.post<Peer>(`${ADMIN}/peers/${id}/check`, undefined, { timeout: 30_000 })),
+    deletePeer: (id: string) => http.delete(`${ADMIN}/peers/${id}`),
+
+    targetSessions: (target: string) => data(http.get<AgentSession[]>(`${ADMIN}/targets/${target}/sessions`)),
+    targetSession: (target: string, id: string) => data(http.get<AgentSession>(`${ADMIN}/targets/${target}/sessions/${id}`)),
+    targetTurn: (target: string, id: string) => data(http.get<Turn>(`${ADMIN}/targets/${target}/turns/${id}`)),
+    sendMessage: (target: string, sessionId: string | null, instruction: string, requestType: RequestType) =>
+      data(http.post<Turn>(sessionId ? `${ADMIN}/targets/${target}/sessions/${sessionId}/turns` : `${ADMIN}/targets/${target}/sessions`,
+        { instruction, request_type: requestType }, { timeout: 30_000 })),
+
+    chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
+    chatSessions: (ai: string, offset = 0, limit = 50) =>
+      data(http.get<{ items: ChatSession[]; has_more: boolean }>(`${ADMIN}/chat/${ai}/sessions`, { params: { offset, limit } })),
+    /** 从末尾往前分页：不传 before 取最近一页，传上一页的 start 取更早的一页。 */
+    chatItems: (ai: string, id: string, before?: number) =>
+      data(http.get<{ items: ChatItem[]; start: number; total: number }>(`${ADMIN}/chat/${ai}/sessions/${id}/messages`,
+        { params: before === undefined ? {} : { before } })),
+    deleteChatSession: (ai: string, id: string) => http.delete(`${ADMIN}/chat/${ai}/sessions/${id}`),
+    listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
+    startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = []) =>
+      data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`, { prompt, session_id: sessionId, permission_mode: permissionMode, attachments })),
+    uploadFiles: (files: File[]) => {
+      const form = new FormData()
+      for (const file of files) form.append('files', file, file.name || 'pasted.png')
+      return data(http.post<Attachment[]>(`${ADMIN}/chat/uploads`, form, { timeout: 120_000 }))
+    },
+    interruptRun: (ai: string, runId: string) => http.post(`${ADMIN}/chat/${ai}/runs/${runId}/interrupt`),
+    answerPermission: (ai: string, runId: string, requestId: string, answer: PermissionAnswer) =>
+      http.post(`${ADMIN}/chat/${ai}/runs/${runId}/permissions/${requestId}`, answer),
+
+    /** 订阅运行事件（SSE）；连接意外断开时从最后一条事件续接，直到收到 done 或 signal 中止。 */
+    async streamRun(ai: string, runId: string, after: number, onEvent: (event: RunEvent) => void, signal: AbortSignal) {
+      let cursor = after
+      while (!signal.aborted) {
+        try {
+          const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/chat/${ai}/runs/${runId}/events?after=${cursor}`, {
+            headers: binding.authHeaders(), signal,
+          })
+          if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+          const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+          let buffer = ''
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buffer += value
+            const chunks = buffer.split('\n\n')
+            buffer = chunks.pop() ?? ''
+            for (const chunk of chunks) {
+              const payload = chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => line.slice(6)).join('\n')
+              if (!payload) continue
+              const event = JSON.parse(payload) as RunEvent
+              cursor = event.seq + 1
+              onEvent(event)
+              if (event.type === 'done') return
+            }
+          }
+        } catch (error) {
+          if (signal.aborted) return
+          if (error instanceof Error && error.message === 'HTTP 404') throw error
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      }
+    },
+  }
+}
+
+export type LingnetApi = ReturnType<typeof createApi>
+export const API_KEY: InjectionKey<LingnetApi> = Symbol('lingnet-api')
+
+export function useApi(): LingnetApi {
+  const api = inject(API_KEY)
+  if (!api) throw new Error('LingnetPanel 未提供接口')
+  return api
+}
+
+/** 接口错误转成可读文本：兼容 axios 风格的 error.response.data.detail。 */
+export function errorMessage(error: unknown): string {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } } | null)?.response
+  if (response) {
+    const detail = response.data?.detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) return detail.map(item => (item as { msg?: string }).msg || String(item)).join('；')
+    return `HTTP ${response.status}`
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function formatTime(seconds: number) {
+  const date = new Date(seconds * 1000)
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
