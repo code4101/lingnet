@@ -72,7 +72,8 @@ async function send() {
   } catch (error) { ElMessage.error(errorMessage(error)) } finally { sending.value = false }
 }
 
-function onKey(event: KeyboardEvent) {
+function onKey(event: Event | KeyboardEvent) {
+  if (!(event instanceof KeyboardEvent)) return
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send() }
 }
 

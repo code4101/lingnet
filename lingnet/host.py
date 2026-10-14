@@ -35,11 +35,19 @@ class Host(ABC):
         """首次启动时的节点默认配置（展示名、本机上下文、工作目录、对外地址等）。"""
         return {}
 
+    def node_id(self) -> str | None:
+        """宿主已有的设备身份；返回值作为节点 ID（manifest 的 device_id），None 时由灵网生成。"""
+        return None
+
+    def verify_peer_token(self, token: str) -> bool:
+        """宿主自有的设备凭据也可访问节点接口（兼容按 device-agent v1 带设备 token 的旧调用方）。"""
+        return False
+
 
 class ServiceHost(Host):
     """独立服务的宿主：信息来自 <灵网数据目录>/host.json。
 
-    {"name": "CodeHub", "auth_url": "http://127.0.0.1:8000/api/...", "node_defaults": {...}}
+    {"name": "CodeHub", "auth_url": "http://127.0.0.1:8000/api/...", "node_defaults": {...}, "node_id": 可选，沿用宿主设备 ID}
     auth_url 是宿主的管理员核验接口：灵网把请求带来的 Authorization 原样转过去，2xx 即放行。
     宿主不可用时，用本机管理口令（python -m lingnet admin-token）登录应急页面。
     """
@@ -67,6 +75,9 @@ class ServiceHost(Host):
 
     def node_defaults(self) -> dict[str, Any]:
         return dict(self.info.get("node_defaults") or {})
+
+    def node_id(self) -> str | None:
+        return self.info.get("node_id") or None
 
 
 def read_host_info(directory: Path) -> dict[str, Any]:

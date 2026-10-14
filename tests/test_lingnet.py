@@ -99,6 +99,26 @@ def test_peer_api_requires_node_token(client, lingnet):
     assert client.put("/api/lingnet/config", headers=bearer(lingnet), json={}).status_code == 403
 
 
+def test_host_identity_and_device_token(tmp_path):
+    class DeviceHost(FakeHost):
+        def node_id(self):
+            return "device-123"
+
+        def verify_peer_token(self, token):
+            return token == "host-device-token"
+
+    instance = Lingnet(DeviceHost(tmp_path), QuietPlatform())
+    app = FastAPI()
+    for router in instance.routers():
+        app.include_router(router)
+    client = TestClient(app)
+    legacy = {"X-Device-Token": "host-device-token"}
+    manifest = client.get("/api/device-agent/manifest", headers=legacy).json()
+    assert manifest["device_id"] == "device-123" and manifest["lingnet"]["node_id"] == "device-123"
+    assert ConfigStore(tmp_path / "lingnet").node()["node_id"] == "device-123"
+    assert client.get("/api/lingnet/manifest", headers={"X-Device-Token": "other"}).status_code == 401
+
+
 def test_disabled_node_rejects_requests(client, lingnet, runs):
     response = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request())
     assert response.status_code == 400 and "未开启" in response.json()["detail"]

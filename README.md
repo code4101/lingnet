@@ -68,11 +68,14 @@ class MyHost(Host):
     def admin_dependency(self): return get_current_admin             # 谁能打开配置页、和本机主体对话
     def node_defaults(self): return {"cwd": "...", "local_context": "..."}
 
-LINGNET = Lingnet(MyHost())        # 宿主已有 /api/device-agent 时加 v1_alias=False
+LINGNET = Lingnet(MyHost())        # 宿主自己仍保留 /api/device-agent 实现时加 v1_alias=False
 for router in LINGNET.routers():
     app.include_router(router)
 # 启动时：LINGNET.startup()
 ```
+
+宿主已有设备身份与设备凭据时，可再实现两个可选钩子：`node_id()` 返回宿主的设备 ID（作为节点 ID 与 manifest 的 `device_id`），
+`verify_peer_token(token)` 放行宿主自有的设备 token（兼容按 device-agent v1 带 `X-Device-Token` 访问的旧调用方）。
 
 前端（Vue 3 + Element Plus）：`lingnet/web/` 是源码组件，宿主在 Vite 里加别名并把第三方依赖按宿主解析：
 

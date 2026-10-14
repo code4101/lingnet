@@ -75,8 +75,10 @@ def parse_connection(text: str) -> tuple[str, str]:
 
 
 class ConfigStore:
-    def __init__(self, directory: Path, defaults: dict[str, Any] | None = None):
+    def __init__(self, directory: Path, defaults: dict[str, Any] | None = None, node_id: str | None = None):
         self.dir = directory
+        # 宿主已有设备身份时沿用它，节点 ID 写进 node.json，MCP 子进程读到的也是同一个。
+        self.fixed_node_id = node_id
         self.node_path = directory / "node.json"
         self.peers_path = directory / "peers.json"
         self.defaults = {**NODE_DEFAULTS, **(defaults or {})}
@@ -88,10 +90,14 @@ class ConfigStore:
         """读出 node.json，缺少的身份字段补齐后写回。"""
         stored = _read(self.node_path, {})
         stored = stored if isinstance(stored, dict) else {}
-        if stored.get("node_id") and stored.get("token") and stored.get("admin_token"):
+        fixed = self.fixed_node_id
+        if stored.get("node_id") and stored.get("token") and stored.get("admin_token") and (
+                not fixed or stored["node_id"] == fixed):
             return stored
         with self._lock:
             stored = _read(self.node_path, {}) if self.node_path.is_file() else {}
+            if fixed:
+                stored["node_id"] = fixed
             stored.setdefault("node_id", f"ln-{uuid.uuid4().hex[:12]}")
             # 曾短暂试行过“每台设备一个授权”，沿用其中第一个（即原来的令牌），已连接的设备不受影响。
             grants = stored.pop("grants", None)

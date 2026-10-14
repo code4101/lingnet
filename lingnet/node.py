@@ -41,7 +41,7 @@ class Node:
         self.platform = platform or current_platform()
         self.dir = Path(host.lingnet_dir())
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.config_store = ConfigStore(self.dir, host.node_defaults())
+        self.config_store = ConfigStore(self.dir, host.node_defaults(), node_id=host.node_id())
         self.store = Store(self.dir / "lingnet.db")
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -75,7 +75,9 @@ class Node:
         return self.config_store.save_node(changes, validate=self._validate)
 
     def check_token(self, token: str | None) -> bool:
-        return bool(token) and hmac.compare_digest(token.encode(), self.config()["token"].encode())
+        if not token:
+            return False
+        return hmac.compare_digest(token.encode(), self.config()["token"].encode()) or bool(self.host.verify_peer_token(token))
 
     def endpoint(self, config: dict[str, Any] | None = None, prefix: str = "/api/lingnet") -> str:
         public_url = (config or self.config())["public_url"]
