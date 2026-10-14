@@ -2,14 +2,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { errorMessage, formatTime, useApi, type Grant, type NodeConfig, type NodeView, type Peer } from './api'
+import { errorMessage, formatTime, useApi, type NodeConfig, type NodeView, type Peer } from './api'
 
 const api = useApi()
 
 const view = ref<NodeView>()
 const form = reactive<Partial<NodeConfig>>({})
 const peers = ref<Peer[]>([])
-const saving = ref(false), showMore = ref(false), checking = ref<string>(''), grantName = ref('')
+const saving = ref(false), showToken = ref(false), showMore = ref(false), checking = ref<string>('')
 const dialog = reactive({ open: false, editing: '', url: '', token: '', name: '', saving: false })
 const pasteDialog = reactive({ open: false, text: '', saving: false })
 
@@ -29,12 +29,12 @@ const runtimes = computed(() => view.value?.runtimes ?? [])
 const runtime = computed(() => view.value?.runtime)
 const endpoint = computed(() => view.value?.endpoint ?? '')
 const service = computed(() => view.value?.service)
-const grants = computed(() => view.value?.grants ?? [])
+const token = computed(() => view.value?.config.token ?? '')
 const dirty = computed(() => !!view.value && Object.entries(form).some(([key, value]) => view.value!.config[key as keyof NodeConfig] !== value))
 
 function fill(next: NodeView) {
   view.value = next
-  const { node_id: _id, enabled: _enabled, ...editable } = next.config
+  const { node_id: _id, token: _token, enabled: _enabled, ...editable } = next.config
   Object.assign(form, editable)
 }
 
@@ -63,22 +63,11 @@ async function toggleEnabled(enabled: boolean) {
   await save({ enabled })
 }
 
-async function addGrant() {
-  const name = grantName.value.trim()
-  if (!name) { ElMessage.warning('先填对方设备的名称'); return }
+async function regenerate() {
   try {
-    const grant = await api.addGrant(name)
-    grantName.value = ''
-    fill(await api.getNode())
-    if (grant.connection) await copy(grant.connection, `「${name}」的连接串，粘到对方的“添加设备”`)
-  } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-
-async function revoke(grant: Grant) {
-  try {
-    await ElMessageBox.confirm(`吊销后「${grant.name}」立即无法访问本节点，其他设备不受影响。`, '吊销授权', { type: 'warning' })
+    await ElMessageBox.confirm('重新生成后旧令牌立即失效，已连接本机的设备需要重新导入本机配置。', '重新生成令牌', { type: 'warning' })
   } catch { return }
-  try { await api.deleteGrant(grant.id); fill(await api.getNode()) } catch (error) { ElMessage.error(errorMessage(error)) }
+  try { fill(await api.regenerateToken()); ElMessage.success('已生成新令牌') } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
 async function restartService() {
@@ -92,12 +81,10 @@ async function copy(text: string, what: string) {
   try { await navigator.clipboard.writeText(text); ElMessage.success(`已复制${what}`) } catch { ElMessage.error('复制失败，请手动选择') }
 }
 
-/** 复制本机配置：给对方新发一个令牌，打成 JSON 放进剪贴板，到另一台设备上“导入配置”。 */
+/** 复制本机配置：本机地址与令牌打成 JSON 放进剪贴板，到另一台设备上“导入配置”。 */
 async function copyConfig() {
   try {
-    const invite = await api.invite()
-    fill(await api.getNode())
-    await copy(JSON.stringify(invite, null, 2), '本机配置（含新发的令牌，只发给自己的设备），到另一台设备上点“导入配置”')
+    await copy(JSON.stringify(await api.exportConfig(), null, 2), '本机配置（含令牌，只发给自己的设备），到另一台设备上点“导入配置”')
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
@@ -120,7 +107,7 @@ function looksLikeConfig(text: string) {
 async function submitImport(text: string) {
   pasteDialog.saving = true
   try {
-    const peer = await api.importInvite(text)
+    const peer = await api.importConfig(text)
     pasteDialog.open = false
     peers.value = await api.listPeers()
     if (peer.status === 'error') ElMessage.warning(`已导入「${peer.name}」，但暂时连不上：${peer.error}`)
@@ -191,20 +178,11 @@ defineExpose({ reload: load })
           <span v-if="endpoint" class="muted">对方填 {{ endpoint }}</span>
         </div>
 
-        <label>授权</label>
-        <div class="value grants">
-          <div v-for="grant in grants" :key="grant.id" class="grant">
-            <strong>{{ grant.name }}</strong>
-            <span class="muted">{{ formatTime(grant.created_at) }}</span>
-            <el-button size="small" text @click="copy(grant.connection || grant.token, grant.connection ? '连接串（地址#令牌）' : '令牌')">
-              复制{{ grant.connection ? '连接串' : '令牌' }}
-            </el-button>
-            <el-button size="small" text type="danger" @click="revoke(grant)">吊销</el-button>
-          </div>
-          <div class="grant">
-            <el-input v-model="grantName" size="small" placeholder="对方设备名称，每台设备一个令牌" class="grant-name" @keyup.enter="addGrant" />
-            <el-button size="small" @click="addGrant">发放令牌</el-button>
-          </div>
+        <label>令牌</label>
+        <div class="value">
+          <code class="secret">{{ showToken ? token : '•'.repeat(24) }}</code>
+          <el-button size="small" text @click="showToken = !showToken">{{ showToken ? '隐藏' : '显示' }}</el-button>
+          <el-button size="small" text type="danger" @click="regenerate">重新生成</el-button>
         </div>
 
         <template v-if="service">
@@ -212,7 +190,7 @@ defineExpose({ reload: load })
           <div class="value">
             <span class="muted">独立进程 {{ service.pid }}，启动于 {{ formatTime(service.started_at) }}</span>
             <el-tag v-if="service.restart_pending" size="small" type="warning">等待空闲后重启</el-tag>
-            <el-button size="small" text @click="restartService">空闲后重启（加载新代码）</el-button>
+            <el-button size="small" text @click="restartService">空闲后重启</el-button>
           </div>
         </template>
 
@@ -263,11 +241,10 @@ defineExpose({ reload: load })
     <section class="card">
       <header>
         <h3>已连接的设备</h3>
-        <span class="muted">两台设备各“复制本机配置”，到对方“导入配置”，即可互相联系</span>
         <span class="spacer" />
         <el-button size="small" @click="copyConfig">复制本机配置</el-button>
-        <el-button size="small" @click="importConfig">导入配置</el-button>
-        <el-button type="primary" size="small" @click="openAdd">＋ 手动添加</el-button>
+        <el-button type="primary" size="small" @click="importConfig">导入配置</el-button>
+        <el-button size="small" text @click="openAdd">手动添加</el-button>
       </header>
       <el-table :data="peers" empty-text="还没有连接其他设备">
         <el-table-column label="设备" min-width="160">
@@ -296,7 +273,7 @@ defineExpose({ reload: load })
 
     <el-dialog v-model="pasteDialog.open" title="导入配置" width="520px">
       <p class="muted">剪贴板里没有灵网配置，或浏览器不允许读取剪贴板。把另一台设备“复制本机配置”得到的 JSON 粘贴到这里：</p>
-      <el-input v-model="pasteDialog.text" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder='{"lingnet": "invite", "url": "…", "token": "…"}' />
+      <el-input v-model="pasteDialog.text" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder='{"lingnet": 1, "url": "…", "token": "…"}' />
       <template #footer>
         <el-button @click="pasteDialog.open = false">取消</el-button>
         <el-button type="primary" :loading="pasteDialog.saving" :disabled="!pasteDialog.text.trim()" @click="submitImport(pasteDialog.text)">导入并检查连通</el-button>
@@ -332,9 +309,7 @@ defineExpose({ reload: load })
 .value { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .url { max-width: 420px; }
 .ai { width: 180px; }
-.grants { flex-direction: column; align-items: flex-start; gap: 2px; }
-.grant { display: flex; align-items: center; gap: 8px; }
-.grant-name { width: 240px; }
+.secret { font: 12px ui-monospace, Menlo, monospace; background: #f7f9fc; border: 1px solid #e4e7ed; border-radius: 4px; padding: 2px 6px; word-break: break-all; }
 .more { margin-top: 14px; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; font-size: 13px; color: #606266; }
 .more:hover { color: #409eff; }
 .form { margin-top: 12px; }

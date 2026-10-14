@@ -51,12 +51,6 @@
     </section>
 
     <section>
-      <div class="row"><h2 style="margin:0">授权（发给其他设备的令牌）</h2><span class="spacer"></span>
-        <input id="grantName" placeholder="设备名称"><button onclick="addGrant()">新增</button></div>
-      <table id="grants"></table>
-    </section>
-
-    <section>
       <div class="row"><h2 style="margin:0">已连接的设备</h2><span class="spacer"></span>
         <button onclick="copyConfig()">复制本机配置</button><button onclick="importConfig()">导入配置</button></div>
       <table id="peers"></table>
@@ -108,24 +102,19 @@ async function refresh() {
   $('enabled').checked = view.config.enabled
   const s = view.service
   $('service').textContent = s ? `进程 ${s.pid}，启动于 ${time(s.started_at)}；在跑轮次 ${s.running_turns}，本机对话 ${s.running_chats}${s.restart_pending ? '；等待空闲后重启' : ''}` : '嵌入模式'
-  $('grants').innerHTML = view.grants.map(g => `<tr><td>${esc(g.name)}</td><td class="muted">${time(g.created_at)}</td>
-    <td><button onclick='copy(${JSON.stringify(g.connection || g.token)})'>复制${g.connection ? '连接串' : '令牌'}</button>
-    <button onclick='delGrant(${JSON.stringify(g.id)}, ${JSON.stringify(g.name)})'>吊销</button></td></tr>`).join('') || '<tr><td class="muted">还没有授权</td></tr>'
   $('peers').innerHTML = peers.map(p => `<tr><td>${esc(p.name)}</td><td class="muted">${esc(p.url)}</td>
     <td class="${p.status === 'available' ? 'ok' : 'muted'}">${esc(p.status)}</td>
     <td><button onclick='checkPeer(${JSON.stringify(p.id)})'>检查</button></td></tr>`).join('') || '<tr><td class="muted">还没有连接其他设备</td></tr>'
 }
 async function act(fn) { try { await fn(); await refresh() } catch (error) { alert(error.message) } }
 const toggleEnabled = enabled => act(() => call('PUT', '/node', { enabled }))
-const addGrant = () => act(async () => { const name = $('grantName').value.trim(); if (!name) throw new Error('先填设备名称'); await call('POST', '/grants', { name }); $('grantName').value = '' })
-const delGrant = (id, name) => confirm(`吊销「${name}」的令牌？对方将立即无法访问本节点。`) && act(() => call('DELETE', `/grants/${id}`))
 const checkPeer = id => act(() => call('POST', `/peers/${id}/check`))
-const copyConfig = () => act(async () => copy(JSON.stringify(await call('POST', '/invite', {}), null, 2)))
+const copyConfig = () => act(async () => copy(JSON.stringify(await call('GET', '/node/export'), null, 2)))
 async function importConfig() {
   let text = ''
   try { text = (await navigator.clipboard.readText()).trim() } catch {}
   if (!text.includes('token')) text = prompt('粘贴另一台设备“复制本机配置”得到的 JSON：') || ''
-  if (text.trim()) await act(async () => { const peer = await call('POST', '/peers/import', { invite: text }); alert(`已导入「${peer.name}」：${peer.status}`) })
+  if (text.trim()) await act(async () => { const peer = await call('POST', '/peers/import', { config: text }); alert(`已导入「${peer.name}」：${peer.status}`) })
 }
 const restart = () => act(() => call('POST', '/service/restart'))
 async function copy(text) { try { await navigator.clipboard.writeText(text); alert('已复制') } catch { prompt('复制失败，请手动复制：', text) } }

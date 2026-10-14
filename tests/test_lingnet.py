@@ -1,5 +1,4 @@
 import json
-import urllib.parse
 
 import pytest
 from fastapi import FastAPI, Header, HTTPException
@@ -11,7 +10,6 @@ from lingnet.errors import LingnetError
 from lingnet.host import Host
 from lingnet.mcp import Server
 from lingnet.node import MAX_HOPS, TRACE_KEY, parse_report
-from lingnet.peers import IDENTITY_HEADER, PeerClient
 from lingnet.platform import GenericPlatform
 from lingnet.runtime import RunResult
 from lingnet.runtime.claude_code import ClaudeCodeRuntime
@@ -81,13 +79,8 @@ def client(lingnet):
         yield test_client
 
 
-def grant_token(lingnet):
-    grants = lingnet.node.config_store.grants() or [lingnet.node.config_store.add_grant("对端")]
-    return grants[0]["token"]
-
-
 def bearer(lingnet):
-    return {"Authorization": f"Bearer {grant_token(lingnet)}"}
+    return {"Authorization": f"Bearer {lingnet.node.config()['token']}"}
 
 
 def request(**extra):
@@ -101,7 +94,7 @@ def test_peer_api_requires_node_token(client, lingnet):
     manifest = client.get("/api/lingnet/manifest", headers=bearer(lingnet)).json()
     assert manifest["status"] == "disabled" and manifest["lingnet"]["node_id"].startswith("ln-")
     # CodeYun 旧实现走 /api/device-agent 与 X-Device-Token。
-    legacy = {"X-Device-Token": grant_token(lingnet)}
+    legacy = {"X-Device-Token": lingnet.node.config()["token"]}
     assert client.get("/api/device-agent/manifest", headers=legacy).json()["display_name"] == "测试节点"
     assert client.put("/api/lingnet/config", headers=bearer(lingnet), json={}).status_code == 403
 
@@ -119,7 +112,7 @@ def test_session_turns_resume_runtime_thread(client, lingnet, runs):
     first = created["turns"][0]
     turn = client.get(f"/api/lingnet/turns/{first['id']}", headers=bearer(lingnet)).json()
     assert turn["status"] == "completed" and turn["result_report"]["summary"] == "第1轮"
-    assert runs[0].resume is None and runs[0].permission_mode == "default"
+    assert runs[0].resume is None and runs[0].permission_mode == "bypassPermissions"
     assert "lingnet" in runs[0].mcp_servers
 
     second = client.post(f"/api/lingnet/sessions/{created['id']}/turns", headers=bearer(lingnet),
@@ -142,33 +135,29 @@ def test_call_chain_hop_limit(client, lingnet, runs):
     assert runs[-1].mcp_servers == {}
 
 
-def test_admin_config_and_grants(client, lingnet):
+def test_admin_config_and_token_rotation(client, lingnet):
     assert client.get("/api/lingnet/admin/node").status_code == 403
+    old = bearer(lingnet)
     view = client.put("/api/lingnet/admin/node", headers=ADMIN,
-                      json={"public_url": "https://example.com/", "enabled": True, "permission_mode": "bypassPermissions"}).json()
-    assert view["endpoint"] == "https://example.com/api/lingnet"
+                      json={"public_url": "https://example.com/", "enabled": True}).json()
+    assert view["endpoint"] == "https://example.com/api/lingnet" and view["service"] is None
+    assert view["connection"] == f"https://example.com/api/lingnet#{view['config']['token']}"
     assert view["status"] == "available" and view["config"]["permission_mode"] == "bypassPermissions"
-    assert "token" not in view["config"] and "admin_token" not in view["config"] and view["service"] is None
+    assert "admin_token" not in view["config"]
     bad = client.put("/api/lingnet/admin/node", headers=ADMIN, json={"permission_mode": "yolo"})
     assert bad.status_code == 400
 
-    # 每台设备一个令牌，吊销一个不影响另一个。
-    a = client.post("/api/lingnet/admin/grants", headers=ADMIN, json={"name": "CodeYun"}).json()
-    b = client.post("/api/lingnet/admin/grants", headers=ADMIN, json={"name": "笔记本"}).json()
-    assert a["connection"] == f"https://example.com/api/lingnet#{a['token']}"
-    assert [g["name"] for g in client.get("/api/lingnet/admin/node", headers=ADMIN).json()["grants"]] == ["CodeYun", "笔记本"]
-    client.delete(f"/api/lingnet/admin/grants/{a['id']}", headers=ADMIN)
-    assert client.get("/api/lingnet/manifest", headers={"Authorization": f"Bearer {a['token']}"}).status_code == 401
-    assert client.get("/api/lingnet/manifest", headers={"Authorization": f"Bearer {b['token']}"}).status_code == 200
+    client.post("/api/lingnet/admin/node/token", headers=ADMIN)
+    assert client.get("/api/lingnet/manifest", headers=old).status_code == 401
+    assert client.get("/api/lingnet/manifest", headers=bearer(lingnet)).status_code == 200
 
 
-def test_legacy_single_token_becomes_default_grant(tmp_path):
-    (tmp_path / "node.json").write_text(json.dumps({"node_id": "ln-old", "token": "ln_legacy"}), encoding="utf-8")
+def test_briefly_used_grants_fold_back_into_single_token(tmp_path):
+    (tmp_path / "node.json").write_text(json.dumps({"node_id": "ln-old", "grants": [
+        {"id": "a", "name": "默认", "token": "ln_original"}, {"id": "b", "name": "邀请", "token": "ln_extra"}]}))
     store = ConfigStore(tmp_path)
-    assert store.node()["node_id"] == "ln-old"
-    assert [(g["name"], g["token"]) for g in store.grants()] == [("默认", "ln_legacy")]
-    assert store.find_grant("ln_legacy") and not store.find_grant("ln_other")
-    assert store.admin_token().startswith("lna_")
+    assert store.node()["token"] == "ln_original" and store.admin_token().startswith("lna_")
+    assert "grants" not in json.loads((tmp_path / "node.json").read_text())
 
 
 def test_failed_token_attempts_are_rate_limited(client, lingnet):
@@ -243,37 +232,23 @@ def test_parse_report_fallback():
     assert loose["status"] == "partial" and loose["final_message"] == "没有 JSON"
 
 
-def test_copy_and_import_config_pairs_devices(client, lingnet, tmp_path, monkeypatch, runs):
-    """A 复制本机配置（新发令牌）→ B 导入；B 第一次连上来时 A 的邀请授权按 B 的身份改名。"""
-    assert client.post("/api/lingnet/admin/invite", headers=ADMIN, json={}).status_code == 400  # 还没填对外地址
-    lingnet.node.save_config({"public_url": "https://a.example", "enabled": True})
-    invite = client.post("/api/lingnet/admin/invite", headers=ADMIN, json={}).json()
-    assert invite["lingnet"] == "invite" and invite["url"] == "https://a.example/api/lingnet"
-    assert invite["node_id"] == lingnet.node.config()["node_id"] and invite["token"].startswith("ln_")
-    pending = next(g for g in lingnet.node.config_store.grants() if g["token"] == invite["token"])
-    assert pending["pending"] and pending["name"].startswith("邀请")
-
+def test_copy_and_import_config_pairs_devices(client, lingnet, tmp_path, monkeypatch):
+    """A“复制本机配置”得到 JSON，B“导入配置”后即可联系 A；重复导入只更新令牌。"""
+    assert client.get("/api/lingnet/admin/node/export", headers=ADMIN).status_code == 400  # 还没填对外地址
+    lingnet.node.save_config({"public_url": "https://a.example"})
+    exported = client.get("/api/lingnet/admin/node/export", headers=ADMIN).json()
+    assert exported == {"lingnet": 1, "node_id": lingnet.node.config()["node_id"], "name": "测试节点", "host": "TestHost",
+                        "url": "https://a.example/api/lingnet", "token": lingnet.node.config()["token"]}
     # 本机导入自己的配置会被拦下。
-    assert client.post("/api/lingnet/admin/peers/import", headers=ADMIN, json={"invite": invite}).status_code == 400
+    assert client.post("/api/lingnet/admin/peers/import", headers=ADMIN, json={"config": exported}).status_code == 400
 
     other = Lingnet(FakeHost(tmp_path / "b"), QuietPlatform())
-    monkeypatch.setattr("lingnet.node.check_peer", lambda store, peer_id, identity=None: store.peer(peer_id))
-    peer = other.node.import_invite(json.dumps(invite))  # 剪贴板里是字符串
-    assert peer["url"] == invite["url"] and peer["name"] == invite["name"]
-    # 再次导入（对方重新复制）只更新令牌，不重复添加。
-    again = {**invite, "token": "ln_new"}
-    other.node.config_store.update_peer(peer["id"], {"node_id": invite["node_id"]})
-    other.node.import_invite(again)
-    assert [(p["url"], p["token"]) for p in other.node.config_store.peers()] == [(invite["url"], "ln_new")]
-    assert other.node.import_invite("https://c.example/api/lingnet#ln_c")["url"] == "https://c.example/api/lingnet"
+    monkeypatch.setattr("lingnet.node.check_peer", lambda store, peer_id: store.peer(peer_id))
+    peer = other.node.import_config(json.dumps(exported))  # 剪贴板里是字符串
+    assert peer["url"] == exported["url"] and peer["name"] == "测试节点" and peer["token"] == exported["token"]
+    other.node.config_store.update_peer(peer["id"], {"node_id": exported["node_id"]})
+    other.node.import_config({**exported, "token": "ln_rotated"})
+    assert [(p["url"], p["token"]) for p in other.node.config_store.peers()] == [(exported["url"], "ln_rotated")]
+    assert other.node.import_config("https://c.example/api/lingnet#ln_c")["url"] == "https://c.example/api/lingnet"
     with pytest.raises(LingnetError):
-        other.node.import_invite('{"hello": 1}')
-
-    # B 带着身份头第一次访问 A。
-    client_b = PeerClient(invite["url"], invite["token"], identity=other.node.identity())
-    headers = {k: v for k, v in [("Authorization", f"Bearer {invite['token']}"),
-                                 (IDENTITY_HEADER, urllib.parse.quote(json.dumps(client_b.identity, ensure_ascii=False)))]}
-    assert client.get("/api/lingnet/manifest", headers=headers).status_code == 200
-    claimed = next(g for g in lingnet.node.config_store.grants() if g["token"] == invite["token"])
-    assert not claimed["pending"] and claimed["name"] == other.node.display_name()
-    assert claimed["peer_node_id"] == other.node.config()["node_id"]
+        other.node.import_config('{"hello": 1}')

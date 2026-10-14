@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import urllib.parse
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
@@ -19,7 +18,6 @@ from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
 from lingnet.errors import LingnetError, PeerError
 from lingnet.node import Node
-from lingnet.peers import IDENTITY_HEADER
 from lingnet.roles import ROLES
 from lingnet.runtime import RUNTIMES, RuntimeError_, create_runtime
 
@@ -75,17 +73,9 @@ class PeerUpdate(BaseModel):
     notes: Optional[str] = None
 
 
-class GrantCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
-
-
-class InviteCreate(BaseModel):
-    name: str = Field(default="", max_length=60)
-
-
-class InviteImport(BaseModel):
+class ConfigImport(BaseModel):
     #: 对方“复制本机配置”得到的 JSON（对象或字符串），也接受 地址#令牌。
-    invite: Any
+    config: Any
 
 
 class Message(BaseModel):
@@ -129,21 +119,10 @@ def peer_router(node: Node) -> APIRouter:
     def require_token(request: Request, authorization: str = Header(""), x_device_token: str = Header("")):
         source = client_key(request)
         node.limiter.check(source)
-        grant = node.check_token(bearer(authorization)) or node.check_token(x_device_token.strip())
-        if not grant:
+        if not (node.check_token(bearer(authorization)) or node.check_token(x_device_token.strip())):
             node.limiter.record(source)
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "灵网令牌无效",
                                 headers={"WWW-Authenticate": "Bearer"})
-        if grant.get("pending"):
-            claim(grant, request.headers.get(IDENTITY_HEADER, ""))
-
-    def claim(grant: dict[str, Any], header: str) -> None:
-        try:
-            identity = json.loads(urllib.parse.unquote(header)) if header else {}
-        except json.JSONDecodeError:
-            identity = {}
-        if isinstance(identity, dict) and identity.get("name"):
-            node.config_store.claim_grant(grant["id"], name=str(identity["name"]), node_id=str(identity.get("id") or ""))
 
     router = APIRouter(dependencies=[Depends(require_token)])
 
@@ -191,7 +170,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def node_view() -> dict[str, Any]:
         config = node.config()
         runtime = _call(create_runtime, config["runtime"], node.platform)
-        return {"config": config, "endpoint": node.endpoint(config), "grants": node.grants_view(config),
+        return {"config": config, "endpoint": node.endpoint(config), "connection": node.connection_string(config),
                 "service": service_view(), "display_name": node.display_name(config), "status": node.manifest()["status"],
                 "platform": node.platform.describe(), "host": node.host.name, "runtime": runtime.describe(),
                 "runtimes": [{"id": key, "label": cls.label} for key, cls in RUNTIMES.items()],
@@ -206,26 +185,20 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         _call(node.save_config, payload.model_dump(exclude_none=True))
         return node_view()
 
-    # ---------- 授权：每台对端一个令牌，可单独吊销 ----------
+    @router.post("/node/token")
+    def regenerate_token():
+        node.config_store.regenerate_token()
+        return node_view()
 
-    @router.post("/grants")
-    def add_grant(payload: GrantCreate):
-        grant = node.config_store.add_grant(payload.name)
-        return {**grant, "connection": node.connection_string(grant)}
-
-    @router.post("/invite")
-    def invite(payload: InviteCreate):
-        """复制本机配置：返回给对方导入的 JSON（含新发的令牌）。"""
-        return _call(node.invite, payload.name)
+    @router.get("/node/export")
+    def export_config():
+        """复制本机配置：给另一台设备导入的 JSON（本机身份、地址、令牌）。"""
+        return _call(node.export_config)
 
     @router.post("/peers/import")
-    def import_invite(payload: InviteImport):
-        return _call(node.import_invite, payload.invite)
-
-    @router.delete("/grants/{grant_id}")
-    def delete_grant(grant_id: str):
-        _call(node.config_store.delete_grant, grant_id)
-        return {"ok": True}
+    def import_config(payload: ConfigImport):
+        """导入配置：另一台设备“复制本机配置”得到的 JSON（也接受 地址#令牌），新增或更新对端。"""
+        return _call(node.import_config, payload.config)
 
     # ---------- 服务进程 ----------
 
