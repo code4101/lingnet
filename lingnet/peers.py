@@ -17,16 +17,11 @@ if TYPE_CHECKING:
 TERMINAL_STATUSES = ("completed", "failed")
 
 
-#: 灵网节点之间附带的发起方身份（URL 编码的 JSON {id, name}），对方据此给“邀请”授权起名。
-IDENTITY_HEADER = "X-Lingnet-From"
-
-
 class PeerClient:
-    def __init__(self, url: str, token: str, *, timeout: float = 30, identity: dict[str, str] | None = None):
+    def __init__(self, url: str, token: str, *, timeout: float = 30):
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
-        self.identity = identity
 
     def request(self, method: str, path: str, body: Any = None, params: dict[str, Any] | None = None) -> Any:
         url = f"{self.url}{path}"
@@ -36,8 +31,6 @@ class PeerClient:
         # 两个头都带：灵网认 Bearer，CodeYun 旧实现认 X-Device-Token。
         headers = {"Authorization": f"Bearer {self.token}", "X-Device-Token": self.token,
                    "Content-Type": "application/json", "Accept": "application/json"}
-        if self.identity:
-            headers[IDENTITY_HEADER] = urllib.parse.quote(json.dumps(self.identity, ensure_ascii=False))
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -78,11 +71,11 @@ class PeerClient:
         return turn
 
 
-def check_peer(store: ConfigStore, peer_key: str, identity: dict[str, str] | None = None) -> dict[str, Any]:
+def check_peer(store: ConfigStore, peer_key: str) -> dict[str, Any]:
     """请求对端 manifest，记录连通状态、节点 id 和展示名。"""
     peer = store.peer(peer_key)
     try:
-        manifest = PeerClient(peer["url"], peer["token"], timeout=15, identity=identity).manifest()
+        manifest = PeerClient(peer["url"], peer["token"], timeout=15).manifest()
     except PeerError as exc:
         return store.update_peer(peer["id"], {"status": "error", "error": str(exc), "checked_at": time.time()})
     summary = {key: manifest.get(key) for key in ("display_name", "hostname", "device_role", "responsibilities",

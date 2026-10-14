@@ -1,12 +1,11 @@
 """节点配置与对端名录：保存在数据目录的 JSON 文件里（权限 600），令牌也在其中。
 
-- 授权（grants）：发给其他设备的访问令牌，每台设备一个，可单独吊销，一处泄露不必全部重新配对。
+- 访问令牌（token）：其他设备凭它联系本机；“复制本机配置”导出的就是地址加这个令牌。
 - 管理口令（admin_token）：本机管理员的兜底凭据，宿主宕机时仍能打开灵网的应急页面。只在本机命令行查看。
 """
 
 from __future__ import annotations
 
-import hmac
 import json
 import secrets
 import threading
@@ -31,8 +30,9 @@ NODE_DEFAULTS: dict[str, Any] = {
     "responsibilities": "",
     "runtime": "claude-code",
     "model": "",
-    # 默认逐项审批：-p 模式下需审批的操作直接被拒，相当于只读。要让主体真正办事，由本机管理员在配置页放开。
-    "permission_mode": "default",
+    # 默认跳过所有审批，主体可以直接办事；接待本身默认关闭，开启时页面会再确认一次。
+    # 各设备都是用户本人的，访问边界靠本机令牌（泄露时在配置页重新生成）。
+    "permission_mode": "bypassPermissions",
     "cwd": str(Path.home()),
     "timeout_seconds": 900,
     "notify": True,
@@ -56,12 +56,6 @@ def _read(path: Path, default: Any) -> Any:
 
 def new_token(prefix: str = "ln") -> str:
     return f"{prefix}_{secrets.token_urlsafe(32)}"
-
-
-def _new_grant(name: str, token: str | None = None, *, pending: bool = False) -> dict[str, Any]:
-    """pending：复制本机配置时发出的邀请，还不知道给了哪台设备，对方第一次连上来时按它的身份改名。"""
-    return {"id": uuid.uuid4().hex[:8], "name": name.strip() or "未命名", "token": token or new_token(),
-            "created_at": time.time(), "pending": pending, "peer_node_id": ""}
 
 
 def normalize_url(url: str) -> str:
@@ -91,25 +85,27 @@ class ConfigStore:
     # ---------- 本节点 ----------
 
     def _stored(self) -> dict[str, Any]:
-        """读出 node.json，缺少的身份字段补齐后写回；旧版的单一令牌迁移成名为“默认”的授权。"""
+        """读出 node.json，缺少的身份字段补齐后写回。"""
         stored = _read(self.node_path, {})
         stored = stored if isinstance(stored, dict) else {}
-        if stored.get("node_id") and stored.get("admin_token") and isinstance(stored.get("grants"), list):
+        if stored.get("node_id") and stored.get("token") and stored.get("admin_token"):
             return stored
         with self._lock:
             stored = _read(self.node_path, {}) if self.node_path.is_file() else {}
             stored.setdefault("node_id", f"ln-{uuid.uuid4().hex[:12]}")
+            # 曾短暂试行过“每台设备一个授权”，沿用其中第一个（即原来的令牌），已连接的设备不受影响。
+            grants = stored.pop("grants", None)
+            if not stored.get("token") and isinstance(grants, list) and grants:
+                stored["token"] = grants[0]["token"]
+            stored.setdefault("token", new_token())
             stored.setdefault("admin_token", new_token("lna"))
-            if not isinstance(stored.get("grants"), list):
-                legacy = stored.pop("token", None)
-                stored["grants"] = [_new_grant("默认", legacy)] if legacy else []
             _write_private(self.node_path, stored)
         return stored
 
     def node(self) -> dict[str, Any]:
         stored = self._stored()
         config = {**self.defaults, **{k: v for k, v in stored.items() if k in self.defaults}}
-        config["node_id"] = stored["node_id"]
+        config["node_id"], config["token"] = stored["node_id"], stored["token"]
         return config
 
     def save_node(self, changes: dict[str, Any], *, validate=None) -> dict[str, Any]:
@@ -125,52 +121,16 @@ class ConfigStore:
             _write_private(self.node_path, stored)
         return self.node()
 
+    def regenerate_token(self) -> str:
+        self._stored()
+        with self._lock:
+            stored = _read(self.node_path, {})
+            stored["token"] = new_token()
+            _write_private(self.node_path, stored)
+        return stored["token"]
+
     def admin_token(self) -> str:
         return self._stored()["admin_token"]
-
-    # ---------- 授权：发给其他设备的访问令牌 ----------
-
-    def grants(self) -> list[dict[str, Any]]:
-        return list(self._stored()["grants"])
-
-    def find_grant(self, token: str | None) -> dict[str, Any] | None:
-        if not token:
-            return None
-        # 逐个比较且不提前返回，耗时与哪个令牌匹配无关。
-        found = None
-        for grant in self.grants():
-            if hmac.compare_digest(token.encode(), str(grant["token"]).encode()):
-                found = grant
-        return found
-
-    def add_grant(self, name: str, *, pending: bool = False) -> dict[str, Any]:
-        self._stored()
-        grant = _new_grant(name, pending=pending)
-        with self._lock:
-            stored = _read(self.node_path, {})
-            stored["grants"] = [*stored.get("grants", []), grant]
-            _write_private(self.node_path, stored)
-        return grant
-
-    def claim_grant(self, grant_id: str, *, name: str, node_id: str) -> None:
-        """邀请授权第一次被使用：记下使用方的名称与节点 id。"""
-        with self._lock:
-            stored = _read(self.node_path, {})
-            for grant in stored.get("grants", []):
-                if grant["id"] == grant_id and grant.get("pending"):
-                    grant.update(pending=False, name=name.strip()[:60] or grant["name"], peer_node_id=node_id)
-                    _write_private(self.node_path, stored)
-                    return
-
-    def delete_grant(self, grant_id: str) -> None:
-        self._stored()
-        with self._lock:
-            stored = _read(self.node_path, {})
-            remaining = [g for g in stored.get("grants", []) if g["id"] != grant_id]
-            if len(remaining) == len(stored.get("grants", [])):
-                raise LookupError(f"没有这个授权：{grant_id}")
-            stored["grants"] = remaining
-            _write_private(self.node_path, stored)
 
     # ---------- 对端名录 ----------
 

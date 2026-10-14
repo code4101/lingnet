@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import sys
@@ -73,21 +74,17 @@ class Node:
     def save_config(self, changes: dict[str, Any]) -> dict[str, Any]:
         return self.config_store.save_node(changes, validate=self._validate)
 
-    def check_token(self, token: str | None) -> dict[str, Any] | None:
-        """令牌对应的授权（发给哪台设备的），无效返回 None。"""
-        return self.config_store.find_grant(token)
+    def check_token(self, token: str | None) -> bool:
+        return bool(token) and hmac.compare_digest(token.encode(), self.config()["token"].encode())
 
     def endpoint(self, config: dict[str, Any] | None = None, prefix: str = "/api/lingnet") -> str:
         public_url = (config or self.config())["public_url"]
         return f"{public_url}{prefix}" if public_url else ""
 
-    def connection_string(self, grant: dict[str, Any], config: dict[str, Any] | None = None) -> str:
-        endpoint = self.endpoint(config)
-        return f"{endpoint}#{grant['token']}" if endpoint else ""
-
-    def grants_view(self, config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    def connection_string(self, config: dict[str, Any] | None = None) -> str:
         config = config or self.config()
-        return [{**grant, "connection": self.connection_string(grant, config)} for grant in self.config_store.grants()]
+        endpoint = self.endpoint(config)
+        return f"{endpoint}#{config['token']}" if endpoint else ""
 
     def display_name(self, config: dict[str, Any] | None = None) -> str:
         config = config or self.config()
@@ -121,38 +118,32 @@ class Node:
 
     # ---------- 对端 ----------
 
-    def identity(self) -> dict[str, str]:
-        config = self.config()
-        return {"id": config["node_id"], "name": self.display_name(config)}
-
     def peer_client(self, peer: dict[str, Any], timeout: float = 30) -> PeerClient:
-        return PeerClient(peer["url"], peer["token"], timeout=timeout, identity=self.identity())
+        return PeerClient(peer["url"], peer["token"], timeout=timeout)
 
-    def invite(self, name: str = "") -> dict[str, Any]:
-        """复制本机配置：为对方新发一个令牌，连同本机身份与地址打成 JSON，对方“导入配置”后即可联系本机。"""
+    def export_config(self) -> dict[str, Any]:
+        """复制本机配置：本机身份、地址与令牌打成 JSON，对方“导入配置”后即可联系本机。"""
         config = self.config()
         if not config["public_url"]:
             raise LingnetError("先在“地址”里填写本机的对外地址，对方才能连上")
-        label = name.strip() or f"邀请 {time.strftime('%m-%d %H:%M')}"
-        grant = self.config_store.add_grant(label, pending=not name.strip())
-        return {"lingnet": "invite", "version": 1, "node_id": config["node_id"], "name": self.display_name(config),
-                "host": self.host.name, "url": self.endpoint(config), "token": grant["token"], "created_at": time.time()}
+        return {"lingnet": 1, "node_id": config["node_id"], "name": self.display_name(config), "host": self.host.name,
+                "url": self.endpoint(config), "token": config["token"]}
 
-    def import_invite(self, invite: Any) -> dict[str, Any]:
-        """导入对方的配置 JSON（也接受旧的连接串 地址#令牌），新增或更新对端并检查连通。"""
-        if isinstance(invite, str):
-            text = invite.strip()
+    def import_config(self, data: Any) -> dict[str, Any]:
+        """导入对方的配置 JSON（也接受连接串 地址#令牌），新增或更新对端并检查连通。"""
+        config = data
+        if isinstance(config, str):
             try:
-                invite = json.loads(text)
+                config = json.loads(config.strip())
             except json.JSONDecodeError:
-                url, token = parse_connection(text)
-                invite = {"url": url, "token": token}
-        if not isinstance(invite, dict) or not invite.get("url") or not invite.get("token"):
+                url, token = parse_connection(data)
+                config = {"url": url, "token": token}
+        if not isinstance(config, dict) or not config.get("url") or not config.get("token"):
             raise LingnetError("不是灵网配置：需要包含 url 与 token 的 JSON，或 地址#令牌")
-        if invite.get("node_id") and invite["node_id"] == self.config()["node_id"]:
+        if config.get("node_id") and config["node_id"] == self.config()["node_id"]:
             raise LingnetError("这是本机自己的配置，请到另一台设备上导入")
-        peer = self.config_store.upsert_peer(url=str(invite["url"]), token=str(invite["token"]),
-                                             name=str(invite.get("name") or ""), node_id=str(invite.get("node_id") or ""))
+        peer = self.config_store.upsert_peer(url=str(config["url"]), token=str(config["token"]),
+                                             name=str(config.get("name") or ""), node_id=str(config.get("node_id") or ""))
         return self.check_peer(peer["id"])
 
     def add_peer(self, *, connection: str = "", url: str = "", token: str = "", name: str = "",
@@ -163,7 +154,7 @@ class Node:
         return self.check_peer(peer["id"])
 
     def check_peer(self, peer_id: str) -> dict[str, Any]:
-        return check_peer(self.config_store, peer_id, self.identity())
+        return check_peer(self.config_store, peer_id)
 
     def new_trace(self) -> dict[str, Any]:
         """本机发起的新调用链（人在本机对话或配置页里发起）。"""
