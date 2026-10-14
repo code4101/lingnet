@@ -11,6 +11,7 @@ const form = reactive<Partial<NodeConfig>>({})
 const peers = ref<Peer[]>([])
 const saving = ref(false), showMore = ref(false), checking = ref<string>(''), grantName = ref('')
 const dialog = reactive({ open: false, editing: '', url: '', token: '', name: '', saving: false })
+const pasteDialog = reactive({ open: false, text: '', saving: false })
 
 const PERMISSION_LABELS: Record<string, string> = {
   bypassPermissions: '跳过所有审批（主体可直接办事）', acceptEdits: '自动接受编辑', default: '逐项审批（远程请求相当于只读）', plan: '只做计划',
@@ -89,6 +90,42 @@ async function restartService() {
 
 async function copy(text: string, what: string) {
   try { await navigator.clipboard.writeText(text); ElMessage.success(`已复制${what}`) } catch { ElMessage.error('复制失败，请手动选择') }
+}
+
+/** 复制本机配置：给对方新发一个令牌，打成 JSON 放进剪贴板，到另一台设备上“导入配置”。 */
+async function copyConfig() {
+  try {
+    const invite = await api.invite()
+    fill(await api.getNode())
+    await copy(JSON.stringify(invite, null, 2), '本机配置（含新发的令牌，只发给自己的设备），到另一台设备上点“导入配置”')
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+/** 导入配置：直接读剪贴板；浏览器不允许读或内容不对时，弹出输入框手动粘贴。 */
+async function importConfig() {
+  let text = ''
+  try { text = (await navigator.clipboard.readText()).trim() } catch { /* 未授权读剪贴板 */ }
+  if (!looksLikeConfig(text)) {
+    Object.assign(pasteDialog, { open: true, text: '' })
+    return
+  }
+  await submitImport(text)
+}
+
+function looksLikeConfig(text: string) {
+  if (/^https?:\/\/\S+#\S+$/.test(text)) return true
+  try { const value = JSON.parse(text); return !!value?.url && !!value?.token } catch { return false }
+}
+
+async function submitImport(text: string) {
+  pasteDialog.saving = true
+  try {
+    const peer = await api.importInvite(text)
+    pasteDialog.open = false
+    peers.value = await api.listPeers()
+    if (peer.status === 'error') ElMessage.warning(`已导入「${peer.name}」，但暂时连不上：${peer.error}`)
+    else ElMessage.success(`已导入并连接「${peer.name}」`)
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally { pasteDialog.saving = false }
 }
 
 function openAdd() {
@@ -226,8 +263,11 @@ defineExpose({ reload: load })
     <section class="card">
       <header>
         <h3>已连接的设备</h3>
+        <span class="muted">两台设备各“复制本机配置”，到对方“导入配置”，即可互相联系</span>
         <span class="spacer" />
-        <el-button type="primary" size="small" @click="openAdd">＋ 添加设备</el-button>
+        <el-button size="small" @click="copyConfig">复制本机配置</el-button>
+        <el-button size="small" @click="importConfig">导入配置</el-button>
+        <el-button type="primary" size="small" @click="openAdd">＋ 手动添加</el-button>
       </header>
       <el-table :data="peers" empty-text="还没有连接其他设备">
         <el-table-column label="设备" min-width="160">
@@ -253,6 +293,15 @@ defineExpose({ reload: load })
         </el-table-column>
       </el-table>
     </section>
+
+    <el-dialog v-model="pasteDialog.open" title="导入配置" width="520px">
+      <p class="muted">剪贴板里没有灵网配置，或浏览器不允许读取剪贴板。把另一台设备“复制本机配置”得到的 JSON 粘贴到这里：</p>
+      <el-input v-model="pasteDialog.text" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder='{"lingnet": "invite", "url": "…", "token": "…"}' />
+      <template #footer>
+        <el-button @click="pasteDialog.open = false">取消</el-button>
+        <el-button type="primary" :loading="pasteDialog.saving" :disabled="!pasteDialog.text.trim()" @click="submitImport(pasteDialog.text)">导入并检查连通</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="dialog.open" :title="dialog.editing ? '编辑设备' : '添加设备'" width="480px">
       <el-form label-width="56px">

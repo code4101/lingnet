@@ -26,6 +26,10 @@ export interface NodeConfig {
 }
 /** 发给其他设备的访问令牌，每台设备一个，可单独吊销。connection = 地址#令牌（未填对外地址时为空）。 */
 export interface Grant { id: string; name: string; token: string; created_at: number; connection: string }
+/** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
+export interface Invite {
+  lingnet: 'invite'; version: number; node_id: string; name: string; host: string; url: string; token: string; created_at: number
+}
 /** 独立服务模式的进程信息；嵌入宿主时为 null。 */
 export interface ServiceInfo {
   mode: 'service'; pid: number; started_at: number; restart_pending: boolean; running_turns: number; running_chats: number
@@ -113,6 +117,10 @@ export function createApi(binding: LingnetHostBinding) {
   return {
     getNode: () => data(http.get<NodeView>(`${ADMIN}/node`)),
     updateNode: (changes: Partial<NodeConfig>) => data(http.put<NodeView>(`${ADMIN}/node`, changes)),
+    /** 复制本机配置：为对方新发一个令牌，返回给对方导入的 JSON。 */
+    invite: (name = '') => data(http.post<Invite>(`${ADMIN}/invite`, { name })),
+    /** 导入对方的配置 JSON（也接受 地址#令牌），新增或更新对端。 */
+    importInvite: (invite: unknown) => data(http.post<Peer>(`${ADMIN}/peers/import`, { invite }, { timeout: 30_000 })),
     addGrant: (name: string) => data(http.post<Grant>(`${ADMIN}/grants`, { name })),
     deleteGrant: (id: string) => http.delete(`${ADMIN}/grants/${id}`),
     restartService: () => data(http.post<ServiceInfo>(`${ADMIN}/service/restart`)),

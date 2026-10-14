@@ -58,9 +58,10 @@ def new_token(prefix: str = "ln") -> str:
     return f"{prefix}_{secrets.token_urlsafe(32)}"
 
 
-def _new_grant(name: str, token: str | None = None) -> dict[str, Any]:
+def _new_grant(name: str, token: str | None = None, *, pending: bool = False) -> dict[str, Any]:
+    """pending：复制本机配置时发出的邀请，还不知道给了哪台设备，对方第一次连上来时按它的身份改名。"""
     return {"id": uuid.uuid4().hex[:8], "name": name.strip() or "未命名", "token": token or new_token(),
-            "created_at": time.time()}
+            "created_at": time.time(), "pending": pending, "peer_node_id": ""}
 
 
 def normalize_url(url: str) -> str:
@@ -142,14 +143,24 @@ class ConfigStore:
                 found = grant
         return found
 
-    def add_grant(self, name: str) -> dict[str, Any]:
+    def add_grant(self, name: str, *, pending: bool = False) -> dict[str, Any]:
         self._stored()
-        grant = _new_grant(name)
+        grant = _new_grant(name, pending=pending)
         with self._lock:
             stored = _read(self.node_path, {})
             stored["grants"] = [*stored.get("grants", []), grant]
             _write_private(self.node_path, stored)
         return grant
+
+    def claim_grant(self, grant_id: str, *, name: str, node_id: str) -> None:
+        """邀请授权第一次被使用：记下使用方的名称与节点 id。"""
+        with self._lock:
+            stored = _read(self.node_path, {})
+            for grant in stored.get("grants", []):
+                if grant["id"] == grant_id and grant.get("pending"):
+                    grant.update(pending=False, name=name.strip()[:60] or grant["name"], peer_node_id=node_id)
+                    _write_private(self.node_path, stored)
+                    return
 
     def delete_grant(self, grant_id: str) -> None:
         self._stored()
@@ -187,6 +198,14 @@ class ConfigStore:
                 raise LingnetError(f"已连接过这个地址：{peer['url']}")
             _write_private(self.peers_path, [*peers, peer])
         return peer
+
+    def upsert_peer(self, *, url: str, token: str, name: str = "", node_id: str = "") -> dict[str, Any]:
+        """导入对方配置：同一节点（或同一地址）已连接过就换成新令牌，否则新增。"""
+        url = normalize_url(url)
+        for peer in self.peers():
+            if (node_id and peer.get("node_id") == node_id) or peer["url"] == url:
+                return self.update_peer(peer["id"], {"url": url, "token": token.strip(), "name": peer["name"] or name})
+        return self.add_peer(url=url, token=token, name=name)
 
     def update_peer(self, peer_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

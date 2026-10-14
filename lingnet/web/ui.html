@@ -57,7 +57,8 @@
     </section>
 
     <section>
-      <h2>已连接的设备</h2>
+      <div class="row"><h2 style="margin:0">已连接的设备</h2><span class="spacer"></span>
+        <button onclick="copyConfig()">复制本机配置</button><button onclick="importConfig()">导入配置</button></div>
       <table id="peers"></table>
     </section>
 
@@ -119,6 +120,13 @@ const toggleEnabled = enabled => act(() => call('PUT', '/node', { enabled }))
 const addGrant = () => act(async () => { const name = $('grantName').value.trim(); if (!name) throw new Error('先填设备名称'); await call('POST', '/grants', { name }); $('grantName').value = '' })
 const delGrant = (id, name) => confirm(`吊销「${name}」的令牌？对方将立即无法访问本节点。`) && act(() => call('DELETE', `/grants/${id}`))
 const checkPeer = id => act(() => call('POST', `/peers/${id}/check`))
+const copyConfig = () => act(async () => copy(JSON.stringify(await call('POST', '/invite', {}), null, 2)))
+async function importConfig() {
+  let text = ''
+  try { text = (await navigator.clipboard.readText()).trim() } catch {}
+  if (!text.includes('token')) text = prompt('粘贴另一台设备“复制本机配置”得到的 JSON：') || ''
+  if (text.trim()) await act(async () => { const peer = await call('POST', '/peers/import', { invite: text }); alert(`已导入「${peer.name}」：${peer.status}`) })
+}
 const restart = () => act(() => call('POST', '/service/restart'))
 async function copy(text) { try { await navigator.clipboard.writeText(text); alert('已复制') } catch { prompt('复制失败，请手动复制：', text) } }
 

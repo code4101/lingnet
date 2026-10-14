@@ -121,8 +121,39 @@ class Node:
 
     # ---------- 对端 ----------
 
+    def identity(self) -> dict[str, str]:
+        config = self.config()
+        return {"id": config["node_id"], "name": self.display_name(config)}
+
     def peer_client(self, peer: dict[str, Any], timeout: float = 30) -> PeerClient:
-        return PeerClient(peer["url"], peer["token"], timeout=timeout)
+        return PeerClient(peer["url"], peer["token"], timeout=timeout, identity=self.identity())
+
+    def invite(self, name: str = "") -> dict[str, Any]:
+        """复制本机配置：为对方新发一个令牌，连同本机身份与地址打成 JSON，对方“导入配置”后即可联系本机。"""
+        config = self.config()
+        if not config["public_url"]:
+            raise LingnetError("先在“地址”里填写本机的对外地址，对方才能连上")
+        label = name.strip() or f"邀请 {time.strftime('%m-%d %H:%M')}"
+        grant = self.config_store.add_grant(label, pending=not name.strip())
+        return {"lingnet": "invite", "version": 1, "node_id": config["node_id"], "name": self.display_name(config),
+                "host": self.host.name, "url": self.endpoint(config), "token": grant["token"], "created_at": time.time()}
+
+    def import_invite(self, invite: Any) -> dict[str, Any]:
+        """导入对方的配置 JSON（也接受旧的连接串 地址#令牌），新增或更新对端并检查连通。"""
+        if isinstance(invite, str):
+            text = invite.strip()
+            try:
+                invite = json.loads(text)
+            except json.JSONDecodeError:
+                url, token = parse_connection(text)
+                invite = {"url": url, "token": token}
+        if not isinstance(invite, dict) or not invite.get("url") or not invite.get("token"):
+            raise LingnetError("不是灵网配置：需要包含 url 与 token 的 JSON，或 地址#令牌")
+        if invite.get("node_id") and invite["node_id"] == self.config()["node_id"]:
+            raise LingnetError("这是本机自己的配置，请到另一台设备上导入")
+        peer = self.config_store.upsert_peer(url=str(invite["url"]), token=str(invite["token"]),
+                                             name=str(invite.get("name") or ""), node_id=str(invite.get("node_id") or ""))
+        return self.check_peer(peer["id"])
 
     def add_peer(self, *, connection: str = "", url: str = "", token: str = "", name: str = "",
                  notes: str = "") -> dict[str, Any]:
@@ -132,7 +163,7 @@ class Node:
         return self.check_peer(peer["id"])
 
     def check_peer(self, peer_id: str) -> dict[str, Any]:
-        return check_peer(self.config_store, peer_id)
+        return check_peer(self.config_store, peer_id, self.identity())
 
     def new_trace(self) -> dict[str, Any]:
         """本机发起的新调用链（人在本机对话或配置页里发起）。"""

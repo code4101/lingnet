@@ -1,4 +1,5 @@
 import json
+import urllib.parse
 
 import pytest
 from fastapi import FastAPI, Header, HTTPException
@@ -10,6 +11,7 @@ from lingnet.errors import LingnetError
 from lingnet.host import Host
 from lingnet.mcp import Server
 from lingnet.node import MAX_HOPS, TRACE_KEY, parse_report
+from lingnet.peers import IDENTITY_HEADER, PeerClient
 from lingnet.platform import GenericPlatform
 from lingnet.runtime import RunResult
 from lingnet.runtime.claude_code import ClaudeCodeRuntime
@@ -239,3 +241,39 @@ def test_parse_report_fallback():
     assert parse_report('{"summary": "s", "findings": ["a"]}')["findings"] == ["a"]
     loose = parse_report("没有 JSON")
     assert loose["status"] == "partial" and loose["final_message"] == "没有 JSON"
+
+
+def test_copy_and_import_config_pairs_devices(client, lingnet, tmp_path, monkeypatch, runs):
+    """A 复制本机配置（新发令牌）→ B 导入；B 第一次连上来时 A 的邀请授权按 B 的身份改名。"""
+    assert client.post("/api/lingnet/admin/invite", headers=ADMIN, json={}).status_code == 400  # 还没填对外地址
+    lingnet.node.save_config({"public_url": "https://a.example", "enabled": True})
+    invite = client.post("/api/lingnet/admin/invite", headers=ADMIN, json={}).json()
+    assert invite["lingnet"] == "invite" and invite["url"] == "https://a.example/api/lingnet"
+    assert invite["node_id"] == lingnet.node.config()["node_id"] and invite["token"].startswith("ln_")
+    pending = next(g for g in lingnet.node.config_store.grants() if g["token"] == invite["token"])
+    assert pending["pending"] and pending["name"].startswith("邀请")
+
+    # 本机导入自己的配置会被拦下。
+    assert client.post("/api/lingnet/admin/peers/import", headers=ADMIN, json={"invite": invite}).status_code == 400
+
+    other = Lingnet(FakeHost(tmp_path / "b"), QuietPlatform())
+    monkeypatch.setattr("lingnet.node.check_peer", lambda store, peer_id, identity=None: store.peer(peer_id))
+    peer = other.node.import_invite(json.dumps(invite))  # 剪贴板里是字符串
+    assert peer["url"] == invite["url"] and peer["name"] == invite["name"]
+    # 再次导入（对方重新复制）只更新令牌，不重复添加。
+    again = {**invite, "token": "ln_new"}
+    other.node.config_store.update_peer(peer["id"], {"node_id": invite["node_id"]})
+    other.node.import_invite(again)
+    assert [(p["url"], p["token"]) for p in other.node.config_store.peers()] == [(invite["url"], "ln_new")]
+    assert other.node.import_invite("https://c.example/api/lingnet#ln_c")["url"] == "https://c.example/api/lingnet"
+    with pytest.raises(LingnetError):
+        other.node.import_invite('{"hello": 1}')
+
+    # B 带着身份头第一次访问 A。
+    client_b = PeerClient(invite["url"], invite["token"], identity=other.node.identity())
+    headers = {k: v for k, v in [("Authorization", f"Bearer {invite['token']}"),
+                                 (IDENTITY_HEADER, urllib.parse.quote(json.dumps(client_b.identity, ensure_ascii=False)))]}
+    assert client.get("/api/lingnet/manifest", headers=headers).status_code == 200
+    claimed = next(g for g in lingnet.node.config_store.grants() if g["token"] == invite["token"])
+    assert not claimed["pending"] and claimed["name"] == other.node.display_name()
+    assert claimed["peer_node_id"] == other.node.config()["node_id"]
