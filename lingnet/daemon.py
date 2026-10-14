@@ -8,6 +8,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -67,18 +68,31 @@ class Daemon:
             "StandardOutPath": str(self.log_path),
             "StandardErrorPath": str(self.log_path),
         }
-        if self.loaded():
-            self.launchctl("bootout", f"{self.domain}/{self.label}")
+        self._bootout()
         self.plist_path.write_bytes(plistlib.dumps(plist))
-        result = self.launchctl("bootstrap", self.domain, str(self.plist_path))
-        if result.returncode:
+        # 刚退出的服务可能还没完全卸载，bootstrap 会报 Input/output error，稍等重试。
+        for attempt in range(5):
+            result = self.launchctl("bootstrap", self.domain, str(self.plist_path))
+            if result.returncode == 0:
+                break
+            time.sleep(1 + attempt)
+        else:
             sys.exit(f"启动失败：{result.stderr.strip()}")
         print(f"已安装 {self.label}：{self.base}，日志 {self.log_path}")
 
+    def _bootout(self) -> None:
+        """退出旧服务并等它卸载完（最多约 10 秒）。"""
+        if not self.loaded():
+            return
+        self.launchctl("bootout", f"{self.domain}/{self.label}")
+        for _ in range(20):
+            if not self.loaded():
+                return
+            time.sleep(0.5)
+
     def uninstall(self) -> None:
         self._require_macos()
-        if self.loaded():
-            self.launchctl("bootout", f"{self.domain}/{self.label}")
+        self._bootout()
         self.plist_path.unlink(missing_ok=True)
         print(f"已移除 {self.label}")
 
