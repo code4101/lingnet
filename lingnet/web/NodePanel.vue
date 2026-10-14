@@ -2,14 +2,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { errorMessage, formatTime, useApi, type NodeConfig, type NodeView, type Peer } from './api'
+import { errorMessage, formatTime, useApi, type Grant, type NodeConfig, type NodeView, type Peer } from './api'
 
 const api = useApi()
 
 const view = ref<NodeView>()
 const form = reactive<Partial<NodeConfig>>({})
 const peers = ref<Peer[]>([])
-const saving = ref(false), showToken = ref(false), showMore = ref(false), checking = ref<string>('')
+const saving = ref(false), showMore = ref(false), checking = ref<string>(''), grantName = ref('')
 const dialog = reactive({ open: false, editing: '', url: '', token: '', name: '', saving: false })
 
 const PERMISSION_LABELS: Record<string, string> = {
@@ -26,14 +26,14 @@ const aiLabel = (value?: string) => (value && AI_LABELS[value]) || value || '-'
 const roles = computed(() => view.value?.roles ?? [])
 const runtimes = computed(() => view.value?.runtimes ?? [])
 const runtime = computed(() => view.value?.runtime)
-const token = computed(() => view.value?.config.token ?? '')
 const endpoint = computed(() => view.value?.endpoint ?? '')
-const connection = computed(() => view.value?.connection ?? '')
+const service = computed(() => view.value?.service)
+const grants = computed(() => view.value?.grants ?? [])
 const dirty = computed(() => !!view.value && Object.entries(form).some(([key, value]) => view.value!.config[key as keyof NodeConfig] !== value))
 
 function fill(next: NodeView) {
   view.value = next
-  const { node_id: _id, token: _token, enabled: _enabled, ...editable } = next.config
+  const { node_id: _id, enabled: _enabled, ...editable } = next.config
   Object.assign(form, editable)
 }
 
@@ -62,11 +62,29 @@ async function toggleEnabled(enabled: boolean) {
   await save({ enabled })
 }
 
-async function regenerate() {
+async function addGrant() {
+  const name = grantName.value.trim()
+  if (!name) { ElMessage.warning('先填对方设备的名称'); return }
   try {
-    await ElMessageBox.confirm('重新生成后旧令牌立即失效，已连接本节点的设备需要更新令牌。', '重新生成令牌', { type: 'warning' })
+    const grant = await api.addGrant(name)
+    grantName.value = ''
+    fill(await api.getNode())
+    if (grant.connection) await copy(grant.connection, `「${name}」的连接串，粘到对方的“添加设备”`)
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+async function revoke(grant: Grant) {
+  try {
+    await ElMessageBox.confirm(`吊销后「${grant.name}」立即无法访问本节点，其他设备不受影响。`, '吊销授权', { type: 'warning' })
   } catch { return }
-  try { fill(await api.regenerateToken()); ElMessage.success('已生成新令牌') } catch (error) { ElMessage.error(errorMessage(error)) }
+  try { await api.deleteGrant(grant.id); fill(await api.getNode()) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+async function restartService() {
+  try {
+    const info = await api.restartService()
+    ElMessage.success(info.running_turns || info.running_chats ? '已请求重启：等在跑的任务结束后自动重启' : '正在重启，稍后刷新')
+  } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
 async function copy(text: string, what: string) {
@@ -136,14 +154,30 @@ defineExpose({ reload: load })
           <span v-if="endpoint" class="muted">对方填 {{ endpoint }}</span>
         </div>
 
-        <label>令牌</label>
-        <div class="value">
-          <code class="secret">{{ showToken ? token : '•'.repeat(24) }}</code>
-          <el-button size="small" text @click="showToken = !showToken">{{ showToken ? '隐藏' : '显示' }}</el-button>
-          <el-button size="small" text @click="copy(token, '令牌')">复制</el-button>
-          <el-button v-if="connection" size="small" text @click="copy(connection, '连接串（地址#令牌）')">复制地址+令牌</el-button>
-          <el-button size="small" text type="danger" @click="regenerate">重新生成</el-button>
+        <label>授权</label>
+        <div class="value grants">
+          <div v-for="grant in grants" :key="grant.id" class="grant">
+            <strong>{{ grant.name }}</strong>
+            <span class="muted">{{ formatTime(grant.created_at) }}</span>
+            <el-button size="small" text @click="copy(grant.connection || grant.token, grant.connection ? '连接串（地址#令牌）' : '令牌')">
+              复制{{ grant.connection ? '连接串' : '令牌' }}
+            </el-button>
+            <el-button size="small" text type="danger" @click="revoke(grant)">吊销</el-button>
+          </div>
+          <div class="grant">
+            <el-input v-model="grantName" size="small" placeholder="对方设备名称，每台设备一个令牌" class="grant-name" @keyup.enter="addGrant" />
+            <el-button size="small" @click="addGrant">发放令牌</el-button>
+          </div>
         </div>
+
+        <template v-if="service">
+          <label>服务</label>
+          <div class="value">
+            <span class="muted">独立进程 {{ service.pid }}，启动于 {{ formatTime(service.started_at) }}</span>
+            <el-tag v-if="service.restart_pending" size="small" type="warning">等待空闲后重启</el-tag>
+            <el-button size="small" text @click="restartService">空闲后重启（加载新代码）</el-button>
+          </div>
+        </template>
 
         <label>AI</label>
         <div class="value">
@@ -249,7 +283,9 @@ defineExpose({ reload: load })
 .value { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .url { max-width: 420px; }
 .ai { width: 180px; }
-.secret { font: 12px ui-monospace, Menlo, monospace; background: #f7f9fc; border: 1px solid #e4e7ed; border-radius: 4px; padding: 2px 6px; word-break: break-all; }
+.grants { flex-direction: column; align-items: flex-start; gap: 2px; }
+.grant { display: flex; align-items: center; gap: 8px; }
+.grant-name { width: 240px; }
 .more { margin-top: 14px; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; font-size: 13px; color: #606266; }
 .more:hover { color: #409eff; }
 .form { margin-top: 12px; }

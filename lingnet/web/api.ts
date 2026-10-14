@@ -20,12 +20,19 @@ export interface LingnetHostBinding {
 export type RequestType = 'ask' | 'diagnose' | 'delegate' | 'repair'
 
 export interface NodeConfig {
-  node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
+  node_id: string; enabled: boolean; display_name: string; public_url: string
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
 }
+/** 发给其他设备的访问令牌，每台设备一个，可单独吊销。connection = 地址#令牌（未填对外地址时为空）。 */
+export interface Grant { id: string; name: string; token: string; created_at: number; connection: string }
+/** 独立服务模式的进程信息；嵌入宿主时为 null。 */
+export interface ServiceInfo {
+  mode: 'service'; pid: number; started_at: number; restart_pending: boolean; running_turns: number; running_chats: number
+}
 export interface NodeView {
-  config: NodeConfig; endpoint: string; connection: string; display_name: string; status: string; host: string
+  config: NodeConfig; endpoint: string; grants: Grant[]; service: ServiceInfo | null
+  display_name: string; status: string; host: string
   platform: { id: string; os: string; release: string; arch: string; hostname: string }
   runtime: { id: string; label: string; available: boolean; executable: string; permission_modes: string[] }
   runtimes: { id: string; label: string }[]
@@ -106,7 +113,9 @@ export function createApi(binding: LingnetHostBinding) {
   return {
     getNode: () => data(http.get<NodeView>(`${ADMIN}/node`)),
     updateNode: (changes: Partial<NodeConfig>) => data(http.put<NodeView>(`${ADMIN}/node`, changes)),
-    regenerateToken: () => data(http.post<NodeView>(`${ADMIN}/node/token`)),
+    addGrant: (name: string) => data(http.post<Grant>(`${ADMIN}/grants`, { name })),
+    deleteGrant: (id: string) => http.delete(`${ADMIN}/grants/${id}`),
+    restartService: () => data(http.post<ServiceInfo>(`${ADMIN}/service/restart`)),
     listPeers: () => data(http.get<Peer[]>(`${ADMIN}/peers`)),
     addPeer: (payload: { connection?: string; url?: string; token?: string; name?: string; notes?: string }) =>
       data(http.post<Peer>(`${ADMIN}/peers`, payload, { timeout: 30_000 })),

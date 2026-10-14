@@ -21,7 +21,9 @@
                   lingnet/peers.py      联系对端的客户端（兼容 device-agent v1）
                   lingnet/mcp.py        给 AI 用的 MCP 工具：list_peers / ask_peer / get_turn
 平台层            lingnet/platform.py   Platform 抽象基类：macOS、Windows、其他系统通用实现
-宿主适配          lingnet/host.py       Host 抽象基类：数据目录、管理员鉴权、默认配置
+宿主适配          lingnet/host.py       Host 抽象基类：数据目录、管理员鉴权、默认配置；ServiceHost 读 host.json
+独立服务          lingnet/server.py     serve：独立进程、应急页面、空闲后重启；daemon.py 交给 launchd 托管
+鉴权              lingnet/auth.py       宿主登录核验、管理口令、失败限流
 ```
 
 业务逻辑只依赖三个抽象基类（`Host`、`Platform`、`Runtime`），平台差异、AI 底层差异、宿主差异都收在实现类里。
@@ -29,7 +31,33 @@
 
 ## 安装到宿主
 
-后端（FastAPI）：
+灵网要能修改宿主，就不能和宿主同生共死，所以**推荐独立服务**：灵网单独一个进程常驻，宿主改代码、热重载、重启都不会打断它和它拉起的 AI。
+
+```
+浏览器 / 其他设备 → 宿主的入口（同一个域名）
+                    ├─ /api/lingnet/*、/api/device-agent/*  → 127.0.0.1:8790 灵网独立服务
+                    └─ 其余                                  → 宿主后端
+```
+
+不需要新域名、新端口或改云端配置：只在宿主自己的入口（反向代理、Vite proxy 等）加一条按前缀转发的规则。
+
+1. 在灵网数据目录写 `host.json`：
+
+   ```json
+   {"name": "MyApp", "auth_url": "http://127.0.0.1:8000/api/xxx/admin-check",
+    "node_defaults": {"public_url": "https://my.example.com", "cwd": "...", "local_context": "..."}}
+   ```
+
+   `auth_url` 是宿主的管理员核验接口：灵网把管理请求带来的 `Authorization` 原样转过去，2xx 即放行（成功结果缓存 60 秒）。
+   宿主前端因此照常用自己的登录令牌访问灵网，不用另登录。
+2. 托管服务（macOS launchd；开机自启、崩溃重启；只监听本机）：
+   `python -m lingnet --data-dir <灵网数据目录> service install [--port 8790]`，另有 `status`、`logs`、`uninstall`。
+3. 宿主入口把 `/api/lingnet/`、`/api/device-agent/` 转到 `127.0.0.1:8790`。
+
+灵网自己不热重载。改了灵网代码后执行 `service restart`（或页面上“空闲后重启”）：等在跑的轮次与本机对话结束后才退出，由 launchd 拉起新进程；`--now` 立即重启。
+宿主宕机或前端坏了时，打开应急页面 `<宿主地址>/api/lingnet/ui`，用本机管理口令（`python -m lingnet --data-dir … admin-token`，`lna_…`）登录：开关接待、管理授权、本机对话。
+
+也可以嵌入宿主进程（简单，但宿主重启会打断灵网）：
 
 ```python
 from lingnet import Host, Lingnet
@@ -40,13 +68,11 @@ class MyHost(Host):
     def admin_dependency(self): return get_current_admin             # 谁能打开配置页、和本机主体对话
     def node_defaults(self): return {"cwd": "...", "local_context": "..."}
 
-LINGNET = Lingnet(MyHost())
-for router in LINGNET.routers():   # /api/lingnet/* 与兼容旧实现的 /api/device-agent/*
+LINGNET = Lingnet(MyHost())        # 宿主已有 /api/device-agent 时加 v1_alias=False
+for router in LINGNET.routers():
     app.include_router(router)
 # 启动时：LINGNET.startup()
 ```
-
-宿主若有全局登录中间件，需放行 `/api/lingnet/` 与 `/api/device-agent/`：节点接口凭灵网令牌鉴权，管理接口带宿主的管理员依赖。
 
 前端（Vue 3 + Element Plus）：`lingnet/web/` 是源码组件，宿主在 Vite 里加别名并把第三方依赖按宿主解析：
 
@@ -75,10 +101,14 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 - 附件：页面上可直接粘贴、拖入或点“＋”选择图片与文件，先上传到 `<数据目录>/lingnet/uploads/`。图片直接交给 AI（Claude Code 为图片块，Codex 为 `--image`），其他文件在消息末尾列出本机路径由 AI 自行读取；发送时只接受上传目录内的文件。
 - 两种 AI 都挂灵网 MCP 工具并默认放行（Claude Code 用 `--allowedTools mcp__lingnet`，Codex 用 `default_tools_approval_mode = "approve"`）。
 
-## 令牌与连接
+## 令牌与安全
 
-- 每个节点一个**访问令牌**（`ln_…`），持有者可以向本机主体发请求。令牌与宿主的登录账号、设备 token 完全分开，可在配置页重新生成（旧令牌立即失效）。
-- **连接串** = `<对外地址>/api/lingnet#<令牌>`。在 A 的配置页复制连接串，粘到 B 的“添加设备”，B 就能联系 A；反向同理。
+- **授权**：给每台对端单独发一个访问令牌（`ln_…`，32 字节随机），持有者可以向本机主体发请求。一处泄露只吊销那一个，其他设备不受影响。
+  令牌与宿主的登录账号、设备 token 完全分开。旧版的单一令牌升级后成为名为“默认”的授权。
+- **连接串** = `<对外地址>/api/lingnet#<令牌>`。在 A 的配置页为 B 发放令牌并复制连接串，粘到 B 的“添加设备”，B 就能联系 A；反向同理。
+- **管理口令**（`lna_…`）：本机管理员的兜底凭据，只在本机命令行查看，用于宿主不可用时登录应急页面。
+- 认证失败按来源限流（单个来源 5 分钟 20 次、全局 200 次，超过返回 429）；经本机入口转发时按 `X-Forwarded-For` 区分来源。
+- 安全靠密钥而不靠保密源码：真正的风险是令牌泄露。持有令牌的设备在“跳过所有审批”下可以让本机 AI 执行任意操作，接待权限按需打开。
 - 对端也可以是讲 device-agent v1 协议的旧实现（如 CodeYun 当前版本）：填它的地址和设备 token 即可。客户端同时带 `Authorization: Bearer` 与 `X-Device-Token`。
 
 ## 协议
@@ -115,6 +145,9 @@ Claude Code 接待时提示词走 stdin，系统提示词与 MCP 配置写成临
 ## 命令行
 
 ```bash
+python -m lingnet --data-dir <灵网数据目录> serve [--port 8790] [--no-v1-alias]       # 前台运行独立服务
+python -m lingnet --data-dir … service install|status|restart [--now]|logs|uninstall
+python -m lingnet --data-dir … admin-token
 python -m lingnet --data-dir <宿主数据目录>/lingnet peers
 python -m lingnet --data-dir … ask <设备> "指令" [--type ask] [--session ID]
 python -m lingnet --data-dir … check <设备>
@@ -129,7 +162,7 @@ uv run pytest
 
 ## 待迭代
 
-1. 装进 CodeYun（先与它的 device-agent 并存，`v1_alias=False`），补齐文件通道和执行中心跳后替换。Codex 本机对话可改用 app-server，补上逐字输出与网页审批。
+1. 以独立服务装进 CodeYun（`--no-v1-alias`，与它的 device-agent 并存；Windows 托管用计划任务），补齐文件通道后替换。Codex 本机对话可改用 app-server，补上逐字输出与网页审批。
 2. 文件通道：`blobs` 上传下载（SHA-256 校验），报告带 `attachments`。
 3. 报告增加 `questions`，需要人或对端补充信息时挂起等待；事件推送（SSE）代替轮询。
 4. 主体的长期记忆与收件箱；秘书管家角色接入微信渠道。

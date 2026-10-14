@@ -1,7 +1,14 @@
-"""宿主抽象：灵网安装到哪个系统里，由宿主提供数据目录、管理员鉴权和默认配置。"""
+"""宿主抽象：灵网安装到哪个系统里，由宿主提供数据目录、管理员鉴权和默认配置。
+
+两种装法：
+- 嵌入：宿主实现 Host，把路由挂进自己的 FastAPI（宿主重启时灵网一起重启）。
+- 独立服务（推荐）：python -m lingnet serve 单独常驻，宿主只在入口把 /api/lingnet 转过来；
+  宿主信息写在数据目录的 host.json，由 ServiceHost 读取。宿主改代码、重启都不会打断灵网。
+"""
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable
@@ -15,7 +22,10 @@ class Host(ABC):
 
     @abstractmethod
     def data_dir(self) -> Path:
-        """灵网的数据目录（节点配置、令牌、对端名录、会话库），应在源码之外。"""
+        """宿主的数据目录，灵网数据放在其下 lingnet/（节点配置、令牌、对端名录、会话库），应在源码之外。"""
+
+    def lingnet_dir(self) -> Path:
+        return Path(self.data_dir()) / "lingnet"
 
     @abstractmethod
     def admin_dependency(self) -> Callable[..., Any]:
@@ -24,3 +34,44 @@ class Host(ABC):
     def node_defaults(self) -> dict[str, Any]:
         """首次启动时的节点默认配置（展示名、本机上下文、工作目录、对外地址等）。"""
         return {}
+
+
+class ServiceHost(Host):
+    """独立服务的宿主：信息来自 <灵网数据目录>/host.json。
+
+    {"name": "CodeHub", "auth_url": "http://127.0.0.1:8000/api/...", "node_defaults": {...}}
+    auth_url 是宿主的管理员核验接口：灵网把请求带来的 Authorization 原样转过去，2xx 即放行。
+    宿主不可用时，用本机管理口令（python -m lingnet admin-token）登录应急页面。
+    """
+
+    def __init__(self, directory: Path):
+        from lingnet.auth import FailureLimiter, HostVerifier, admin_guard
+        from lingnet.config import ConfigStore
+
+        self.directory = Path(directory)
+        self.info = read_host_info(self.directory)
+        self.name = self.info.get("name") or "lingnet"
+        self.limiter = FailureLimiter()
+        verifier = HostVerifier(self.info["auth_url"]) if self.info.get("auth_url") else None
+        store = ConfigStore(self.directory)
+        self._guard = admin_guard(store.admin_token, verifier, self.limiter)
+
+    def data_dir(self) -> Path:
+        return self.directory.parent
+
+    def lingnet_dir(self) -> Path:
+        return self.directory
+
+    def admin_dependency(self):
+        return self._guard
+
+    def node_defaults(self) -> dict[str, Any]:
+        return dict(self.info.get("node_defaults") or {})
+
+
+def read_host_info(directory: Path) -> dict[str, Any]:
+    try:
+        info = json.loads((Path(directory) / "host.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return info if isinstance(info, dict) else {}

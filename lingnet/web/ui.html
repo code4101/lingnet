@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>灵网应急页</title>
+<style>
+  :root { --bg: #f6f7f9; --card: #fff; --fg: #1f2328; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; --bad: #dc2626; --ok: #16a34a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --card: #1a1e24; --fg: #e6e8eb; --muted: #9aa3ad; --line: #2b313a; --accent: #60a5fa; --bad: #f87171; --ok: #4ade80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  h1 { font-size: 18px; margin: 4px 0; } h2 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); } .bad { color: var(--bad); } .ok { color: var(--ok); }
+  .spacer { flex: 1; }
+  input, select, textarea, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  button { cursor: pointer; } button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  textarea { width: 100%; min-height: 72px; resize: vertical; }
+  table { width: 100%; border-collapse: collapse; } td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+  code { font: 12px ui-monospace, Menlo, Consolas, monospace; }
+  #log { max-height: 55vh; overflow: auto; white-space: pre-wrap; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  .user { color: var(--accent); } .tool { color: var(--muted); } .perm { border: 1px solid var(--accent); border-radius: 6px; padding: 6px; margin: 4px 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>灵网应急页 <span class="muted" id="title"></span></h1>
+  <p class="muted">宿主前端不可用时使用。管理口令在本机终端运行 <code>python -m lingnet --data-dir &lt;灵网数据目录&gt; admin-token</code> 查看。</p>
+
+  <section id="login">
+    <div class="row">
+      <input id="token" type="password" placeholder="管理口令 lna_…" style="flex:1">
+      <button class="primary" onclick="login()">登录</button>
+    </div>
+    <div id="loginError" class="bad"></div>
+  </section>
+
+  <div id="app" hidden>
+    <section>
+      <div class="row">
+        <h2 style="margin:0">本节点</h2><span id="status"></span><span class="spacer"></span>
+        <label class="row"><input type="checkbox" id="enabled" onchange="toggleEnabled(this.checked)"> 接待其他设备</label>
+        <button onclick="restart()">空闲后重启</button><button onclick="logout()">退出</button>
+      </div>
+      <div class="muted" id="service"></div>
+    </section>
+
+    <section>
+      <div class="row"><h2 style="margin:0">授权（发给其他设备的令牌）</h2><span class="spacer"></span>
+        <input id="grantName" placeholder="设备名称"><button onclick="addGrant()">新增</button></div>
+      <table id="grants"></table>
+    </section>
+
+    <section>
+      <h2>已连接的设备</h2>
+      <table id="peers"></table>
+    </section>
+
+    <section>
+      <div class="row">
+        <h2 style="margin:0">本机对话</h2>
+        <select id="ai"></select><select id="mode"></select>
+        <span class="spacer"></span><button onclick="newChat()">新对话</button>
+      </div>
+      <div id="log"></div>
+      <textarea id="prompt" placeholder="输入消息，Ctrl/⌘ + Enter 发送"></textarea>
+      <div class="row"><span class="muted" id="session"></span><span class="spacer"></span>
+        <button id="stop" onclick="stopRun()" hidden>停止</button><button class="primary" onclick="send()">发送</button></div>
+    </section>
+  </div>
+</main>
+<script>
+const API = location.pathname.replace(/\/ui\/?$/, '') + '/admin'
+const KEY = 'lingnet-admin-token'
+const $ = id => document.getElementById(id)
+let token = '', backends = [], sessionId = null, runId = null
+
+function storage(action, value) {
+  try { return action === 'get' ? localStorage.getItem(KEY) : action === 'set' ? localStorage.setItem(KEY, value) : localStorage.removeItem(KEY) } catch { return null }
+}
+async function call(method, path, body) {
+  const response = await fetch(API + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body) })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`)
+  return data
+}
+const esc = text => String(text ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const time = ts => ts ? new Date(ts * 1000).toLocaleString() : '-'
+
+async function login() {
+  token = $('token').value.trim() || storage('get') || ''
+  try { await refresh(); storage('set', token); $('login').hidden = true; $('app').hidden = false; await loadChat() }
+  catch (error) { $('loginError').textContent = error.message }
+}
+function logout() { storage('remove'); location.reload() }
+
+async function refresh() {
+  const [view, peers] = await Promise.all([call('GET', '/node'), call('GET', '/peers')])
+  $('title').textContent = `· ${view.display_name}（${view.host}）`
+  $('status').innerHTML = `<span class="${view.status === 'available' ? 'ok' : 'muted'}">${esc(view.status)}</span>`
+  $('enabled').checked = view.config.enabled
+  const s = view.service
+  $('service').textContent = s ? `进程 ${s.pid}，启动于 ${time(s.started_at)}；在跑轮次 ${s.running_turns}，本机对话 ${s.running_chats}${s.restart_pending ? '；等待空闲后重启' : ''}` : '嵌入模式'
+  $('grants').innerHTML = view.grants.map(g => `<tr><td>${esc(g.name)}</td><td class="muted">${time(g.created_at)}</td>
+    <td><button onclick='copy(${JSON.stringify(g.connection || g.token)})'>复制${g.connection ? '连接串' : '令牌'}</button>
+    <button onclick='delGrant(${JSON.stringify(g.id)}, ${JSON.stringify(g.name)})'>吊销</button></td></tr>`).join('') || '<tr><td class="muted">还没有授权</td></tr>'
+  $('peers').innerHTML = peers.map(p => `<tr><td>${esc(p.name)}</td><td class="muted">${esc(p.url)}</td>
+    <td class="${p.status === 'available' ? 'ok' : 'muted'}">${esc(p.status)}</td>
+    <td><button onclick='checkPeer(${JSON.stringify(p.id)})'>检查</button></td></tr>`).join('') || '<tr><td class="muted">还没有连接其他设备</td></tr>'
+}
+async function act(fn) { try { await fn(); await refresh() } catch (error) { alert(error.message) } }
+const toggleEnabled = enabled => act(() => call('PUT', '/node', { enabled }))
+const addGrant = () => act(async () => { const name = $('grantName').value.trim(); if (!name) throw new Error('先填设备名称'); await call('POST', '/grants', { name }); $('grantName').value = '' })
+const delGrant = (id, name) => confirm(`吊销「${name}」的令牌？对方将立即无法访问本节点。`) && act(() => call('DELETE', `/grants/${id}`))
+const checkPeer = id => act(() => call('POST', `/peers/${id}/check`))
+const restart = () => act(() => call('POST', '/service/restart'))
+async function copy(text) { try { await navigator.clipboard.writeText(text); alert('已复制') } catch { prompt('复制失败，请手动复制：', text) } }
+
+// ---------- 本机对话 ----------
+async function loadChat() {
+  backends = (await call('GET', '/chat')).filter(b => b.available)
+  $('ai').innerHTML = backends.map(b => `<option value="${b.id}">${esc(b.label)}</option>`).join('')
+  $('ai').onchange = () => { fillModes(); newChat() }
+  fillModes()
+}
+function fillModes() {
+  const backend = backends.find(b => b.id === $('ai').value)
+  if (!backend) return
+  $('mode').innerHTML = Object.entries(backend.permission_modes).map(([id, label]) =>
+    `<option value="${id}" ${id === backend.default_mode ? 'selected' : ''}>${esc(label)}</option>`).join('')
+}
+function newChat() { sessionId = null; $('log').innerHTML = ''; $('session').textContent = '' }
+function append(html) { $('log').insertAdjacentHTML('beforeend', html); $('log').scrollTop = $('log').scrollHeight }
+
+async function send() {
+  const prompt = $('prompt').value.trim()
+  if (!prompt || runId) return
+  append(`<div class="user">› ${esc(prompt)}</div>`)
+  $('prompt').value = ''
+  try {
+    const run = await call('POST', `/chat/${$('ai').value}/runs`, { prompt, session_id: sessionId, permission_mode: $('mode').value })
+    runId = run.run_id; $('stop').hidden = false
+    await stream($('ai').value, runId)
+  } catch (error) { append(`<div class="bad">${esc(error.message)}</div>`) }
+  runId = null; $('stop').hidden = true
+}
+async function stream(ai, id) {
+  const response = await fetch(`${API}/chat/${ai}/runs/${id}/events`, { headers: { Authorization: `Bearer ${token}` } })
+  const reader = response.body.getReader(), decoder = new TextDecoder()
+  let buffer = '', live = null
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let cut
+    while ((cut = buffer.indexOf('\n\n')) >= 0) {
+      const chunk = buffer.slice(0, cut); buffer = buffer.slice(cut + 2)
+      if (!chunk.startsWith('data: ')) continue
+      const event = JSON.parse(chunk.slice(6))
+      if (event.type === 'delta' && event.kind === 'text') {
+        if (!live) { append('<div></div>'); live = $('log').lastElementChild }
+        live.textContent += event.text
+      } else if (event.type === 'items') {
+        for (const item of event.items) {
+          if (item.kind === 'text' && !live) append(`<div>${esc(item.text)}</div>`)
+          else if (item.kind === 'tool') append(`<div class="tool">⚙ ${esc(item.name)} ${esc(JSON.stringify(item.input).slice(0, 200))}</div>`)
+        }
+        live = null
+      } else if (event.type === 'session') {
+        sessionId = event.session_id; $('session').textContent = `会话 ${sessionId}`
+      } else if (event.type === 'permission') {
+        append(`<div class="perm" id="p-${event.request_id}">需要审批：${esc(event.tool_name)} <code>${esc(JSON.stringify(event.input).slice(0, 300))}</code>
+          <button onclick='answer(${JSON.stringify(ai)}, ${JSON.stringify(id)}, ${JSON.stringify(event.request_id)}, true)'>允许</button>
+          <button onclick='answer(${JSON.stringify(ai)}, ${JSON.stringify(id)}, ${JSON.stringify(event.request_id)}, false)'>拒绝</button></div>`)
+      } else if (event.type === 'permission_resolved') {
+        $(`p-${event.request_id}`)?.remove()
+      } else if (event.type === 'error') {
+        append(`<div class="bad">${esc(event.message)}</div>`)
+      } else if (event.type === 'result') {
+        append(`<div class="muted">— 完成${event.is_error ? '（出错）' : ''}</div>`); live = null
+      }
+    }
+  }
+}
+const answer = (ai, id, requestId, allow) => call('POST', `/chat/${ai}/runs/${id}/permissions/${requestId}`, { allow }).catch(e => alert(e.message))
+const stopRun = () => runId && call('POST', `/chat/${$('ai').value}/runs/${runId}/interrupt`).catch(() => {})
+
+$('prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send() })
+$('token').addEventListener('keydown', e => { if (e.key === 'Enter') login() })
+if (storage('get')) login()
+</script>
+</body>
+</html>

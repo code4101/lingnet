@@ -5,7 +5,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from lingnet import Lingnet
-from lingnet.config import parse_connection
+from lingnet.config import ConfigStore, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
 from lingnet.mcp import Server
@@ -79,8 +79,13 @@ def client(lingnet):
         yield test_client
 
 
+def grant_token(lingnet):
+    grants = lingnet.node.config_store.grants() or [lingnet.node.config_store.add_grant("对端")]
+    return grants[0]["token"]
+
+
 def bearer(lingnet):
-    return {"Authorization": f"Bearer {lingnet.node.config()['token']}"}
+    return {"Authorization": f"Bearer {grant_token(lingnet)}"}
 
 
 def request(**extra):
@@ -94,7 +99,7 @@ def test_peer_api_requires_node_token(client, lingnet):
     manifest = client.get("/api/lingnet/manifest", headers=bearer(lingnet)).json()
     assert manifest["status"] == "disabled" and manifest["lingnet"]["node_id"].startswith("ln-")
     # CodeYun 旧实现走 /api/device-agent 与 X-Device-Token。
-    legacy = {"X-Device-Token": lingnet.node.config()["token"]}
+    legacy = {"X-Device-Token": grant_token(lingnet)}
     assert client.get("/api/device-agent/manifest", headers=legacy).json()["display_name"] == "测试节点"
     assert client.put("/api/lingnet/config", headers=bearer(lingnet), json={}).status_code == 403
 
@@ -135,20 +140,41 @@ def test_call_chain_hop_limit(client, lingnet, runs):
     assert runs[-1].mcp_servers == {}
 
 
-def test_admin_config_and_token_rotation(client, lingnet):
+def test_admin_config_and_grants(client, lingnet):
     assert client.get("/api/lingnet/admin/node").status_code == 403
-    old = bearer(lingnet)
     view = client.put("/api/lingnet/admin/node", headers=ADMIN,
                       json={"public_url": "https://example.com/", "enabled": True, "permission_mode": "bypassPermissions"}).json()
     assert view["endpoint"] == "https://example.com/api/lingnet"
-    assert view["connection"] == f"https://example.com/api/lingnet#{view['config']['token']}"
     assert view["status"] == "available" and view["config"]["permission_mode"] == "bypassPermissions"
+    assert "token" not in view["config"] and "admin_token" not in view["config"] and view["service"] is None
     bad = client.put("/api/lingnet/admin/node", headers=ADMIN, json={"permission_mode": "yolo"})
     assert bad.status_code == 400
 
-    client.post("/api/lingnet/admin/node/token", headers=ADMIN)
-    assert client.get("/api/lingnet/manifest", headers=old).status_code == 401
-    assert client.get("/api/lingnet/manifest", headers=bearer(lingnet)).status_code == 200
+    # 每台设备一个令牌，吊销一个不影响另一个。
+    a = client.post("/api/lingnet/admin/grants", headers=ADMIN, json={"name": "CodeYun"}).json()
+    b = client.post("/api/lingnet/admin/grants", headers=ADMIN, json={"name": "笔记本"}).json()
+    assert a["connection"] == f"https://example.com/api/lingnet#{a['token']}"
+    assert [g["name"] for g in client.get("/api/lingnet/admin/node", headers=ADMIN).json()["grants"]] == ["CodeYun", "笔记本"]
+    client.delete(f"/api/lingnet/admin/grants/{a['id']}", headers=ADMIN)
+    assert client.get("/api/lingnet/manifest", headers={"Authorization": f"Bearer {a['token']}"}).status_code == 401
+    assert client.get("/api/lingnet/manifest", headers={"Authorization": f"Bearer {b['token']}"}).status_code == 200
+
+
+def test_legacy_single_token_becomes_default_grant(tmp_path):
+    (tmp_path / "node.json").write_text(json.dumps({"node_id": "ln-old", "token": "ln_legacy"}), encoding="utf-8")
+    store = ConfigStore(tmp_path)
+    assert store.node()["node_id"] == "ln-old"
+    assert [(g["name"], g["token"]) for g in store.grants()] == [("默认", "ln_legacy")]
+    assert store.find_grant("ln_legacy") and not store.find_grant("ln_other")
+    assert store.admin_token().startswith("lna_")
+
+
+def test_failed_token_attempts_are_rate_limited(client, lingnet):
+    lingnet.node.limiter.per_source = 3
+    for _ in range(3):
+        assert client.get("/api/lingnet/manifest", headers={"Authorization": "Bearer guess"}).status_code == 401
+    assert client.get("/api/lingnet/manifest", headers={"Authorization": "Bearer guess"}).status_code == 429
+    assert client.get("/api/lingnet/manifest", headers=bearer(lingnet)).status_code == 429
 
 
 def test_admin_talks_to_self(client, lingnet, runs):

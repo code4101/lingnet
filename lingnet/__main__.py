@@ -1,4 +1,8 @@
-"""灵网命令行：在终端里查看对端、联系其他设备（与 AI 使用的 MCP 工具同一套实现）。
+"""灵网命令行：独立服务的运行与托管，以及在终端里查看对端、联系其他设备（与 AI 使用的 MCP 工具同一套实现）。
+
+python -m lingnet --data-dir <灵网数据目录> serve [--port 8790]           # 前台运行独立服务
+python -m lingnet --data-dir <灵网数据目录> service install|status|restart [--now]|logs|uninstall
+python -m lingnet --data-dir <灵网数据目录> admin-token                  # 本机管理口令（应急页面登录用）
 
 python -m lingnet --data-dir <灵网数据目录> peers
 python -m lingnet --data-dir <灵网数据目录> ask <设备> "指令" [--type ask] [--session ID] [--wait 900]
@@ -19,9 +23,12 @@ import uuid
 from pathlib import Path
 
 from lingnet.config import ConfigStore
+from lingnet.daemon import Daemon
 from lingnet.errors import LingnetError, PeerError
 from lingnet.mcp import Server
 from lingnet.peers import check_peer
+
+DEFAULT_PORT = 8790  # 与 lingnet.server.DEFAULT_PORT 一致，避免命令行导入 uvicorn
 
 
 def main() -> None:
@@ -43,9 +50,27 @@ def main() -> None:
     add.add_argument("--url", required=True)
     add.add_argument("--token-env", required=True)
     add.add_argument("--name", default="")
+    serve = sub.add_parser("serve")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    serve.add_argument("--no-v1-alias", action="store_true", help="不提供 /api/device-agent 兼容路径")
+    service = sub.add_parser("service")
+    service.add_argument("action", choices=("install", "uninstall", "status", "restart", "logs"))
+    service.add_argument("--port", type=int, default=DEFAULT_PORT)
+    service.add_argument("--now", action="store_true", help="restart 时立即重启，不等空闲")
+    sub.add_parser("admin-token")
     args = parser.parse_args()
     if not args.data_dir:
         sys.exit("请用 --data-dir 或 LINGNET_DATA_DIR 指定灵网数据目录")
+    if args.command == "serve":
+        from lingnet.server import serve as run_server
+        return run_server(Path(args.data_dir).resolve(), host=args.host, port=args.port, v1_alias=not args.no_v1_alias)
+    if args.command == "service":
+        daemon = Daemon(args.data_dir, args.port)
+        action = getattr(daemon, args.action)
+        return action(now=args.now) if args.action == "restart" else action()
+    if args.command == "admin-token":
+        return print(ConfigStore(args.data_dir).admin_token())
 
     store = ConfigStore(args.data_dir)
     server = Server(args.data_dir, {"trace_id": uuid.uuid4().hex, "hops": 0, "origin": store.node()["node_id"]})

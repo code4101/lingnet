@@ -1,7 +1,12 @@
-"""节点配置与对端名录：保存在数据目录的 JSON 文件里（权限 600），令牌也在其中。"""
+"""节点配置与对端名录：保存在数据目录的 JSON 文件里（权限 600），令牌也在其中。
+
+- 授权（grants）：发给其他设备的访问令牌，每台设备一个，可单独吊销，一处泄露不必全部重新配对。
+- 管理口令（admin_token）：本机管理员的兜底凭据，宿主宕机时仍能打开灵网的应急页面。只在本机命令行查看。
+"""
 
 from __future__ import annotations
 
+import hmac
 import json
 import secrets
 import threading
@@ -49,8 +54,13 @@ def _read(path: Path, default: Any) -> Any:
         return default
 
 
-def new_token() -> str:
-    return f"ln_{secrets.token_urlsafe(32)}"
+def new_token(prefix: str = "ln") -> str:
+    return f"{prefix}_{secrets.token_urlsafe(32)}"
+
+
+def _new_grant(name: str, token: str | None = None) -> dict[str, Any]:
+    return {"id": uuid.uuid4().hex[:8], "name": name.strip() or "未命名", "token": token or new_token(),
+            "created_at": time.time()}
 
 
 def normalize_url(url: str) -> str:
@@ -79,20 +89,30 @@ class ConfigStore:
 
     # ---------- 本节点 ----------
 
-    def node(self) -> dict[str, Any]:
+    def _stored(self) -> dict[str, Any]:
+        """读出 node.json，缺少的身份字段补齐后写回；旧版的单一令牌迁移成名为“默认”的授权。"""
         stored = _read(self.node_path, {})
         stored = stored if isinstance(stored, dict) else {}
-        if not stored.get("node_id") or not stored.get("token"):
-            with self._lock:
-                stored = _read(self.node_path, {}) if self.node_path.is_file() else {}
-                stored.setdefault("node_id", f"ln-{uuid.uuid4().hex[:12]}")
-                stored.setdefault("token", new_token())
-                _write_private(self.node_path, stored)
+        if stored.get("node_id") and stored.get("admin_token") and isinstance(stored.get("grants"), list):
+            return stored
+        with self._lock:
+            stored = _read(self.node_path, {}) if self.node_path.is_file() else {}
+            stored.setdefault("node_id", f"ln-{uuid.uuid4().hex[:12]}")
+            stored.setdefault("admin_token", new_token("lna"))
+            if not isinstance(stored.get("grants"), list):
+                legacy = stored.pop("token", None)
+                stored["grants"] = [_new_grant("默认", legacy)] if legacy else []
+            _write_private(self.node_path, stored)
+        return stored
+
+    def node(self) -> dict[str, Any]:
+        stored = self._stored()
         config = {**self.defaults, **{k: v for k, v in stored.items() if k in self.defaults}}
-        config["node_id"], config["token"] = stored["node_id"], stored["token"]
+        config["node_id"] = stored["node_id"]
         return config
 
     def save_node(self, changes: dict[str, Any], *, validate=None) -> dict[str, Any]:
+        self._stored()
         with self._lock:
             stored = _read(self.node_path, {})
             for key, value in changes.items():
@@ -104,13 +124,42 @@ class ConfigStore:
             _write_private(self.node_path, stored)
         return self.node()
 
-    def regenerate_token(self) -> str:
-        self.node()
+    def admin_token(self) -> str:
+        return self._stored()["admin_token"]
+
+    # ---------- 授权：发给其他设备的访问令牌 ----------
+
+    def grants(self) -> list[dict[str, Any]]:
+        return list(self._stored()["grants"])
+
+    def find_grant(self, token: str | None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        # 逐个比较且不提前返回，耗时与哪个令牌匹配无关。
+        found = None
+        for grant in self.grants():
+            if hmac.compare_digest(token.encode(), str(grant["token"]).encode()):
+                found = grant
+        return found
+
+    def add_grant(self, name: str) -> dict[str, Any]:
+        self._stored()
+        grant = _new_grant(name)
         with self._lock:
             stored = _read(self.node_path, {})
-            stored["token"] = new_token()
+            stored["grants"] = [*stored.get("grants", []), grant]
             _write_private(self.node_path, stored)
-        return stored["token"]
+        return grant
+
+    def delete_grant(self, grant_id: str) -> None:
+        self._stored()
+        with self._lock:
+            stored = _read(self.node_path, {})
+            remaining = [g for g in stored.get("grants", []) if g["id"] != grant_id]
+            if len(remaining) == len(stored.get("grants", [])):
+                raise LookupError(f"没有这个授权：{grant_id}")
+            stored["grants"] = remaining
+            _write_private(self.node_path, stored)
 
     # ---------- 对端名录 ----------
 

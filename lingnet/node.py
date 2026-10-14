@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import re
 import sys
@@ -12,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from lingnet.auth import FailureLimiter
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
@@ -38,12 +38,14 @@ class Node:
     def __init__(self, host: Host, platform: Platform | None = None):
         self.host = host
         self.platform = platform or current_platform()
-        self.dir = Path(host.data_dir()) / "lingnet"
+        self.dir = Path(host.lingnet_dir())
         self.dir.mkdir(parents=True, exist_ok=True)
         self.config_store = ConfigStore(self.dir, host.node_defaults())
         self.store = Store(self.dir / "lingnet.db")
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        #: 节点接口的认证失败限流（暴力猜令牌）。
+        self.limiter = FailureLimiter()
 
     # ---------- 配置与身份 ----------
 
@@ -71,17 +73,21 @@ class Node:
     def save_config(self, changes: dict[str, Any]) -> dict[str, Any]:
         return self.config_store.save_node(changes, validate=self._validate)
 
-    def check_token(self, token: str | None) -> bool:
-        return bool(token) and hmac.compare_digest(token, self.config()["token"])
+    def check_token(self, token: str | None) -> dict[str, Any] | None:
+        """令牌对应的授权（发给哪台设备的），无效返回 None。"""
+        return self.config_store.find_grant(token)
 
     def endpoint(self, config: dict[str, Any] | None = None, prefix: str = "/api/lingnet") -> str:
         public_url = (config or self.config())["public_url"]
         return f"{public_url}{prefix}" if public_url else ""
 
-    def connection_string(self, config: dict[str, Any] | None = None) -> str:
-        config = config or self.config()
+    def connection_string(self, grant: dict[str, Any], config: dict[str, Any] | None = None) -> str:
         endpoint = self.endpoint(config)
-        return f"{endpoint}#{config['token']}" if endpoint else ""
+        return f"{endpoint}#{grant['token']}" if endpoint else ""
+
+    def grants_view(self, config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        config = config or self.config()
+        return [{**grant, "connection": self.connection_string(grant, config)} for grant in self.config_store.grants()]
 
     def display_name(self, config: dict[str, Any] | None = None) -> str:
         config = config or self.config()
@@ -233,11 +239,14 @@ class Node:
         return {"role": "requester", "queue_task_id": None, **{key: turn[key] for key in keys}}
 
     def reconcile(self) -> int:
-        """轮次在进程内线程执行，宿主重启后未完成的轮次不会继续，启动时统一标记失败。"""
+        """轮次在进程内线程执行，灵网重启后未完成的轮次不会继续，启动时统一标记失败。"""
         turns = self.store.unfinished_turns()
         for turn in turns:
-            self._finish(turn, failed=True, report=failed_report("宿主重启，本轮执行中断，请重新发送"))
+            self._finish(turn, failed=True, report=failed_report("灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"))
         return len(turns)
+
+    def running_turns(self) -> int:
+        return len(self.store.unfinished_turns())
 
     # ---------- 执行 ----------
 

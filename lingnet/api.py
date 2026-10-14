@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Requ
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
 from lingnet.errors import LingnetError, PeerError
@@ -72,6 +73,10 @@ class PeerUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class GrantCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
 class Message(BaseModel):
     instruction: str = Field(min_length=1)
     request_type: Literal["ask", "diagnose", "delegate", "repair"] = "ask"
@@ -110,10 +115,11 @@ def _call(fn, *args, **kwargs):
 
 
 def peer_router(node: Node) -> APIRouter:
-    def require_token(authorization: str = Header(""), x_device_token: str = Header("")):
-        scheme, _, bearer = authorization.partition(" ")
-        token = bearer.strip() if scheme.lower() == "bearer" else ""
-        if not (node.check_token(token) or node.check_token(x_device_token.strip())):
+    def require_token(request: Request, authorization: str = Header(""), x_device_token: str = Header("")):
+        source = client_key(request)
+        node.limiter.check(source)
+        if not (node.check_token(bearer(authorization)) or node.check_token(x_device_token.strip())):
+            node.limiter.record(source)
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "灵网令牌无效",
                                 headers={"WWW-Authenticate": "Bearer"})
 
@@ -156,14 +162,15 @@ def peer_router(node: Node) -> APIRouter:
     return router
 
 
-def admin_router(node: Node, chats: dict[str, ChatBackend]) -> APIRouter:
+def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, Any] | None = None) -> APIRouter:
+    """service：独立服务模式下的进程信息与控制（pid、启动时间、空闲后重启），嵌入模式为 None。"""
     router = APIRouter(dependencies=[Depends(node.host.admin_dependency())])
 
     def node_view() -> dict[str, Any]:
         config = node.config()
         runtime = _call(create_runtime, config["runtime"], node.platform)
-        return {"config": config, "endpoint": node.endpoint(config), "connection": node.connection_string(config),
-                "display_name": node.display_name(config), "status": node.manifest()["status"],
+        return {"config": config, "endpoint": node.endpoint(config), "grants": node.grants_view(config),
+                "service": service_view(), "display_name": node.display_name(config), "status": node.manifest()["status"],
                 "platform": node.platform.describe(), "host": node.host.name, "runtime": runtime.describe(),
                 "runtimes": [{"id": key, "label": cls.label} for key, cls in RUNTIMES.items()],
                 "roles": [{"id": role.id, "label": role.label, "duty": role.duty} for role in ROLES.values()]}
@@ -177,10 +184,34 @@ def admin_router(node: Node, chats: dict[str, ChatBackend]) -> APIRouter:
         _call(node.save_config, payload.model_dump(exclude_none=True))
         return node_view()
 
-    @router.post("/node/token")
-    def regenerate_token():
-        node.config_store.regenerate_token()
-        return node_view()
+    # ---------- 授权：每台对端一个令牌，可单独吊销 ----------
+
+    @router.post("/grants")
+    def add_grant(payload: GrantCreate):
+        grant = node.config_store.add_grant(payload.name)
+        return {**grant, "connection": node.connection_string(grant)}
+
+    @router.delete("/grants/{grant_id}")
+    def delete_grant(grant_id: str):
+        _call(node.config_store.delete_grant, grant_id)
+        return {"ok": True}
+
+    # ---------- 服务进程 ----------
+
+    def service_view() -> dict[str, Any] | None:
+        if service is None:
+            return None
+        return {"mode": "service", "pid": service["pid"], "started_at": service["started_at"],
+                "restart_pending": service["restart_pending"](), "running_turns": node.running_turns(),
+                "running_chats": sum(1 for chat in chats.values() for run in chat.runs.values() if not run.done)}
+
+    @router.post("/service/restart")
+    def restart_service():
+        """空闲后重启（等在跑的轮次与本机对话结束），由进程托管（launchd 等）拉起新进程、加载新代码。"""
+        if service is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "嵌入模式随宿主重启")
+        service["request_restart"]()
+        return service_view()
 
     # ---------- 对端名录 ----------
 

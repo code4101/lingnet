@@ -3,7 +3,7 @@ name = "lingnet"
 version = "0.1.0"
 description = "灵网：每台设备一个 AI 主体，设备之间互联协同的可嵌入组件"
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.110.0", "claude-agent-sdk>=0.2.165", "python-multipart>=0.0.9"]
+dependencies = ["fastapi>=0.110.0", "uvicorn>=0.30.0", "claude-agent-sdk>=0.2.165", "python-multipart>=0.0.9"]
 
 [dependency-groups]
 dev = ["pytest>=8.0.0", "httpx>=0.27.0"]

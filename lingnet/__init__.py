@@ -9,7 +9,7 @@ from fastapi import APIRouter
 
 from lingnet.api import admin_router, peer_router
 from lingnet.chat import create_chats
-from lingnet.host import Host
+from lingnet.host import Host, ServiceHost
 from lingnet.node import Node
 from lingnet.platform import Platform
 
@@ -19,15 +19,17 @@ V1_PREFIX = "/api/device-agent"
 
 
 class Lingnet:
-    def __init__(self, host: Host, platform: Platform | None = None, *, v1_alias: bool = True):
+    def __init__(self, host: Host, platform: Platform | None = None, *, v1_alias: bool = True,
+                 service: dict | None = None):
         self.node = Node(host, platform)
         self.chats = create_chats(self.node)
         self.v1_alias = v1_alias
+        self.service = service
 
     def routers(self) -> list[APIRouter]:
         peers = peer_router(self.node)
         main = APIRouter(prefix=PREFIX, tags=["lingnet"])
-        main.include_router(admin_router(self.node, self.chats), prefix="/admin")
+        main.include_router(admin_router(self.node, self.chats, self.service), prefix="/admin")
         main.include_router(peers)
         routers = [main]
         if self.v1_alias:
@@ -41,4 +43,9 @@ class Lingnet:
         return self.node.reconcile()
 
 
-__all__ = ["Host", "Lingnet", "Node", "PREFIX", "V1_PREFIX"]
+    def busy(self) -> bool:
+        """有在跑的接待轮次或本机对话。"""
+        return bool(self.node.running_turns()) or any(not run.done for chat in self.chats.values() for run in chat.runs.values())
+
+
+__all__ = ["Host", "Lingnet", "Node", "PREFIX", "ServiceHost", "V1_PREFIX"]
