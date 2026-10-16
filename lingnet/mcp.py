@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from lingnet.config import ConfigStore
-from lingnet.errors import PeerError
+from lingnet.errors import LingnetError, PeerError
+from lingnet.messaging import Messenger
 from lingnet.peers import PeerClient
+from lingnet.store import Store
 
 SERVER_INFO = {"name": "lingnet", "version": "0.1"}
 DEFAULT_PROTOCOL = "2025-06-18"
@@ -62,11 +64,40 @@ TOOLS = [
             "required": ["peer", "turn_id"],
         },
     },
+    {
+        "name": "send_message",
+        "description": "给另一台设备发一条消息（显示在对方的“消息与文件”里并通知对方的人），不会让对方 AI 执行任务。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["peer", "text"],
+        },
+    },
+    {
+        "name": "send_file",
+        "description": "把本机的文件或目录（自动打包 zip）发到另一台设备的收件目录，分块并行传输并校验，传完才返回。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "path": {"type": "string", "description": "本机绝对路径"},
+                           "text": {"type": "string", "description": "附言，可不填"}},
+            "required": ["peer", "path"],
+        },
+    },
+    {
+        "name": "fetch_file",
+        "description": "从另一台设备取回文件或目录（目录由对方打包成 zip），存到本机收件目录，返回本机路径。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "path": {"type": "string", "description": "对方设备上的绝对路径"}},
+            "required": ["peer", "path"],
+        },
+    },
 ]
 
 
 class Server:
     def __init__(self, data_dir: Path, trace: dict[str, Any]):
+        self.data_dir = data_dir
         self.config = ConfigStore(data_dir)
         self.trace = trace
 
@@ -105,14 +136,35 @@ class Server:
         return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
                 "stage_label": turn.get("stage_label")}
 
+    def _messenger(self) -> Messenger:
+        node = self.config.node()
+        identity = {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"]}
+        return Messenger(Store(self.data_dir / "lingnet.db"), self.config, self.data_dir, identity=lambda: identity)
+
+    @staticmethod
+    def _transfer_view(message: dict[str, Any]) -> dict[str, Any]:
+        return {"status": message["status"], "file_name": message["file_name"], "size": message["file_size"],
+                "local_path": message["file_path"], "error": message["error"] or None}
+
+    def send_message(self, peer: str, text: str) -> Any:
+        message = self._messenger().send_text(peer, text)
+        return {"status": message["status"], "error": message["error"] or None}
+
+    def send_file(self, peer: str, path: str, text: str = "") -> Any:
+        return self._transfer_view(self._messenger().send_file(peer, path, text=text, background=False))
+
+    def fetch_file(self, peer: str, path: str) -> Any:
+        return self._transfer_view(self._messenger().fetch_file(peer, path, background=False))
+
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         handler = {"list_peers": self.list_peers, "ask_peer": self.ask_peer, "get_turn": self.get_turn,
-                   "cancel_turn": self.cancel_turn}.get(name)
+                   "cancel_turn": self.cancel_turn, "send_message": self.send_message, "send_file": self.send_file,
+                   "fetch_file": self.fetch_file}.get(name)
         if handler is None:
             return {"content": [{"type": "text", "text": f"未知工具：{name}"}], "isError": True}
         try:
             result = handler(**arguments)
-        except (PeerError, LookupError, TypeError) as exc:
+        except (PeerError, LingnetError, LookupError, TypeError) as exc:
             return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}]}
 

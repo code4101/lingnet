@@ -228,8 +228,12 @@ defineExpose({ reload: load })
         <el-form-item label="本机上下文"><el-input v-model="form.local_context" type="textarea" :autosize="{ minRows: 1 }" placeholder="仓库位置、数据目录、常驻服务等，主体办事时参考" /></el-form-item>
         <el-form-item label="负责事项"><el-input v-model="form.responsibilities" type="textarea" :autosize="{ minRows: 1 }" /></el-form-item>
         <el-form-item label="角色补充"><el-input v-model="form.role_notes" type="textarea" :autosize="{ minRows: 1 }" placeholder="对这个主体的额外要求（口吻、边界、习惯）" /></el-form-item>
+        <el-form-item label="收件目录"><el-input v-model="form.inbox_dir" placeholder="其他设备发来、从对方取回的文件存这里" /></el-form-item>
+        <el-form-item label="文件共享">
+          <el-switch v-model="form.share_files" /><span class="hint">允许已连接的设备从本机取文件（凭本机令牌）</span>
+        </el-form-item>
         <el-form-item label="通知">
-          <el-switch v-model="form.notify" /><span class="hint">其他设备的请求处理完后发系统通知</span>
+          <el-switch v-model="form.notify" /><span class="hint">其他设备的请求处理完、发来消息或文件时发系统通知</span>
         </el-form-item>
       </el-form>
 

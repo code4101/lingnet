@@ -36,6 +36,10 @@ class Platform(ABC):
     def notify(self, title: str, body: str) -> None:
         """给本机的人发一条系统通知；失败静默。"""
 
+    def reveal(self, path: Path) -> None:
+        """在本机的文件管理器里定位这个文件；做不到时静默。"""
+        return None
+
     def resolve_command(self, command: list[str]) -> list[str]:
         """把命令改写成可以直接启动、参数原样传递的形式（Windows 绕开 .cmd 包装）。"""
         return command
@@ -107,9 +111,15 @@ class MacPlatform(Platform):
         except (OSError, subprocess.TimeoutExpired):
             pass
 
+    def reveal(self, path: Path) -> None:
+        subprocess.run(["open", "-R", str(path)], capture_output=True, timeout=5, check=False)
+
 
 class WindowsPlatform(Platform):
     id = "windows"
+
+    def reveal(self, path: Path) -> None:
+        subprocess.Popen(["explorer", f"/select,{path}"], creationflags=subprocess.CREATE_NO_WINDOW)
     EXTENSIONS = (".exe", ".cmd", ".bat")
     #: npm 生成的 .cmd 包装里指向真实脚本的那一段："%dp0%\node_modules\...\cli.js"
     NPM_SHIM_SCRIPT = re.compile(r'"%~?dp0%?\\?([^"%]+?\.(?:js|cjs|mjs))"', re.IGNORECASE)

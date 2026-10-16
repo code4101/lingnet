@@ -44,8 +44,8 @@ class Lingnet:
 
 
     def busy(self) -> bool:
-        """有在跑的接待轮次或本机对话。"""
-        return bool(self.node.running_turns()) or any(not run.done for chat in self.chats.values() for run in chat.runs.values())
+        """有在跑的接待轮次、文件传输或本机对话。"""
+        return bool(self.node.running_turns()) or bool(self.node.messenger.active()) or any(not run.done for chat in self.chats.values() for run in chat.runs.values())
 
 
 __all__ = ["Host", "Lingnet", "Node", "PREFIX", "ServiceHost", "V1_PREFIX"]

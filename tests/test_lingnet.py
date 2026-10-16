@@ -237,7 +237,7 @@ def test_mcp_server_tools(lingnet, monkeypatch):
     assert init["result"]["protocolVersion"] == "2025-03-26"
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     names = [tool["name"] for tool in server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]]
-    assert names == ["list_peers", "ask_peer", "get_turn", "cancel_turn"]
+    assert names == ["list_peers", "ask_peer", "get_turn", "cancel_turn", "send_message", "send_file", "fetch_file"]
     result = server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                             "params": {"name": "ask_peer", "arguments": {"peer": "远端", "instruction": "在吗"}}})["result"]
     assert json.loads(result["content"][0]["text"])["report"] == {"summary": "好了"}

@@ -12,14 +12,15 @@
 ## 分层
 
 ```
-渠道（人）        宿主页面：本机对话 / 设备协作 / 节点与设备
+渠道（人）        宿主页面：本机对话 / 设备协作 / 消息与文件 / 节点与设备
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
 本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
 节点核心          lingnet/node.py       会话·轮次（自带 SQLite）、调用链、通知、系统提示词
 网络层            lingnet/api.py        节点接口（令牌）+ 管理接口（宿主管理员）
                   lingnet/peers.py      联系对端的客户端（兼容 device-agent v1）
-                  lingnet/mcp.py        给 AI 用的 MCP 工具：list_peers / ask_peer / get_turn
+                  lingnet/messaging.py  设备间消息、文件收发（4MB 分块 × 4 路并行，sha256 校验，可取消）、链路测速
+                  lingnet/mcp.py        给 AI 用的 MCP 工具：问询·取消轮次、发消息、收发文件
 平台层            lingnet/platform.py   Platform 抽象基类：macOS、Windows、其他系统通用实现
 宿主适配          lingnet/host.py       Host 抽象基类：数据目录、管理员鉴权、默认配置；ServiceHost 读 host.json
 独立服务          lingnet/server.py     serve：独立进程、应急页面、空闲后重启；daemon.py 交给 launchd 托管

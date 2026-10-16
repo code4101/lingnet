@@ -16,6 +16,7 @@ from lingnet.auth import FailureLimiter
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
+from lingnet.messaging import Messenger
 from lingnet.peers import PeerClient, check_peer
 from lingnet.platform import Cancelled, Platform, current_platform
 from lingnet.roles import ROLES, get_role
@@ -30,6 +31,7 @@ REPORT_LIST_FIELDS = ("findings", "actions_taken", "not_verified", "suggested_ne
 MAX_HOPS = 3
 TRACE_KEY = "_lingnet"
 CANCELLED = "已被请求方取消"
+CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest")
 
 
 def new_trace(origin: str) -> dict[str, Any]:
@@ -50,6 +52,8 @@ class Node:
         self._cancels: dict[str, threading.Event] = {}
         #: 节点接口的认证失败限流（暴力猜令牌）。
         self.limiter = FailureLimiter()
+        self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
+                                   notify=self._notify_message)
 
     # ---------- 配置与身份 ----------
 
@@ -68,6 +72,11 @@ class Node:
             raise LingnetError(f"不支持的权限模式：{value}")
         if key == "cwd" and not Path(str(value)).expanduser().is_dir():
             raise LingnetError(f"工作目录不存在：{value}")
+        if key == "inbox_dir":
+            try:
+                Path(str(value)).expanduser().mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise LingnetError(f"收件目录不可用：{exc}") from exc
         if key == "public_url":
             return normalize_url(value) if str(value).strip() else ""
         if key == "timeout_seconds":
@@ -117,6 +126,8 @@ class Node:
             "status": status,
             "ai_provider": {"id": runtime["id"], "available": runtime["available"]},
             "agent": {"name": "LingNet", "module": "lingnet", "version": PROTOCOL_VERSION, "implementation": "lingnet"},
+            #: 对端据此判断能用哪些功能（旧版本没有这个字段）。
+            "capabilities": list(CAPABILITIES),
             "lingnet": {"version": LINGNET_VERSION, "node_id": config["node_id"], "host": self.host.name,
                         "role": config["role"], "platform": platform, "max_hops": MAX_HOPS},
         }
@@ -281,11 +292,11 @@ class Node:
         return {"role": "requester", "queue_task_id": None, **{key: turn[key] for key in keys}}
 
     def reconcile(self) -> int:
-        """轮次在进程内线程执行，灵网重启后未完成的轮次不会继续，启动时统一标记失败。"""
+        """轮次和传输都在进程内线程执行，灵网重启后未完成的不会继续，启动时统一标记失败。"""
         turns = self.store.unfinished_turns()
         for turn in turns:
             self._finish(turn, failed=True, report=failed_report("灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"))
-        return len(turns)
+        return len(turns) + self.messenger.reconcile()
 
     def running_turns(self) -> int:
         return len(self.store.unfinished_turns())
@@ -356,6 +367,10 @@ class Node:
         self.platform.notify(f"灵网 · {requester.get('display_name') or requester.get('id') or '其他设备'}",
                              report.get("summary") or turn["instruction"][:100])
 
+    def _notify_message(self, title: str, body: str) -> None:
+        if self.config()["notify"]:
+            self.platform.notify(title, body)
+
     def mcp_servers(self, trace: dict[str, Any]) -> dict[str, Any]:
         """给运行时的灵网工具（联系其他设备）；调用链到上限后不再提供。"""
         if int(trace.get("hops") or 0) >= MAX_HOPS:
@@ -378,8 +393,8 @@ class Node:
             "",
             "要求：",
             "1. 基于本机真实状态处理，不要假装执行过未执行的检查；被权限拒绝的操作如实写进 not_verified。",
-            "2. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn）直接联系对方，不要让请求方转述；"
-            "不要把请求原样转回来源设备。",
+            "2. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn / cancel_turn）直接联系对方，不要让请求方转述；"
+            "不要把请求原样转回来源设备。文件要在设备间搬运时用 send_file / fetch_file，不要把文件内容塞进消息。",
             "3. 不原文返回密钥、令牌、密码、Cookie，必要时脱敏。",
             "4. 最终回复只输出一个 JSON 对象，不要 Markdown 代码块，字段：status（completed/partial/failed）、summary、"
             "findings、actions_taken、not_verified、suggested_next_steps、final_message。",

@@ -1,4 +1,4 @@
-"""会话与轮次存储：灵网自带一个 SQLite 库，不依赖宿主的数据库。"""
+"""会话、轮次与消息存储：灵网自带一个 SQLite 库，不依赖宿主的数据库。"""
 
 from __future__ import annotations
 
@@ -43,8 +43,32 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 CREATE INDEX IF NOT EXISTS turns_session ON turns(session_id, created_at);
 CREATE INDEX IF NOT EXISTS turns_status ON turns(status);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    -- 对话的另一方：对端节点 id（未知节点 id 时用对端名录里的 id）。
+    peer_key TEXT NOT NULL,
+    peer_name TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '{}',
+    kind TEXT NOT NULL DEFAULT 'text',
+    text TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_path TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    done_bytes INTEGER NOT NULL DEFAULT 0,
+    -- sending/sent/receiving/received/failed/cancelled
+    status TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    read_at REAL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_peer ON messages(peer_key, created_at);
+CREATE INDEX IF NOT EXISTS messages_status ON messages(status);
 """
-JSON_FIELDS = ("requester", "context", "result_report")
+JSON_FIELDS = ("requester", "context", "result_report", "sender")
+ACTIVE_MESSAGE_STATUSES = ("sending", "receiving")
 
 
 def _decode(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -130,3 +154,43 @@ class Store:
 
     def unfinished_turns(self) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM turns WHERE status IN ('pending', 'running')")
+
+    # ---------- 消息与文件 ----------
+
+    def create_message(self, **fields: Any) -> dict[str, Any]:
+        now = time.time()
+        row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, **fields}
+        self._insert("messages", row)
+        return self.get_message(row["id"])
+
+    def update_message(self, message_id: str, **fields: Any) -> None:
+        self._update("messages", message_id, {"updated_at": time.time(), **fields})
+
+    def add_progress(self, message_id: str, size: int) -> None:
+        """并行传输各块各自累加进度，在库里原子加。"""
+        with self._connect() as db:
+            db.execute("UPDATE messages SET done_bytes = done_bytes + ?, updated_at = ? WHERE id = ?",
+                       (size, time.time(), message_id))
+
+    def get_message(self, message_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM messages WHERE id = ?", message_id)
+
+    def list_messages(self, peer_key: str, limit: int = 100, before: float | None = None) -> list[dict[str, Any]]:
+        """最近的 limit 条（按时间正序）；before 取更早的一页。"""
+        rows = self._all("SELECT * FROM messages WHERE peer_key = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?",
+                         peer_key, before if before is not None else float("inf"), limit)
+        return rows[::-1]
+
+    def conversations(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT peer_key, MAX(peer_name) AS peer_name, MAX(created_at) AS last_at, "
+            "SUM(CASE WHEN direction = 'in' AND read_at IS NULL AND status = 'received' THEN 1 ELSE 0 END) AS unread "
+            "FROM messages GROUP BY peer_key ORDER BY last_at DESC")
+
+    def mark_read(self, peer_key: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE messages SET read_at = ? WHERE peer_key = ? AND direction = 'in' AND read_at IS NULL",
+                       (time.time(), peer_key))
+
+    def active_messages(self) -> list[dict[str, Any]]:
+        return self._all(f"SELECT * FROM messages WHERE status IN {ACTIVE_MESSAGE_STATUSES}")

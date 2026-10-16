@@ -7,16 +7,20 @@
 from __future__ import annotations
 
 import json
+import shutil
+import time
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
 from lingnet.errors import LingnetError, PeerError
+from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
 from lingnet.roles import ROLES
 from lingnet.runtime import RUNTIMES, RuntimeError_, create_runtime
@@ -56,6 +60,8 @@ class NodeUpdate(BaseModel):
     cwd: Optional[str] = None
     timeout_seconds: Optional[int] = None
     notify: Optional[bool] = None
+    inbox_dir: Optional[str] = None
+    share_files: Optional[bool] = None
 
 
 class PeerCreate(BaseModel):
@@ -95,6 +101,36 @@ class ChatRunRequest(BaseModel):
     session_id: Optional[str] = None
     permission_mode: Optional[str] = None
     attachments: list[Attachment] = Field(default_factory=list, max_length=20)
+
+
+class IncomingText(BaseModel):
+    id: str = ""
+    sender: Requester = Field(default_factory=Requester)
+    kind: Literal["text"] = "text"
+    text: str
+
+
+class IncomingFile(BaseModel):
+    id: str = Field(min_length=8, max_length=64)
+    sender: Requester = Field(default_factory=Requester)
+    name: str
+    size: int = Field(ge=0)
+    sha256: str = ""
+    text: str = ""
+
+
+class PackRequest(BaseModel):
+    path: str
+
+
+class TextMessage(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class FileMessage(BaseModel):
+    #: 本机文件或目录的路径（发送），或对方设备上的路径（取回）。
+    path: str = Field(min_length=1)
+    text: str = ""
 
 
 class PermissionAnswer(BaseModel):
@@ -163,6 +199,57 @@ def peer_router(node: Node) -> APIRouter:
     @router.post("/turns/{turn_id}/cancel")
     def cancel_turn(turn_id: str):
         return _call(node.cancel_turn, turn_id)
+
+    # ---------- 消息与文件（对方发来、对方来取） ----------
+
+    messenger = node.messenger
+
+    @router.post("/messages")
+    def receive_message(payload: IncomingText):
+        return _call(messenger.receive_text, payload.model_dump())
+
+    @router.post("/transfers")
+    def begin_transfer(payload: IncomingFile):
+        return _call(messenger.begin_receive, payload.model_dump())
+
+    @router.put("/transfers/{message_id}/chunks/{offset}")
+    async def transfer_chunk(message_id: str, offset: int, request: Request):
+        data = await request.body()
+        if len(data) > 2 * CHUNK_SIZE:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "文件块过大")
+        return await run_in_threadpool(_call, messenger.write_chunk, message_id, offset, data)
+
+    @router.post("/transfers/{message_id}/complete")
+    def complete_transfer(message_id: str):
+        return _call(messenger.finish_receive, message_id)
+
+    @router.delete("/transfers/{message_id}")
+    def abort_transfer(message_id: str):
+        return _call(messenger.abort_receive, message_id)
+
+    @router.get("/files/stat")
+    def file_stat(path: str, hash: bool = False):
+        return _call(messenger.stat, path, hash)
+
+    @router.post("/files/pack")
+    def file_pack(payload: PackRequest):
+        return _call(messenger.pack, payload.path)
+
+    @router.get("/files/read")
+    def file_read(path: str, offset: int = Query(ge=0), length: int = Query(gt=0)):
+        return Response(_call(messenger.read, path, offset, length), media_type="application/octet-stream")
+
+    @router.get("/speedtest")
+    def speedtest_download(size: int = Query(default=0, ge=0, alias="bytes")):
+        return Response(messenger.noise(size), media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
+
+    @router.post("/speedtest")
+    async def speedtest_upload(request: Request):
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+        return {"bytes": size}
 
     return router
 
@@ -293,6 +380,62 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
                          instruction=payload.instruction, context={})
         return _call(node.send_to_peer, target, instruction=payload.instruction, request_type=payload.request_type,
                      session_id=session_id, requester=human())
+
+    # ---------- 消息与文件：key 为对端 id 或节点 id ----------
+
+    messenger = node.messenger
+
+    @router.get("/messages")
+    def conversations():
+        return messenger.conversations()
+
+    @router.get("/messages/{key}")
+    def conversation(key: str, limit: int = Query(100, ge=1, le=500), before: Optional[float] = None):
+        return messenger.messages(key, limit, before)
+
+    @router.post("/messages/{key}/read")
+    def mark_read(key: str):
+        messenger.mark_read(key)
+        return {"ok": True}
+
+    @router.post("/messages/{key}/text")
+    def send_text(key: str, payload: TextMessage):
+        return _call(messenger.send_text, key, payload.text)
+
+    @router.post("/messages/{key}/file")
+    def send_file(key: str, payload: FileMessage):
+        return _call(messenger.send_file, key, payload.path, text=payload.text)
+
+    @router.post("/messages/{key}/fetch")
+    def fetch_file(key: str, payload: FileMessage):
+        return _call(messenger.fetch_file, key, payload.path)
+
+    @router.post("/messages/{key}/speedtest")
+    def speedtest(key: str):
+        return _call(messenger.speedtest, key)
+
+    @router.post("/transfers/{message_id}/cancel")
+    def cancel_transfer(message_id: str):
+        return _call(messenger.cancel, message_id)
+
+    @router.get("/transfers/{message_id}/download")
+    def download(message_id: str):
+        path = _call(messenger.local_file, message_id)
+        return FileResponse(path, filename=path.name)
+
+    @router.post("/transfers/{message_id}/reveal")
+    def reveal(message_id: str):
+        node.platform.reveal(_call(messenger.local_file, message_id))
+        return {"ok": True}
+
+    @router.post("/files/upload")
+    def upload_file(file: UploadFile = File(...)):
+        """页面选的文件先存到本机上传目录（不限大小，边收边写），再按路径发送。"""
+        folder = node.dir / "uploads" / time.strftime("%Y-%m-%d")
+        target = unique_path(folder, safe_name(file.filename or "file"))
+        with open(target, "wb") as out:
+            shutil.copyfileobj(file.file, out, 1024 * 1024)
+        return {"path": str(target), "name": target.name, "size": target.stat().st_size}
 
     # ---------- 本机对话：ai 为 claude-code、codex 等，各自的会话互不混合 ----------
 

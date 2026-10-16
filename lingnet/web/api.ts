@@ -23,6 +23,7 @@ export interface NodeConfig {
   node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
+  inbox_dir: string; share_files: boolean
 }
 /** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
 export interface NodeExport { lingnet: number; node_id: string; name: string; host: string; url: string; token: string }
@@ -41,7 +42,7 @@ export interface NodeView {
 export interface Peer {
   id: string; name: string; url: string; token: string; notes: string; node_id: string; status: string
   error?: string; checked_at: number | null
-  manifest: { display_name?: string; hostname?: string; device_role?: string; responsibilities?: string; configured_provider?: string; lingnet?: boolean }
+  manifest: { display_name?: string; hostname?: string; device_role?: string; responsibilities?: string; configured_provider?: string; lingnet?: boolean; capabilities?: string[] }
 }
 export interface Report {
   status?: string; summary?: string; final_message?: string
@@ -55,6 +56,25 @@ export interface Turn {
 export interface AgentSession {
   id: string; peer_name: string; peer_device_id: string; requester_kind: string; title: string; status: string
   created_at: number; updated_at: number; turns?: Turn[]
+}
+
+// ---------- 消息与文件 ----------
+
+/** 一台对端设备的对话；key 是对端节点 id（发消息、取文件都用它）。 */
+export interface Conversation {
+  key: string; peer_id: string | null; name: string; status: string; capabilities: string[]
+  last_at: number | null; unread: number
+}
+export type MessageStatus = 'sending' | 'sent' | 'receiving' | 'received' | 'failed' | 'cancelled'
+export interface DeviceMessage {
+  id: string; peer_key: string; peer_name: string; direction: 'in' | 'out'; kind: 'text' | 'file'
+  sender: { id?: string; display_name?: string }; text: string
+  file_name: string; file_size: number; file_path: string; sha256: string; done_bytes: number
+  status: MessageStatus; error: string; read_at: number | null; created_at: number; updated_at: number
+}
+export interface SpeedTest {
+  rtt_ms: { min: number; avg: number }; streams: number
+  download_mbps: { single: number; parallel: number }; upload_mbps: { single: number; parallel: number }
 }
 
 // ---------- 本机对话 ----------
@@ -135,6 +155,44 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.post<Turn>(sessionId ? `${ADMIN}/targets/${target}/sessions/${sessionId}/turns` : `${ADMIN}/targets/${target}/sessions`,
         { instruction, request_type: requestType }, { timeout: 30_000 })),
 
+    conversations: () => data(http.get<Conversation[]>(`${ADMIN}/messages`)),
+    messages: (key: string) => data(http.get<DeviceMessage[]>(`${ADMIN}/messages/${key}`)),
+    markRead: (key: string) => http.post(`${ADMIN}/messages/${key}/read`),
+    sendText: (key: string, text: string) => data(http.post<DeviceMessage>(`${ADMIN}/messages/${key}/text`, { text }, { timeout: 30_000 })),
+    /** path：本机文件或目录（目录自动打包 zip）。 */
+    sendFile: (key: string, path: string, text = '') => data(http.post<DeviceMessage>(`${ADMIN}/messages/${key}/file`, { path, text })),
+    /** path：对方设备上的文件或目录。 */
+    fetchFile: (key: string, path: string) => data(http.post<DeviceMessage>(`${ADMIN}/messages/${key}/fetch`, { path })),
+    speedtest: (key: string) => data(http.post<SpeedTest>(`${ADMIN}/messages/${key}/speedtest`, undefined, { timeout: 120_000 })),
+    cancelTransfer: (id: string) => data(http.post<DeviceMessage>(`${ADMIN}/transfers/${id}/cancel`)),
+    revealFile: (id: string) => http.post(`${ADMIN}/transfers/${id}/reveal`),
+    /** 页面选的文件先传到本机（XHR 才能拿到上传进度），返回本机路径，再按路径发给对方。 */
+    uploadLocal(file: File, onProgress: (loaded: number) => void): Promise<{ path: string; name: string; size: number }> {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', `${binding.apiRoot ?? '/api'}${ADMIN}/files/upload`)
+        for (const [key, value] of Object.entries(binding.authHeaders())) xhr.setRequestHeader(key, value)
+        xhr.upload.onprogress = event => onProgress(event.loaded)
+        xhr.onload = () => {
+          if (xhr.status < 300) resolve(JSON.parse(xhr.responseText))
+          else reject(new Error((() => { try { return JSON.parse(xhr.responseText).detail } catch { return `HTTP ${xhr.status}` } })()))
+        }
+        xhr.onerror = () => reject(new Error('上传失败：网络错误'))
+        const form = new FormData()
+        form.append('file', file, file.name)
+        xhr.send(form)
+      })
+    },
+    /** 带登录头下载本机收到的文件，交给浏览器保存。 */
+    async downloadFile(id: string, name: string) {
+      const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/transfers/${id}/download`, { headers: binding.authHeaders() })
+      if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
+      const url = URL.createObjectURL(await response.blob())
+      const link = Object.assign(document.createElement('a'), { href: url, download: name })
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    },
+
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
     chatSessions: (ai: string, offset = 0, limit = 50) =>
       data(http.get<{ items: ChatSession[]; has_more: boolean }>(`${ADMIN}/chat/${ai}/sessions`, { params: { offset, limit } })),
@@ -210,6 +268,14 @@ export function errorMessage(error: unknown): string {
     return `HTTP ${response.status}`
   }
   return error instanceof Error ? error.message : String(error)
+}
+
+export function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024, i = 0
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i++ }
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[i]}`
 }
 
 export function formatTime(seconds: number) {

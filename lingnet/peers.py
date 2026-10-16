@@ -23,18 +23,18 @@ class PeerClient:
         self.token = token
         self.timeout = timeout
 
-    def request(self, method: str, path: str, body: Any = None, params: dict[str, Any] | None = None) -> Any:
+    def _send(self, method: str, path: str, data: bytes | None, content_type: str,
+              params: dict[str, Any] | None, timeout: float | None) -> bytes:
         url = f"{self.url}{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         # 两个头都带：灵网认 Bearer，CodeYun 旧实现认 X-Device-Token。
         headers = {"Authorization": f"Bearer {self.token}", "X-Device-Token": self.token,
-                   "Content-Type": "application/json", "Accept": "application/json"}
+                   "Content-Type": content_type, "Accept": "application/json, application/octet-stream"}
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read() or b"null")
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
+                return response.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")
             try:
@@ -44,6 +44,16 @@ class PeerClient:
             raise PeerError(f"HTTP {exc.code}：{str(detail)[:300]}", status=exc.code) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise PeerError(f"无法连接 {self.url}：{getattr(exc, 'reason', exc)}") from exc
+
+    def request(self, method: str, path: str, body: Any = None, params: dict[str, Any] | None = None,
+                timeout: float | None = None) -> Any:
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        return json.loads(self._send(method, path, data, "application/json", params, timeout) or b"null")
+
+    def raw(self, method: str, path: str, data: bytes | None = None, params: dict[str, Any] | None = None,
+            timeout: float | None = None) -> bytes:
+        """数据面：收发原始字节（文件块、测速）。"""
+        return self._send(method, path, data, "application/octet-stream", params, timeout)
 
     def manifest(self) -> dict[str, Any]:
         return self.request("GET", "/manifest")
@@ -84,6 +94,7 @@ def check_peer(store: ConfigStore, peer_key: str) -> dict[str, Any]:
     summary = {key: manifest.get(key) for key in ("display_name", "hostname", "device_role", "responsibilities",
                                                    "configured_provider", "status")}
     summary["lingnet"] = bool(manifest.get("lingnet"))
+    summary["capabilities"] = manifest.get("capabilities") or []
     return store.update_peer(peer["id"], {
         "status": manifest.get("status") or "available", "error": "", "checked_at": time.time(),
         "node_id": manifest.get("device_id") or "", "manifest": summary,

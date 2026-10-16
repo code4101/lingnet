@@ -4,6 +4,7 @@ import { provide, ref, type PropType } from 'vue'
 import { API_KEY, createApi, type HttpClient } from './api'
 import ChatHub from './chat/ChatHub.vue'
 import CollabPanel from './CollabPanel.vue'
+import MessagesPanel from './MessagesPanel.vue'
 import NodePanel from './NodePanel.vue'
 
 /** 灵网页面：宿主传入自己的 http 客户端与鉴权头即可嵌入。 */
@@ -15,9 +16,9 @@ const props = defineProps({
 })
 provide(API_KEY, createApi(props))
 
-type Tab = 'chat' | 'collab' | 'node'
+type Tab = 'chat' | 'collab' | 'messages' | 'node'
 const TABS: { key: Tab; label: string }[] = [
-  { key: 'chat', label: '本机对话' }, { key: 'collab', label: '设备协作' }, { key: 'node', label: '节点与设备' },
+  { key: 'chat', label: '本机对话' }, { key: 'collab', label: '设备协作' }, { key: 'messages', label: '消息与文件' }, { key: 'node', label: '节点与设备' },
 ]
 const TAB_KEY = 'lingnet:tab'
 function readTab(): Tab {
@@ -42,6 +43,7 @@ function select(next: Tab) {
       <!-- 切换标签时保留各页状态（对话流、轮询），首次打开才挂载。 -->
       <ChatHub v-if="visited.has('chat')" v-show="tab === 'chat'" />
       <CollabPanel v-if="visited.has('collab')" v-show="tab === 'collab'" />
+      <MessagesPanel v-if="visited.has('messages')" v-show="tab === 'messages'" />
       <div v-show="tab === 'node'" class="scroll">
         <NodePanel />
       </div>

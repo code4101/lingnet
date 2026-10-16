@@ -36,6 +36,10 @@ NODE_DEFAULTS: dict[str, Any] = {
     "cwd": str(Path.home()),
     "timeout_seconds": 900,
     "notify": True,
+    # 其他设备发来的文件存放处。
+    "inbox_dir": str(Path.home() / "Downloads" / "LingNet"),
+    # 允许持有本机令牌的设备读取本机文件（“从对方取文件”）。各设备都是用户本人的，默认允许。
+    "share_files": True,
 }
 EDITABLE_PEER_FIELDS = ("name", "url", "token", "notes")
 
