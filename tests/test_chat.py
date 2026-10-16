@@ -118,3 +118,34 @@ def test_session_items_normalizes_history(lingnet, monkeypatch):
         {"kind": "tool", "id": "t1", "name": "Read", "input": {"file_path": "a"}},
         {"kind": "tool_result", "tool_use_id": "t1", "content": "内容", "is_error": False},
     ]
+
+
+def test_interrupt_forces_stop_when_ai_hangs(client, lingnet, monkeypatch):
+    """优雅 interrupt 发出后 AI 仍不结束，过一会儿强制取消。"""
+    import asyncio
+    from lingnet.chat import base
+
+    class HangingClient(FakeClient):
+        async def query(self, prompt):
+            self.interrupted = False
+
+        async def interrupt(self):
+            self.interrupted = True
+
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "m", "permissionMode": "default"})
+            await asyncio.sleep(60)
+
+    clients = []
+    monkeypatch.setattr(chat_module, "ClaudeSDKClient", lambda options: clients.append(HangingClient(options)) or clients[-1])
+    monkeypatch.setattr(base, "FORCE_STOP_AFTER", 0.2)
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "hi"}).json()
+    for _ in range(100):
+        if client.get(f"{URL}/runs", headers=ADMIN).json()[0]["event_count"]:
+            break
+        time.sleep(0.02)
+    started = time.monotonic()
+    assert client.post(f"{URL}/runs/{run['run_id']}/interrupt", headers=ADMIN).status_code == 200
+    assert time.monotonic() - started < 3 and clients[0].interrupted
+    seen = list(events(client, run["run_id"]))
+    assert [e["type"] for e in seen][-2:] == ["error", "done"] and seen[-2]["message"] == "已停止"

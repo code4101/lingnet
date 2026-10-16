@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 RUN_RETENTION_SECONDS = 600
 UPLOAD_MAX_BYTES = 30 * 1024 * 1024
+#: 优雅停止后等这么久仍没结束，就强制取消。
+FORCE_STOP_AFTER = 5
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
 
@@ -111,11 +113,15 @@ class Run(ABC):
             if not future.done():
                 future.set_result({"allow": False, "message": "用户已停止", "interrupt": True})
         try:
-            if await asyncio.wait_for(self.stop(), 5):
-                return
+            stopped = await asyncio.wait_for(self.stop(), 5)
         except Exception:  # noqa: BLE001 - 停止失败时直接取消任务
-            pass
-        if self.task:
+            stopped = False
+        if not self.task or self.task.done():
+            return
+        if stopped:
+            # 优雅停止已发出，给它几秒收尾；AI 卡住不响应时强制取消，退出客户端会结束 CLI 进程。
+            await asyncio.wait({self.task}, timeout=FORCE_STOP_AFTER)
+        if not self.task.done():
             self.task.cancel()
 
     def answer(self, request_id: str, answer: dict[str, Any]) -> None:
