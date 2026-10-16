@@ -231,6 +231,10 @@ def peer_router(node: Node) -> APIRouter:
     def file_stat(path: str, hash: bool = False):
         return _call(messenger.stat, path, hash)
 
+    @router.get("/files/list")
+    def file_list(path: str, limit: int = Query(1000, ge=1, le=5000)):
+        return _call(messenger.list, path, limit)
+
     @router.post("/files/pack")
     def file_pack(payload: PackRequest):
         return _call(messenger.pack, payload.path)

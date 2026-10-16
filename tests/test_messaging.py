@@ -111,6 +111,25 @@ def test_fetch_file_and_directory(pair, tmp_path):
     assert missing["status"] == "failed"
 
 
+def test_list_directory(pair, tmp_path):
+    nodes, _ = pair
+    client = nodes["a"].peer_client(nodes["a"].config_store.peer("B"))
+    folder = tmp_path / "shared"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "b.txt").write_text("乙")
+    (folder / "A.txt").write_text("甲甲")
+    (folder / ".hidden").write_text("")
+    listed = client.request("GET", "/files/list", params={"path": str(folder)})
+    assert [(e["name"], e["dir"], e["size"]) for e in listed["entries"]] == [("sub", True, None), ("A.txt", False, 6), ("b.txt", False, 3)]
+    assert listed["total"] == 3
+    assert client.request("GET", "/files/list", params={"path": str(folder), "limit": 1})["entries"][0]["name"] == "sub"
+    with pytest.raises(PeerError, match="不是目录"):
+        client.request("GET", "/files/list", params={"path": str(folder / "b.txt")})
+    nodes["b"].save_config({"share_files": False})
+    with pytest.raises(PeerError, match="未允许"):
+        client.request("GET", "/files/list", params={"path": str(folder)})
+
+
 def test_cancel_midway_cleans_up_receiver(pair, tmp_path, monkeypatch):
     nodes, _ = pair
     source = tmp_path / "big.bin"

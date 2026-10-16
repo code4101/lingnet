@@ -437,6 +437,24 @@ class Messenger:
                 "size": 0 if is_dir else target.stat().st_size,
                 "sha256": file_sha256(target) if with_hash and not is_dir else ""}
 
+    def list(self, path: str, limit: int = 1000) -> dict[str, Any]:
+        """目录的一层：目录在前、按名称排序，至多 limit 项；隐藏项与符号链接不列出。"""
+        target = self._shared(path)
+        if not target.is_dir():
+            raise LingnetError("不是目录")
+        items = sorted((x for x in target.iterdir() if not x.name.startswith(".") and not x.is_symlink()),
+                       key=lambda x: (not x.is_dir(), x.name.lower()))
+        entries = []
+        for item in items[:limit]:
+            try:
+                info = item.stat()
+            except OSError:  # 无权限、正被占用等，照列但不给大小
+                info = None
+            is_dir = item.is_dir()
+            entries.append({"name": item.name, "dir": is_dir, "size": None if is_dir or not info else info.st_size,
+                            "mtime": info.st_mtime if info else None})
+        return {"path": str(target), "entries": entries, "total": len(items)}
+
     def pack(self, path: str) -> dict[str, Any]:
         target = self._shared(path)
         if not target.is_dir():
