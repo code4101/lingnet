@@ -174,6 +174,7 @@ def test_manifest_capabilities_and_peer_auth(pair):
 
 def test_delete_to_trash_and_restore(pair, tmp_path):
     nodes, _ = pair
+    nodes["b"].save_config({"remote_control": True})
     client = PeerClient(URLS["b"], nodes["b"].config()["token"])
     folder = tmp_path / "data" / "set"
     folder.mkdir(parents=True)
@@ -195,6 +196,10 @@ def test_delete_to_trash_and_restore(pair, tmp_path):
 
 def test_exec(pair, tmp_path):
     nodes, _ = pair
+    client = PeerClient(URLS["b"], nodes["b"].config()["token"])
+    with pytest.raises(PeerError, match="未允许"):  # off by default
+        client.request("POST", "/exec", {"command": "echo hi"})
+    nodes["b"].save_config({"remote_control": True})
     client = PeerClient(URLS["b"], nodes["b"].config()["token"])
     done = client.request("POST", "/exec", {"command": "echo hi; exit 3", "cwd": str(tmp_path)})
     assert done["exit_code"] == 3 and done["stdout"].strip() == "hi" and done["cwd"] == str(tmp_path)
