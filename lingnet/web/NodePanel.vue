@@ -232,6 +232,9 @@ defineExpose({ reload: load })
         <el-form-item label="文件共享">
           <el-switch v-model="form.share_files" /><span class="hint">允许已连接的设备从本机取文件（凭本机令牌）</span>
         </el-form-item>
+        <el-form-item label="远程操作">
+          <el-switch v-model="form.remote_control" /><span class="hint">允许已连接的设备删除本机文件（移进回收站，可恢复）、运行命令</span>
+        </el-form-item>
         <el-form-item label="通知">
           <el-switch v-model="form.notify" /><span class="hint">其他设备的请求处理完、发来消息或文件时发系统通知</span>
         </el-form-item>

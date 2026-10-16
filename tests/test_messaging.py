@@ -1,3 +1,4 @@
+from pathlib import Path
 import zipfile
 
 import pytest
@@ -169,3 +170,36 @@ def test_manifest_capabilities_and_peer_auth(pair):
     manifest = clients["b"].get("/api/lingnet/manifest", headers={"Authorization": f"Bearer {nodes['b'].config()['token']}"}).json()
     assert {"messages", "files", "cancel"} <= set(manifest["capabilities"])
     assert clients["b"].post("/api/lingnet/messages", json={"text": "hi"}).status_code == 401
+
+
+def test_delete_to_trash_and_restore(pair, tmp_path):
+    nodes, _ = pair
+    client = PeerClient(URLS["b"], nodes["b"].config()["token"])
+    folder = tmp_path / "data" / "set"
+    folder.mkdir(parents=True)
+    (folder / "x.txt").write_text("hello")
+    record = client.request("POST", "/files/delete", {"path": str(folder)})
+    assert not folder.exists() and record["dir"] and record["size"] == 5
+    assert (Path(record["stored"]) / "x.txt").read_text() == "hello"
+    assert [x["id"] for x in client.request("GET", "/trash")["items"]] == [record["id"]]
+    with pytest.raises(PeerError, match="不能删除"):
+        client.request("POST", "/files/delete", {"path": record["stored"]})
+    with pytest.raises(PeerError, match="404"):
+        client.request("POST", "/files/delete", {"path": str(folder)})
+    client.request("POST", f"/trash/{record['id']}/restore")
+    assert (folder / "x.txt").read_text() == "hello" and client.request("GET", "/trash")["items"] == []
+    nodes["b"].save_config({"remote_control": False})
+    with pytest.raises(PeerError, match="未允许"):
+        client.request("POST", "/files/delete", {"path": str(folder)})
+
+
+def test_exec(pair, tmp_path):
+    nodes, _ = pair
+    client = PeerClient(URLS["b"], nodes["b"].config()["token"])
+    done = client.request("POST", "/exec", {"command": "echo hi; exit 3", "cwd": str(tmp_path)})
+    assert done["exit_code"] == 3 and done["stdout"].strip() == "hi" and done["cwd"] == str(tmp_path)
+    late = client.request("POST", "/exec", {"command": "sleep 5", "timeout": 1})
+    assert late["timed_out"] and late["exit_code"] is None
+    nodes["b"].save_config({"remote_control": False})
+    with pytest.raises(PeerError, match="未允许"):
+        client.request("POST", "/exec", {"command": "echo hi"})

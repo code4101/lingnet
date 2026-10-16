@@ -62,6 +62,17 @@ class NodeUpdate(BaseModel):
     notify: Optional[bool] = None
     inbox_dir: Optional[str] = None
     share_files: Optional[bool] = None
+    remote_control: Optional[bool] = None
+
+
+class DeleteRequest(BaseModel):
+    path: str
+
+
+class ExecRequest(BaseModel):
+    command: str
+    cwd: str = ""
+    timeout: float = 120
 
 
 class PeerCreate(BaseModel):
@@ -242,6 +253,24 @@ def peer_router(node: Node) -> APIRouter:
     @router.get("/files/read")
     def file_read(path: str, offset: int = Query(ge=0), length: int = Query(gt=0)):
         return Response(_call(messenger.read, path, offset, length), media_type="application/octet-stream")
+
+    # ---------- 远程操作（删除进回收站、恢复、运行命令） ----------
+
+    @router.post("/files/delete")
+    def file_delete(payload: DeleteRequest):
+        return _call(node.control.delete, payload.path)
+
+    @router.get("/trash")
+    def trash():
+        return {"items": node.control.trash()}
+
+    @router.post("/trash/{record_id}/restore")
+    def trash_restore(record_id: str):
+        return _call(node.control.restore, record_id)
+
+    @router.post("/exec")
+    def run_command(payload: ExecRequest):
+        return _call(node.control.run, payload.command, payload.cwd, payload.timeout)
 
     @router.get("/speedtest")
     def speedtest_download(size: int = Query(default=0, ge=0, alias="bytes")):

@@ -92,6 +92,27 @@ TOOLS = [
             "required": ["peer", "path"],
         },
     },
+    {
+        "name": "run_command",
+        "description": "在另一台设备上直接运行一条命令行（macOS/Linux 用登录 shell，Windows 用 PowerShell），等它结束，返回退出码和输出。"
+                       "适合查看、整理文件这类确定的操作；需要对方判断、多步处理的事用 ask_peer。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "command": {"type": "string"},
+                           "cwd": {"type": "string", "description": "工作目录，默认对方主目录"},
+                           "timeout": {"type": "integer", "description": "秒，默认 120，至多 3600"}},
+            "required": ["peer", "command"],
+        },
+    },
+    {
+        "name": "delete_file",
+        "description": "删除另一台设备上的文件或目录：移进对方的回收站（原样保留、可恢复），返回删除记录。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "path": {"type": "string", "description": "对方设备上的绝对路径"}},
+            "required": ["peer", "path"],
+        },
+    },
 ]
 
 
@@ -156,10 +177,18 @@ class Server:
     def fetch_file(self, peer: str, path: str) -> Any:
         return self._transfer_view(self._messenger().fetch_file(peer, path, background=False))
 
+    def run_command(self, peer: str, command: str, cwd: str = "", timeout: int = 120) -> Any:
+        timeout = max(1, min(int(timeout), 3600))
+        return self._client(self.config.peer(peer)).request(
+            "POST", "/exec", {"command": command, "cwd": cwd, "timeout": timeout}, timeout=timeout + 30)
+
+    def delete_file(self, peer: str, path: str) -> Any:
+        return self._client(self.config.peer(peer)).request("POST", "/files/delete", {"path": path}, timeout=600)
+
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         handler = {"list_peers": self.list_peers, "ask_peer": self.ask_peer, "get_turn": self.get_turn,
                    "cancel_turn": self.cancel_turn, "send_message": self.send_message, "send_file": self.send_file,
-                   "fetch_file": self.fetch_file}.get(name)
+                   "fetch_file": self.fetch_file, "run_command": self.run_command, "delete_file": self.delete_file}.get(name)
         if handler is None:
             return {"content": [{"type": "text", "text": f"未知工具：{name}"}], "isError": True}
         try:

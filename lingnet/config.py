@@ -40,6 +40,8 @@ NODE_DEFAULTS: dict[str, Any] = {
     "inbox_dir": str(Path.home() / "Downloads" / "LingNet"),
     # 允许持有本机令牌的设备读取本机文件（“从对方取文件”）。各设备都是用户本人的，默认允许。
     "share_files": True,
+    # 允许持有本机令牌的设备删除本机文件（移进回收站，可恢复）、运行命令。同上，默认允许。
+    "remote_control": True,
 }
 EDITABLE_PEER_FIELDS = ("name", "url", "token", "notes")
 

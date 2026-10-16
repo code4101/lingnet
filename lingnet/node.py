@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from lingnet.auth import FailureLimiter
+from lingnet.control import Control
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
@@ -54,6 +55,7 @@ class Node:
         self.limiter = FailureLimiter()
         self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
                                    notify=self._notify_message)
+        self.control = Control(self.config_store, self.platform, self.dir)
 
     # ---------- 配置与身份 ----------
 

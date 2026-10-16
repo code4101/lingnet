@@ -23,7 +23,7 @@ export interface NodeConfig {
   node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
-  inbox_dir: string; share_files: boolean
+  inbox_dir: string; share_files: boolean; remote_control: boolean
 }
 /** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
 export interface NodeExport { lingnet: number; node_id: string; name: string; host: string; url: string; token: string }
