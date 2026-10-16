@@ -29,6 +29,9 @@ from lingnet.store import Store
 
 CHUNK_SIZE = 4 * 1024 * 1024
 PARALLEL = 4
+#: 上传（推送、测速上行）的请求体要过公网入口的反向代理，nginx 默认只放行 1 MiB，块切小一些、多开几路补回往返开销。
+UPLOAD_CHUNK_SIZE = 960 * 1024
+UPLOAD_PARALLEL = 8
 RETRIES = 3
 TEXT_MAX = 20_000
 #: 对端打包目录得到的 zip 保留这么久，供拉取方读完。
@@ -81,8 +84,8 @@ def pack_dir(source: Path, directory: Path) -> Path:
     return target
 
 
-def _ranges(size: int) -> list[tuple[int, int]]:
-    return [(offset, min(CHUNK_SIZE, size - offset)) for offset in range(0, size, CHUNK_SIZE)]
+def _ranges(size: int, chunk: int) -> list[tuple[int, int]]:
+    return [(offset, min(chunk, size - offset)) for offset in range(0, size, chunk)]
 
 
 class Messenger:
@@ -121,7 +124,8 @@ class Messenger:
         return self.store.create_message(peer_key=self.conversation_key(peer), peer_name=peer.get("name") or "",
                                          sender=self.identity() if fields.get("direction") == "out" else {}, **fields)
 
-    def _parallel(self, message_id: str, size: int, work: Callable[[int, int], None], cancel: threading.Event) -> None:
+    def _parallel(self, message_id: str, size: int, work: Callable[[int, int], None], cancel: threading.Event, *,
+                  upload: bool = False) -> None:
         """按块并行执行 work(offset, length)，单块失败重试；任一块最终失败或被取消，整体停止。"""
         stop = threading.Event()
 
@@ -138,8 +142,9 @@ class Messenger:
                     time.sleep(1 + attempt)
             self.store.add_progress(message_id, length)
 
-        with ThreadPoolExecutor(PARALLEL, thread_name_prefix=f"lingnet-xfer-{message_id[:6]}") as pool:
-            futures = [pool.submit(task, offset, length) for offset, length in _ranges(size)]
+        chunk, streams = (UPLOAD_CHUNK_SIZE, UPLOAD_PARALLEL) if upload else (CHUNK_SIZE, PARALLEL)
+        with ThreadPoolExecutor(streams, thread_name_prefix=f"lingnet-xfer-{message_id[:6]}") as pool:
+            futures = [pool.submit(task, offset, length) for offset, length in _ranges(size, chunk)]
             done, _ = wait(futures, return_when=FIRST_EXCEPTION)
             error = next((f.exception() for f in done if f.exception()), None)
             if error:
@@ -230,7 +235,7 @@ class Messenger:
                     f.seek(offset)
                     client.raw("PUT", f"/transfers/{message_id}/chunks/{offset}", f.read(length))
 
-            self._parallel(message_id, size, upload, cancel)
+            self._parallel(message_id, size, upload, cancel, upload=True)
             client.request("POST", f"/transfers/{message_id}/complete")
             self.store.update_message(message_id, status="sent")
         except Exception as exc:  # noqa: BLE001 - 任何失败都落到消息状态上
@@ -301,23 +306,28 @@ class Messenger:
             client.raw("GET", "/speedtest", params={"bytes": 0})
             rtts.append((time.perf_counter() - started) * 1000)
         payload = _NOISE * (SPEEDTEST_BYTES // len(_NOISE))
+        upload_payload = _NOISE[:UPLOAD_CHUNK_SIZE]
 
-        def measure(fn: Callable[[], Any], streams: int) -> float:
+        def measure(fn: Callable[[], int], streams: int, calls: int) -> float:
+            """streams 路并行共调用 calls 次，按实际搬运的字节算 Mbps。"""
             started = time.perf_counter()
             with ThreadPoolExecutor(streams) as pool:
-                for future in [pool.submit(fn) for _ in range(streams)]:
-                    future.result()
-            return round(streams * len(payload) * 8 / (time.perf_counter() - started) / 1e6, 1)
+                moved = sum(f.result() for f in [pool.submit(fn) for _ in range(calls)])
+            return round(moved * 8 / (time.perf_counter() - started) / 1e6, 1)
 
-        def down() -> None:
-            client.raw("GET", "/speedtest", params={"bytes": len(payload)})
+        def down() -> int:
+            return len(client.raw("GET", "/speedtest", params={"bytes": len(payload)}))
 
-        def up() -> None:
-            client.raw("POST", "/speedtest", payload)
+        def up() -> int:
+            # 上行按上传块大小分次发送，与真实推送一致（公网入口限制单个请求体大小）。
+            client.raw("POST", "/speedtest", upload_payload)
+            return len(upload_payload)
 
-        return {"rtt_ms": {"min": round(min(rtts)), "avg": round(sum(rtts) / len(rtts))}, "streams": PARALLEL,
-                "download_mbps": {"single": measure(down, 1), "parallel": measure(down, PARALLEL)},
-                "upload_mbps": {"single": measure(up, 1), "parallel": measure(up, PARALLEL)}}
+        ups = len(payload) // len(upload_payload)
+        return {"rtt_ms": {"min": round(min(rtts)), "avg": round(sum(rtts) / len(rtts))},
+                "streams": {"download": PARALLEL, "upload": UPLOAD_PARALLEL},
+                "download_mbps": {"single": measure(down, 1, 1), "parallel": measure(down, PARALLEL, PARALLEL)},
+                "upload_mbps": {"single": measure(up, 1, ups), "parallel": measure(up, UPLOAD_PARALLEL, ups * PARALLEL)}}
 
     # ---------- 接收方（节点接口） ----------
 

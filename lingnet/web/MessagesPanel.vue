@@ -221,7 +221,7 @@ defineExpose({ reload: loadConversations })
       <header v-if="current">
         <strong>{{ current.name }}</strong>
         <span v-if="speed" class="muted speed">
-          延迟 {{ speed.rtt_ms.min }}ms · 下行 {{ speed.download_mbps.single }} / {{ speed.download_mbps.parallel }} · 上行 {{ speed.upload_mbps.single }} / {{ speed.upload_mbps.parallel }} Mbps（单流 / {{ speed.streams }} 路）
+          延迟 {{ speed.rtt_ms.min }}ms · 下行 {{ speed.download_mbps.single }} / {{ speed.download_mbps.parallel }} Mbps（单流 / {{ speed.streams.download }} 路）· 上行 {{ speed.upload_mbps.single }} / {{ speed.upload_mbps.parallel }} Mbps（单流 / {{ speed.streams.upload }} 路）
         </span>
         <span class="spacer" />
         <el-button v-if="reachable" size="small" text :loading="testing" @click="runSpeedtest">{{ testing ? '测速中' : '测速' }}</el-button>

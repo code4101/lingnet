@@ -73,7 +73,7 @@ export interface DeviceMessage {
   status: MessageStatus; error: string; read_at: number | null; created_at: number; updated_at: number
 }
 export interface SpeedTest {
-  rtt_ms: { min: number; avg: number }; streams: number
+  rtt_ms: { min: number; avg: number }; streams: { download: number; upload: number }
   download_mbps: { single: number; parallel: number }; upload_mbps: { single: number; parallel: number }
 }
 

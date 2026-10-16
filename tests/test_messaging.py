@@ -16,6 +16,7 @@ URLS = {"a": "http://a.test/api/lingnet", "b": "http://b.test/api/lingnet"}
 def pair(tmp_path, monkeypatch):
     """两个节点 a、b 互相连接；PeerClient 的请求按地址转给对应节点的 TestClient。"""
     monkeypatch.setattr(messaging, "CHUNK_SIZE", 1000)  # 小块，覆盖多块并行
+    monkeypatch.setattr(messaging, "UPLOAD_CHUNK_SIZE", 700)
     nodes, clients = {}, {}
     for name in URLS:
         (tmp_path / name).mkdir()
@@ -125,7 +126,7 @@ def test_cancel_midway_cleans_up_receiver(pair, tmp_path, monkeypatch):
         return original(self, method, path, data, params, timeout)
 
     monkeypatch.setattr(PeerClient, "raw", raw)
-    monkeypatch.setattr(messaging, "PARALLEL", 1)
+    monkeypatch.setattr(messaging, "UPLOAD_PARALLEL", 1)
     sent = nodes["a"].messenger.send_file("B", str(source), background=False)
     assert sent["status"] == "cancelled" and len(calls) < 20
     received = nodes["b"].messenger.get(sent["id"])

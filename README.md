@@ -19,7 +19,7 @@
 节点核心          lingnet/node.py       会话·轮次（自带 SQLite）、调用链、通知、系统提示词
 网络层            lingnet/api.py        节点接口（令牌）+ 管理接口（宿主管理员）
                   lingnet/peers.py      联系对端的客户端（兼容 device-agent v1）
-                  lingnet/messaging.py  设备间消息、文件收发（4MB 分块 × 4 路并行，sha256 校验，可取消）、链路测速
+                  lingnet/messaging.py  设备间消息、文件收发（下载 4MB × 4 路、上传 960KB × 8 路并行，sha256 校验，可取消）、链路测速
                   lingnet/mcp.py        给 AI 用的 MCP 工具：问询·取消轮次、发消息、收发文件
 平台层            lingnet/platform.py   Platform 抽象基类：macOS、Windows、其他系统通用实现
 宿主适配          lingnet/host.py       Host 抽象基类：数据目录、管理员鉴权、默认配置；ServiceHost 读 host.json
