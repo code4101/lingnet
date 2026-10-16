@@ -57,6 +57,9 @@ class PeerClient:
     def get_turn(self, turn_id: str) -> dict[str, Any]:
         return self.request("GET", f"/turns/{turn_id}")
 
+    def cancel_turn(self, turn_id: str) -> dict[str, Any]:
+        return self.request("POST", f"/turns/{turn_id}/cancel")
+
     def send(self, body: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
         """新建会话或在已有会话追加一轮，返回这一轮。"""
         if session_id:

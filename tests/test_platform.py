@@ -44,3 +44,24 @@ def test_run_timeout_kills_child_processes(tmp_path):
     with pytest.raises(ProcessLookupError):
         import os
         os.kill(child, 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="用 POSIX 进程组验证")
+def test_run_cancel_kills_child_processes(tmp_path):
+    import threading
+    from lingnet.platform import Cancelled
+    marker = tmp_path / "child.pid"
+    code = ("import subprocess, sys, time; "
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            f"open({str(marker)!r}, 'w').write(str(p.pid)); time.sleep(30)")
+    cancel = threading.Event()
+    threading.Timer(1.5, cancel.set).start()
+    started = time.monotonic()
+    with pytest.raises(Cancelled):
+        GenericPlatform().run([sys.executable, "-c", code], input="", timeout=30, cancel=cancel)
+    assert time.monotonic() - started < 5
+    child = int(marker.read_text())
+    time.sleep(0.3)
+    with pytest.raises(ProcessLookupError):
+        import os
+        os.kill(child, 0)

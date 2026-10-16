@@ -10,9 +10,15 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
+
+
+class Cancelled(Exception):
+    """子进程被主动取消（已结束整棵进程树）。"""
 
 
 class Platform(ABC):
@@ -45,19 +51,33 @@ class Platform(ABC):
             pass
 
     def run(self, command: list[str], *, input: str | None = None, cwd: Path | str | None = None,
-            env: dict[str, str] | None = None, timeout: float | None = None) -> subprocess.CompletedProcess:
-        """跑完一个子进程（UTF-8 收发）；超时先结束整棵进程树再抛 subprocess.TimeoutExpired。"""
+            env: dict[str, str] | None = None, timeout: float | None = None,
+            cancel: threading.Event | None = None) -> subprocess.CompletedProcess:
+        """跑完一个子进程（UTF-8 收发）；超时或 cancel 被置位时先结束整棵进程树，
+        再分别抛 subprocess.TimeoutExpired / Cancelled。"""
         command = self.resolve_command(command)
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
                                 **self.popen_kwargs())
-        try:
-            stdout, stderr = proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.kill_tree(proc.pid)
-            proc.kill()
-            proc.communicate()
-            raise
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            # 分小段等待，便于及时响应取消；input 只能在第一次 communicate 时传。
+            step = 0.5 if cancel else None
+            if deadline is not None:
+                step = max(0.0, min(step or timeout, deadline - time.monotonic()))
+            try:
+                stdout, stderr = proc.communicate(input, timeout=step)
+                break
+            except subprocess.TimeoutExpired:
+                input = None
+                expired = deadline is not None and time.monotonic() >= deadline
+                if expired or (cancel and cancel.is_set()):
+                    self.kill_tree(proc.pid)
+                    proc.kill()
+                    proc.communicate()
+                    if expired:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+                    raise Cancelled("已取消") from None
         return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 

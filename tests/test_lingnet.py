@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 from fastapi import FastAPI, Header, HTTPException
@@ -236,7 +237,7 @@ def test_mcp_server_tools(lingnet, monkeypatch):
     assert init["result"]["protocolVersion"] == "2025-03-26"
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     names = [tool["name"] for tool in server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]]
-    assert names == ["list_peers", "ask_peer", "get_turn"]
+    assert names == ["list_peers", "ask_peer", "get_turn", "cancel_turn"]
     result = server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                             "params": {"name": "ask_peer", "arguments": {"peer": "远端", "instruction": "在吗"}}})["result"]
     assert json.loads(result["content"][0]["text"])["report"] == {"summary": "好了"}
@@ -272,3 +273,45 @@ def test_copy_and_import_config_pairs_devices(client, lingnet, tmp_path, monkeyp
     assert other.node.import_config("https://c.example/api/lingnet#ln_c")["url"] == "https://c.example/api/lingnet"
     with pytest.raises(LingnetError):
         other.node.import_config('{"hello": 1}')
+
+
+def test_cancel_turn_stops_running_and_queued(tmp_path, monkeypatch):
+    import threading
+    from lingnet.platform import Cancelled
+    started = threading.Event()
+
+    def blocking_run(self, request):
+        started.set()
+        assert request.cancel.wait(5)
+        raise Cancelled("已取消")
+
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", blocking_run)
+    instance = Lingnet(FakeHost(tmp_path), QuietPlatform())
+    node = instance.node
+    node.save_config({"enabled": True})
+    requester = {"kind": "device", "id": "ln-peer", "display_name": "对端"}
+    first = node.create_session(requester=requester, request_type="ask", instruction="一", context={}, title="")["turns"][0]
+    assert started.wait(5)
+    second = node.append_turn(first["session_id"], requester=requester, request_type="ask", instruction="二", context={})
+    assert node.get_turn(second["id"])["status"] == "pending"  # 排在第一轮之后
+
+    node.cancel_turn(second["id"])
+    node.cancel_turn(first["id"])
+    for turn_id in (first["id"], second["id"]):
+        for _ in range(50):
+            if node.get_turn(turn_id)["status"] == "failed":
+                break
+            time.sleep(0.1)
+        turn = node.get_turn(turn_id)
+        assert turn["status"] == "failed" and turn["stage_label"] == "已取消"
+        assert node.cancel_turn(turn_id)["status"] == "failed"  # 已结束的再取消原样返回
+
+
+def test_cancel_turn_api(client, lingnet, runs):
+    lingnet.node.save_config({"enabled": True})
+    turn = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request()).json()["turns"][0]
+    response = client.post(f"/api/lingnet/turns/{turn['id']}/cancel", headers=bearer(lingnet))
+    assert response.status_code == 200 and response.json()["status"] == "completed"
+    assert client.post("/api/lingnet/turns/nope/cancel", headers=bearer(lingnet)).status_code == 404
+    admin = client.post(f"/api/lingnet/admin/targets/self/turns/{turn['id']}/cancel", headers=ADMIN)
+    assert admin.status_code == 200

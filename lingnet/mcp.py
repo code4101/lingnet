@@ -53,6 +53,15 @@ TOOLS = [
             "required": ["peer", "turn_id"],
         },
     },
+    {
+        "name": "cancel_turn",
+        "description": "强制打断之前发给某台设备、仍在执行的一轮请求（对方的 AI 进程会被结束）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer": {"type": "string"}, "turn_id": {"type": "string"}},
+            "required": ["peer", "turn_id"],
+        },
+    },
 ]
 
 
@@ -91,8 +100,14 @@ class Server:
         return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
                 "report": turn.get("result_report") or {}}
 
+    def cancel_turn(self, peer: str, turn_id: str) -> Any:
+        turn = self._client(self.config.peer(peer)).cancel_turn(turn_id)
+        return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
+                "stage_label": turn.get("stage_label")}
+
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        handler = {"list_peers": self.list_peers, "ask_peer": self.ask_peer, "get_turn": self.get_turn}.get(name)
+        handler = {"list_peers": self.list_peers, "ask_peer": self.ask_peer, "get_turn": self.get_turn,
+                   "cancel_turn": self.cancel_turn}.get(name)
         if handler is None:
             return {"content": [{"type": "text", "text": f"未知工具：{name}"}], "isError": True}
         try:

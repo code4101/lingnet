@@ -41,7 +41,8 @@ class ClaudeCodeRuntime(Runtime):
             if request.model:
                 command += ["--model", request.model]
             try:
-                proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=env, timeout=request.timeout)
+                proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=env, timeout=request.timeout,
+                                         cancel=request.cancel)
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError_(f"Claude Code 超时（{int(request.timeout)} 秒）") from exc
         try:

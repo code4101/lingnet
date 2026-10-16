@@ -130,6 +130,7 @@ export function createApi(binding: LingnetHostBinding) {
     targetSessions: (target: string) => data(http.get<AgentSession[]>(`${ADMIN}/targets/${target}/sessions`)),
     targetSession: (target: string, id: string) => data(http.get<AgentSession>(`${ADMIN}/targets/${target}/sessions/${id}`)),
     targetTurn: (target: string, id: string) => data(http.get<Turn>(`${ADMIN}/targets/${target}/turns/${id}`)),
+    cancelTurn: (target: string, id: string) => data(http.post<Turn>(`${ADMIN}/targets/${target}/turns/${id}/cancel`, undefined, { timeout: 30_000 })),
     sendMessage: (target: string, sessionId: string | null, instruction: string, requestType: RequestType) =>
       data(http.post<Turn>(sessionId ? `${ADMIN}/targets/${target}/sessions/${sessionId}/turns` : `${ADMIN}/targets/${target}/sessions`,
         { instruction, request_type: requestType }, { timeout: 30_000 })),

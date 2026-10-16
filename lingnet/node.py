@@ -17,7 +17,7 @@ from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
 from lingnet.peers import PeerClient, check_peer
-from lingnet.platform import Platform, current_platform
+from lingnet.platform import Cancelled, Platform, current_platform
 from lingnet.roles import ROLES, get_role
 from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
 from lingnet.store import Store
@@ -29,6 +29,7 @@ REPORT_LIST_FIELDS = ("findings", "actions_taken", "not_verified", "suggested_ne
 #: 调用链上限：A→B→C→D 之后不再提供联系其他设备的工具，并拒绝更深的请求，防止互相回调成环。
 MAX_HOPS = 3
 TRACE_KEY = "_lingnet"
+CANCELLED = "已被请求方取消"
 
 
 def new_trace(origin: str) -> dict[str, Any]:
@@ -45,6 +46,8 @@ class Node:
         self.store = Store(self.dir / "lingnet.db")
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        #: 未结束轮次的取消信号；排队等会话锁的轮次也能取消。
+        self._cancels: dict[str, threading.Event] = {}
         #: 节点接口的认证失败限流（暴力猜令牌）。
         self.limiter = FailureLimiter()
 
@@ -225,11 +228,26 @@ class Node:
                                       request_type=request_type if request_type in REQUEST_TYPES else "ask",
                                       context=context or {})
         self.store.update_session(session["id"], status="pending", last_turn_id=turn["id"])
+        self._cancels[turn["id"]] = threading.Event()
         self.start_turn(turn["id"])
         return self.store.get_turn(turn["id"])
 
     def start_turn(self, turn_id: str) -> None:
         threading.Thread(target=self.run_turn, args=(turn_id,), name=f"lingnet-{turn_id[:8]}", daemon=True).start()
+
+    def cancel_turn(self, turn_id: str) -> dict[str, Any]:
+        """强制打断一轮：结束运行中的 AI 进程树，排队中的直接作废；已结束的原样返回。"""
+        turn = self.store.get_turn(turn_id)
+        if turn is None:
+            raise LookupError("轮次不存在")
+        if turn["status"] in ("pending", "running"):
+            cancel = self._cancels.get(turn_id)
+            if cancel is None:  # 没有执行线程认领（异常残留），直接落成取消
+                self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
+            else:
+                cancel.set()
+                self.store.update_turn(turn_id, stage_label="正在停止")
+        return self.get_turn(turn_id)
 
     def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
         return [self.serialize_session(item) for item in self.store.list_sessions(limit)]
@@ -278,11 +296,11 @@ class Node:
         with self._locks_guard:
             return self._session_locks.setdefault(session_id, threading.Lock())
 
-    def _finish(self, turn: dict[str, Any], *, failed: bool, report: dict[str, Any]) -> None:
+    def _finish(self, turn: dict[str, Any], *, failed: bool, report: dict[str, Any], stage_label: str = "") -> None:
         now = time.time()
         status = "failed" if failed else "completed"
         self.store.update_turn(turn["id"], status=status, stage=status, result_report=report,
-                               stage_label="执行失败" if failed else "已完成",
+                               stage_label=stage_label or ("执行失败" if failed else "已完成"),
                                error_message=report["summary"] if failed else None,
                                heartbeat_at=now, finished_at=now)
         self.store.update_session(turn["session_id"], status=status, last_turn_id=turn["id"])
@@ -292,9 +310,12 @@ class Node:
         if turn is None:
             raise LookupError("轮次不存在")
         # 同一会话的轮次串行，保证运行时会话按顺序接续。
+        cancel = self._cancels.setdefault(turn_id, threading.Event())
         with self._session_lock(turn["session_id"]):
             session = self.store.get_session(turn["session_id"])
             try:
+                if cancel.is_set():
+                    raise Cancelled(CANCELLED)
                 config = self.config()
                 if not config["enabled"]:
                     raise LingnetError("本节点未开启接待")
@@ -312,12 +333,17 @@ class Node:
                     permission_mode=config["permission_mode"],
                     model=config["model"],
                     mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
+                    cancel=cancel,
                 ))
                 if result.thread_id and result.thread_id != session["runtime_thread_id"]:
                     self.store.update_session(session["id"], runtime_thread_id=result.thread_id)
                 self._finish(turn, failed=False, report=parse_report(result.text))
+            except Cancelled:
+                self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
             except Exception as exc:  # noqa: BLE001  任何失败都要落成可查询的失败报告
                 self._finish(turn, failed=True, report=failed_report(str(exc)))
+            finally:
+                self._cancels.pop(turn_id, None)
         finished = self.get_turn(turn_id)
         self._notify(finished)
         return finished

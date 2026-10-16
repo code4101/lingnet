@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,8 @@ class RunRequest:
     model: str = ""
     #: 提供给 AI 的 MCP 服务器，{名称: {command, args, env}}。
     mcp_servers: dict[str, Any] = field(default_factory=dict)
+    #: 置位即强制结束本轮（连同子进程树），run() 抛 Cancelled。
+    cancel: threading.Event | None = None
 
 
 @dataclass

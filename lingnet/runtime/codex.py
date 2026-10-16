@@ -68,7 +68,7 @@ class CodexRuntime(Runtime):
                                 extra_config={"developer_instructions": request.system_prompt})
         try:
             proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=codex_env(executable),
-                                     timeout=request.timeout)
+                                     timeout=request.timeout, cancel=request.cancel)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError_(f"Codex 超时（{int(request.timeout)} 秒）") from exc
         thread_id, messages, errors = None, [], []

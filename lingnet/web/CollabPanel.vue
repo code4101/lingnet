@@ -45,6 +45,13 @@ async function open(session: AgentSession | null) {
   schedule()
 }
 
+async function cancel(turn: Turn) {
+  try {
+    await api.cancelTurn(target.value, turn.id)
+    if (current.value) current.value = await api.targetSession(target.value, current.value.id)
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
 function schedule() {
   clearTimeout(timer)
   if (!busy.value) return
@@ -119,7 +126,10 @@ defineExpose({ reload: async () => { peers.value = await api.listPeers() } })
             <span class="muted">{{ formatTime(turn.created_at) }}</span>
             <div class="text">{{ turn.instruction }}</div>
           </div>
-          <div v-if="turn.status === 'pending' || turn.status === 'running'" class="working"><span class="spinner" />{{ turn.stage_label || '处理中' }}…</div>
+          <div v-if="turn.status === 'pending' || turn.status === 'running'" class="working">
+            <span class="spinner" />{{ turn.stage_label || '处理中' }}…
+            <button class="stop" title="强制打断这一轮" @click="cancel(turn)">停止</button>
+          </div>
           <div v-else class="report" :class="turn.status">
             <div class="summary">{{ turn.result_report.summary || turn.error_message }}</div>
             <template v-for="[key, label] in REPORT_LISTS" :key="key">
@@ -180,6 +190,7 @@ aside { width: 260px; flex: none; display: flex; flex-direction: column; gap: 8p
 .list-block ul { margin: 2px 0 0; padding-left: 20px; }
 .final { margin-top: 8px; white-space: pre-wrap; color: #303133; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
+.working .stop { margin-left: 4px; padding: 0 8px; border: 1px solid #fbc4c4; border-radius: 4px; background: #fef0f0; color: #f56c6c; font-size: 12px; cursor: pointer; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
 footer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px max(16px, calc((100% - 880px) / 2)) 16px; border-top: 1px solid #f0f2f5; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }

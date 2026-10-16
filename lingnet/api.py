@@ -160,6 +160,10 @@ def peer_router(node: Node) -> APIRouter:
     def get_turn(turn_id: str):
         return _call(node.get_turn, turn_id)
 
+    @router.post("/turns/{turn_id}/cancel")
+    def cancel_turn(turn_id: str):
+        return _call(node.cancel_turn, turn_id)
+
     return router
 
 
@@ -266,6 +270,12 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         if target == SELF:
             return _call(node.get_turn, turn_id)
         return _call(client(target).get_turn, turn_id)
+
+    @router.post("/targets/{target}/turns/{turn_id}/cancel")
+    def target_cancel_turn(target: str, turn_id: str):
+        if target == SELF:
+            return _call(node.cancel_turn, turn_id)
+        return _call(client(target).cancel_turn, turn_id)
 
     @router.post("/targets/{target}/sessions")
     def target_new_session(target: str, payload: Message):
