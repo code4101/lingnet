@@ -156,6 +156,105 @@ def test_call_chain_hop_limit(client, lingnet, runs):
     assert runs[-1].mcp_servers == {}
 
 
+def test_request_selects_runtime_without_changing_defaults(client, lingnet, runs, monkeypatch):
+    from lingnet.runtime.codex import CodexRuntime
+    codex_calls = []
+
+    def run_codex(self, req):
+        codex_calls.append(req)
+        return RunResult(text='{"status":"completed","summary":"codex ok"}', thread_id="codex-thread")
+
+    monkeypatch.setattr(CodexRuntime, "run", run_codex)
+    lingnet.node.save_config({"enabled": True, "model": "claude-model"})
+    headers = bearer(lingnet)
+    created = client.post('/api/lingnet/sessions', headers=headers,
+                          json=request(runtime='codex', model='codex-model')).json()
+    first = created['turns'][0]
+    assert first['status'] == 'completed' and first['runtime'] == 'codex'
+    assert codex_calls[-1].model == 'codex-model' and codex_calls[-1].resume is None
+    assert runs == []
+    assert lingnet.node.config()['runtime'] == 'claude-code'
+    assert lingnet.node.config()['model'] == 'claude-model'
+    url = f"/api/lingnet/sessions/{created['id']}/turns"
+    # Omission uses the node default, never the preceding turn's override.
+    assert client.post(url, headers=headers, json=request()).json()['runtime'] == 'claude-code'
+    assert runs[-1].resume is None and runs[-1].model == 'claude-model'
+    client.post(url, headers=headers, json=request(runtime='codex'))
+    assert codex_calls[-1].resume == 'codex-thread' and codex_calls[-1].model == ''
+    client.post(url, headers=headers, json=request())
+    assert runs[-1].resume == 'thread-1'
+
+
+def test_runtime_selection_rejects_unknown_and_preserves_permission(client, lingnet, runs):
+    lingnet.node.save_config({'enabled': True})
+    headers = bearer(lingnet)
+    response = client.post('/api/lingnet/sessions', headers=headers, json=request(runtime='unknown'))
+    assert response.status_code == 400 and runs == []
+    assert lingnet.node.list_sessions() == []
+    lingnet.node.save_config({'permission_mode': 'plan'})
+    response = client.post('/api/lingnet/sessions', headers=headers, json=request(runtime='codex'))
+    assert response.status_code == 400 and '权限模式' in response.json()['detail']
+
+
+def test_queued_selection_survives_default_change(client, lingnet, runs, monkeypatch):
+    lingnet.node.save_config({'enabled': True, 'model': 'original'})
+    monkeypatch.setattr(lingnet.node, 'start_turn', lambda _: None)
+    created = client.post('/api/lingnet/sessions', headers=bearer(lingnet), json=request()).json()
+    turn = created['turns'][0]
+    lingnet.node.save_config({'model': 'changed'})
+    lingnet.node.run_turn(turn['id'])
+    assert runs[-1].model == 'original'
+
+
+def test_client_refuses_silent_default_on_old_peer(monkeypatch):
+    from lingnet.peers import PeerClient
+    from lingnet.errors import PeerError
+    client = PeerClient('https://example.com', 'test')
+    sent = []
+    monkeypatch.setattr(client, 'manifest', lambda: {'capabilities': ['turns']})
+    monkeypatch.setattr(client, 'request', lambda *a, **kw: sent.append(a))
+    with pytest.raises(PeerError, match='升级'):
+        client.send(request(runtime='codex'))
+    assert sent == []
+
+
+def test_old_storage_upgrade_retains_receipts_and_is_repeatable(tmp_path):
+    import sqlite3
+    from lingnet.store import SCHEMA, Store
+    path = tmp_path / 'legacy.db'
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO sessions(id, created_at, updated_at, runtime_thread_id) VALUES('s', 1, 1, 'legacy')")
+        db.execute("INSERT INTO turns(id, session_id, created_at, updated_at) VALUES('t', 's', 1, 1)")
+    store = Store(path)
+    assert store.get_turn('t')['runtime'] == ''
+    assert store.get_session('s')['runtime_threads'] == {}
+    store.update_session('s', runtime_threads={'codex': 'new-thread'})
+    reopened = Store(path)
+    assert reopened.get_session('s')['runtime_threads'] == {'codex': 'new-thread'}
+    assert reopened.get_session('s')['runtime_thread_id'] == 'legacy'
+
+
+def test_mcp_forwards_runtime_and_reports_actual_selection(tmp_path, monkeypatch):
+    from lingnet.peers import PeerClient
+    from lingnet.node import new_trace
+    config = ConfigStore(tmp_path)
+    config.add_peer(url='https://peer.example', token='test', name='peer')
+    captured = []
+
+    def send(self, body, session_id=None):
+        captured.append(body)
+        return {'id': 't', 'session_id': 's', 'status': 'completed',
+                'runtime': body['runtime'], 'model': body['model']}
+
+    monkeypatch.setattr(PeerClient, 'send', send)
+    monkeypatch.setattr(PeerClient, 'wait', lambda self, turn, **kw: turn)
+    result = Server(tmp_path, new_trace(config.node()['node_id'])).ask_peer(
+        'peer', 'repair', runtime='codex', model='test-model')
+    assert captured[0]['runtime'] == result['runtime'] == 'codex'
+    assert captured[0]['model'] == result['model'] == 'test-model'
+
+
 def test_admin_config_and_token_rotation(client, lingnet):
     assert client.get("/api/lingnet/admin/node").status_code == 403
     old = bearer(lingnet)

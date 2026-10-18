@@ -72,6 +72,9 @@ class PeerClient:
 
     def send(self, body: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
         """新建会话或在已有会话追加一轮，返回这一轮。"""
+        if any(body.get(key) is not None for key in ("runtime", "model")):
+            if "runtime_selection" not in self.manifest().get("capabilities", []):
+                raise PeerError("对端尚不支持单次运行时/模型选择，请先升级；未发送任务，不会退回默认运行时")
         if session_id:
             return self.request("POST", f"/sessions/{session_id}/turns", body)
         return self.request("POST", "/sessions", body)["turns"][0]

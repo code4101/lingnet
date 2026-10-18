@@ -41,6 +41,8 @@ TOOLS = [
                 "request_type": {"type": "string", "enum": ["ask", "diagnose", "delegate", "repair"],
                                  "description": "只读询问 ask，排查 diagnose，委托修改 delegate，修复 repair"},
                 "session_id": {"type": "string", "description": "接续已有会话时填写"},
+                "runtime": {"type": "string", "description": "仅本次使用的对端运行时，如 codex、claude-code；省略用对端默认值"},
+                "model": {"type": "string", "description": "仅本次使用的模型；切换运行时且省略时使用该运行时自身默认值"},
                 "wait_seconds": {"type": "integer", "description": "最多等待秒数，默认 600；超时后用 get_turn 继续查"},
             },
             "required": ["peer", "instruction"],
@@ -133,7 +135,7 @@ class Server:
                 for p in self.config.peers()]
 
     def ask_peer(self, peer: str, instruction: str, request_type: str = "ask", session_id: str | None = None,
-                 wait_seconds: int = 600) -> Any:
+                 wait_seconds: int = 600, runtime: str | None = None, model: str | None = None) -> Any:
         target = self.config.peer(peer)
         if target.get("node_id") and target["node_id"] == self.trace.get("origin"):
             raise PeerError("不要把请求转回调用链的发起设备，直接在报告里说明需要它补充什么")
@@ -142,14 +144,17 @@ class Server:
                 "request_type": request_type, "instruction": instruction,
                 "context": {TRACE_KEY: {**self.trace, "hops": int(self.trace.get("hops") or 0) + 1}}}
         client = self._client(target)
+        body.update({k: v for k, v in {"runtime": runtime, "model": model}.items() if v is not None})
         turn = client.send(body, session_id)
         turn = client.wait(turn, timeout=max(10, min(int(wait_seconds), 1800)))
         return {"peer": target.get("name"), "session_id": turn.get("session_id"), "turn_id": turn.get("id"),
-                "status": turn.get("status"), "report": turn.get("result_report") or {}}
+                "status": turn.get("status"), "runtime": turn.get("runtime"), "model": turn.get("model"),
+                "report": turn.get("result_report") or {}}
 
     def get_turn(self, peer: str, turn_id: str) -> Any:
         turn = self._client(self.config.peer(peer)).get_turn(turn_id)
         return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
+                "runtime": turn.get("runtime"), "model": turn.get("model"),
                 "report": turn.get("result_report") or {}}
 
     def cancel_turn(self, peer: str, turn_id: str) -> Any:

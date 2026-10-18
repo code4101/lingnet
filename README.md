@@ -133,6 +133,12 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 | `GET /sessions`、`GET /sessions/{id}`、`GET /turns/{id}` | 列表、详情、轮询一轮的状态与报告 |
 
 请求体：`{requester: {kind, id, display_name}, request_type: ask|diagnose|delegate|repair, instruction, context, title?}`。
+可选 `runtime`（`claude-code` / `codex`）与 `model` 仅覆盖本轮，不修改节点默认值；省略时取节点默认值。
+指定不同运行时而省略模型时，使用该运行时自身默认模型，避免将 Claude 模型名传给 Codex。
+例如 `python -m lingnet --data-dir … ask CodeHub "修复本机 CC 配置并实测回报" --type repair --runtime codex`；MCP `ask_peer` 使用同名参数。
+本轮实际选择会保存并随轮次返回，排队后修改默认值不会改道；同一会话按运行时分别续接，未知归属的旧线程不强行续接。
+`manifest.capabilities` 中的 `runtime_selection` 表示支持本轮选择，`runtimes` 列出本机运行时与可用情况。
+客户端对旧端显式报升级要求，绝不静默退回默认运行时；部署时接收端也须升级。
 轮次异步执行，`result_report` 字段：`status, summary, findings[], actions_taken[], not_verified[], suggested_next_steps[], final_message`。
 
 **调用链**：`context._lingnet = {trace_id, hops, origin}`。每转发一次 `hops + 1`；到 `MAX_HOPS`（3）的那一跳仍会处理但不再提供联系其他设备的工具，超过则拒绝；

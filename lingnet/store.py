@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_peer ON messages(peer_key, created_at);
 CREATE INDEX IF NOT EXISTS messages_status ON messages(status);
 """
-JSON_FIELDS = ("requester", "context", "result_report", "sender")
+JSON_FIELDS = ("requester", "context", "result_report", "sender", "runtime_threads")
 ACTIVE_MESSAGE_STATUSES = ("sending", "receiving")
 
 
@@ -90,6 +90,15 @@ class Store:
         self.path = path
         with self._connect() as db:
             db.executescript(SCHEMA)
+            # Keep old receipts readable; never guess the provider of an old thread.
+            for table, fields in {
+                "sessions": {"runtime_threads": "TEXT NOT NULL DEFAULT '{}'"},
+                "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''"},
+            }.items():
+                existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                for name, declaration in fields.items():
+                    if name not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
     def _connect(self) -> sqlite3.Connection:
         # 轮次在后台线程执行，每次操作单独开连接。

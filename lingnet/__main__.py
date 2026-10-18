@@ -42,6 +42,8 @@ def main() -> None:
     ask.add_argument("--type", default="ask", choices=("ask", "diagnose", "delegate", "repair"))
     ask.add_argument("--session")
     ask.add_argument("--wait", type=int, default=900)
+    ask.add_argument("--runtime", help="仅本次指定对端运行时，如 codex、claude-code")
+    ask.add_argument("--model", help="仅本次指定模型")
     turn = sub.add_parser("turn")
     turn.add_argument("peer")
     turn.add_argument("turn_id")
@@ -78,7 +80,8 @@ def main() -> None:
         if args.command == "peers":
             result = server.list_peers()
         elif args.command == "ask":
-            result = server.ask_peer(args.peer, args.instruction, args.type, args.session, args.wait)
+            result = server.ask_peer(args.peer, args.instruction, args.type, args.session, args.wait,
+                                     runtime=args.runtime, model=args.model)
         elif args.command == "check":
             peer = check_peer(store, args.peer)
             result = {key: peer.get(key) for key in ("id", "name", "node_id", "status", "error", "manifest")}

@@ -39,6 +39,8 @@ class TurnRequest(BaseModel):
     request_type: Literal["ask", "diagnose", "delegate", "repair"] = "ask"
     instruction: str
     context: dict[str, Any] = Field(default_factory=dict)
+    runtime: Optional[str] = None
+    model: Optional[str] = None
 
 
 class SessionCreateRequest(TurnRequest):
@@ -99,6 +101,8 @@ class Message(BaseModel):
     instruction: str = Field(min_length=1)
     request_type: Literal["ask", "diagnose", "delegate", "repair"] = "ask"
     title: Optional[str] = None
+    runtime: Optional[str] = None
+    model: Optional[str] = None
 
 
 class Attachment(BaseModel):
@@ -192,7 +196,8 @@ def peer_router(node: Node) -> APIRouter:
     @router.post("/sessions")
     def create_session(payload: SessionCreateRequest):
         return _call(node.create_session, requester=payload.requester.model_dump(), request_type=payload.request_type,
-                     instruction=payload.instruction, context=payload.context, title=payload.title)
+                     instruction=payload.instruction, context=payload.context, title=payload.title,
+                     runtime=payload.runtime, model=payload.model)
 
     @router.get("/sessions/{session_id}")
     def session_detail(session_id: str):
@@ -201,7 +206,8 @@ def peer_router(node: Node) -> APIRouter:
     @router.post("/sessions/{session_id}/turns")
     def append_turn(session_id: str, payload: TurnRequest):
         return _call(node.append_turn, session_id, requester=payload.requester.model_dump(),
-                     request_type=payload.request_type, instruction=payload.instruction, context=payload.context)
+                     request_type=payload.request_type, instruction=payload.instruction, context=payload.context,
+                     runtime=payload.runtime, model=payload.model)
 
     @router.get("/turns/{turn_id}")
     def get_turn(turn_id: str):
@@ -401,18 +407,19 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def target_new_session(target: str, payload: Message):
         if target == SELF:
             session = _call(node.create_session, requester=human(), request_type=payload.request_type,
-                            instruction=payload.instruction, context={}, title=payload.title)
+                            instruction=payload.instruction, context={}, title=payload.title,
+                            runtime=payload.runtime, model=payload.model)
             return session["turns"][0]
         return _call(node.send_to_peer, target, instruction=payload.instruction, request_type=payload.request_type,
-                     title=payload.title, requester=human())
+                     title=payload.title, requester=human(), runtime=payload.runtime, model=payload.model)
 
     @router.post("/targets/{target}/sessions/{session_id}/turns")
     def target_append(target: str, session_id: str, payload: Message):
         if target == SELF:
             return _call(node.append_turn, session_id, requester=human(), request_type=payload.request_type,
-                         instruction=payload.instruction, context={})
+                         instruction=payload.instruction, context={}, runtime=payload.runtime, model=payload.model)
         return _call(node.send_to_peer, target, instruction=payload.instruction, request_type=payload.request_type,
-                     session_id=session_id, requester=human())
+                     session_id=session_id, requester=human(), runtime=payload.runtime, model=payload.model)
 
     # ---------- 消息与文件：key 为对端 id 或节点 id ----------
 

@@ -32,7 +32,7 @@ REPORT_LIST_FIELDS = ("findings", "actions_taken", "not_verified", "suggested_ne
 MAX_HOPS = 3
 TRACE_KEY = "_lingnet"
 CANCELLED = "已被请求方取消"
-CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest")
+CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection")
 
 
 def new_trace(origin: str) -> dict[str, Any]:
@@ -130,6 +130,7 @@ class Node:
             "agent": {"name": "LingNet", "module": "lingnet", "version": PROTOCOL_VERSION, "implementation": "lingnet"},
             #: 对端据此判断能用哪些功能（旧版本没有这个字段）。
             "capabilities": list(CAPABILITIES),
+            "runtimes": [create_runtime(key, self.platform).describe() for key in RUNTIMES],
             "lingnet": {"version": LINGNET_VERSION, "node_id": config["node_id"], "host": self.host.name,
                         "role": config["role"], "platform": platform, "max_hops": MAX_HOPS},
         }
@@ -184,13 +185,15 @@ class Node:
 
     def send_to_peer(self, peer_key: str, *, instruction: str, request_type: str = "ask",
                      session_id: str | None = None, title: str | None = None, requester: dict[str, Any] | None = None,
-                     trace: dict[str, Any] | None = None) -> dict[str, Any]:
+                     trace: dict[str, Any] | None = None, runtime: str | None = None,
+                     model: str | None = None) -> dict[str, Any]:
         peer = self.config_store.peer(peer_key)
         trace = trace or self.new_trace()
         body = {"requester": requester or self.requester(), "request_type": request_type, "instruction": instruction,
                 "context": {TRACE_KEY: {**trace, "hops": int(trace.get("hops") or 0) + 1}}}
         if title and not session_id:
             body["title"] = title
+        body.update({k: v for k, v in {"runtime": runtime, "model": model}.items() if v is not None})
         return self.peer_client(peer).send(body, session_id)
 
     # ---------- 接待：会话与轮次 ----------
@@ -212,34 +215,53 @@ class Node:
             raise LingnetError(f"调用链超过 {MAX_HOPS} 跳，已拒绝（trace {trace.get('trace_id')}）")
 
     def create_session(self, *, requester: Any, request_type: str, instruction: str,
-                       context: dict[str, Any] | None = None, title: str | None = None) -> dict[str, Any]:
+                       context: dict[str, Any] | None = None, title: str | None = None,
+                       runtime: str | None = None, model: str | None = None) -> dict[str, Any]:
         self._ensure_enabled()
         requester = self._normalize_requester(requester)
         self._check_trace(context or {})
+        selection = self.resolve_execution(runtime, model)
         first_line = instruction.strip().splitlines()[0] if instruction.strip() else "灵网请求"
         session = self.store.create_session(peer_node_id=requester["id"], peer_name=requester["display_name"],
                                             requester_kind=requester["kind"],
                                             title=(title or "").strip() or first_line[:60])
-        turn = self._create_turn(session, requester, request_type, instruction, context)
+        turn = self._create_turn(session, requester, request_type, instruction, context, **selection)
         return self.serialize_session(self.store.get_session(session["id"]), [turn])
 
     def append_turn(self, session_id: str, *, requester: Any, request_type: str, instruction: str,
-                    context: dict[str, Any] | None = None) -> dict[str, Any]:
+                    context: dict[str, Any] | None = None, runtime: str | None = None,
+                    model: str | None = None) -> dict[str, Any]:
         self._ensure_enabled()
         session = self.store.get_session(session_id)
         if session is None:
             raise LookupError("会话不存在")
         self._check_trace(context or {})
         return self.serialize_turn(self._create_turn(session, self._normalize_requester(requester), request_type,
-                                                     instruction, context))
+                                                     instruction, context, **self.resolve_execution(runtime, model)))
+
+    def resolve_execution(self, runtime: str | None = None, model: str | None = None) -> dict[str, str]:
+        """A request overrides node defaults without changing configuration or permissions.
+
+        A model default belongs to its runtime. Selecting another runtime without
+        a model uses that runtime's own default, never the other provider's model.
+        Persist this choice before queueing so later default changes cannot reroute it.
+        """
+        config = self.config()
+        selected = config["runtime"] if runtime is None else runtime
+        self._validate("runtime", selected)
+        engine = create_runtime(selected, self.platform)
+        if config["permission_mode"] not in engine.permission_modes:
+            raise LingnetError(f"运行时 {selected} 不支持节点权限模式 {config['permission_mode']}")
+        return {"runtime": selected, "model": model if model is not None else
+                (config["model"] if selected == config["runtime"] else "")}
 
     def _create_turn(self, session: dict[str, Any], requester: dict[str, Any], request_type: str, instruction: str,
-                     context: dict[str, Any] | None) -> dict[str, Any]:
+                     context: dict[str, Any] | None, *, runtime: str, model: str) -> dict[str, Any]:
         if not instruction.strip():
             raise LingnetError("instruction 不能为空")
         turn = self.store.create_turn(session_id=session["id"], requester=requester, instruction=instruction,
                                       request_type=request_type if request_type in REQUEST_TYPES else "ask",
-                                      context=context or {})
+                                      context=context or {}, runtime=runtime, model=model)
         self.store.update_session(session["id"], status="pending", last_turn_id=turn["id"])
         self._cancels[turn["id"]] = threading.Event()
         self.start_turn(turn["id"])
@@ -290,7 +312,7 @@ class Node:
     def serialize_turn(turn: dict[str, Any]) -> dict[str, Any]:
         keys = ("id", "session_id", "requester", "request_type", "instruction", "context", "status", "stage",
                 "stage_label", "heartbeat_at", "result_report", "error_message", "created_at", "started_at",
-                "finished_at", "updated_at")
+                "finished_at", "updated_at", "runtime", "model")
         return {"role": "requester", "queue_task_id": None, **{key: turn[key] for key in keys}}
 
     def reconcile(self) -> int:
@@ -332,24 +354,33 @@ class Node:
                 config = self.config()
                 if not config["enabled"]:
                     raise LingnetError("本节点未开启接待")
-                runtime = self.runtime(config)
+                # Legacy queued records have no selection; only those resolve at execution.
+                selection = ({"runtime": turn["runtime"], "model": turn["model"]}
+                             if turn.get("runtime") else self.resolve_execution())
+                runtime = create_runtime(selection["runtime"], self.platform)
+                if config["permission_mode"] not in runtime.permission_modes:
+                    raise LingnetError(f"运行时 {runtime.id} 不支持节点权限模式 {config['permission_mode']}")
+                threads = session.get("runtime_threads") or {}
+                resume = threads.get(runtime.id)
                 now = time.time()
                 self.store.update_turn(turn_id, status="running", stage="calling_ai", started_at=now, heartbeat_at=now,
                                        stage_label=f"{runtime.label} 处理中")
                 trace = turn["context"].get(TRACE_KEY)
                 result = runtime.run(RunRequest(
-                    prompt=self.build_prompt(session, turn, resumed=bool(session["runtime_thread_id"])),
+                    prompt=self.build_prompt(session, turn, resumed=bool(resume)),
                     system_prompt=self.build_system_prompt(config),
                     cwd=Path(config["cwd"]).expanduser(),
                     timeout=float(config["timeout_seconds"]),
-                    resume=session["runtime_thread_id"],
+                    resume=resume,
                     permission_mode=config["permission_mode"],
-                    model=config["model"],
+                    model=selection["model"],
                     mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
                     cancel=cancel,
                 ))
-                if result.thread_id and result.thread_id != session["runtime_thread_id"]:
-                    self.store.update_session(session["id"], runtime_thread_id=result.thread_id)
+                if result.thread_id:
+                    threads[runtime.id] = result.thread_id
+                    self.store.update_session(session["id"], runtime_thread_id=result.thread_id,
+                                              runtime_threads=threads)
                 self._finish(turn, failed=False, report=parse_report(result.text))
             except Cancelled:
                 self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
