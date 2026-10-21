@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from lingnet.errors import PeerError
@@ -15,13 +16,25 @@ if TYPE_CHECKING:
     from lingnet.config import ConfigStore
 
 TERMINAL_STATUSES = ("completed", "failed")
+# 断连、网关错误、对端重启中：可以重试；4xx 等是确定的失败，不重试
+TRANSIENT_STATUSES = (502, 503, 504)
+
+
+def transient(exc: PeerError) -> bool:
+    return exc.status is None or exc.status in TRANSIENT_STATUSES
 
 
 class PeerClient:
-    def __init__(self, url: str, token: str, *, timeout: float = 30):
+    """retry_seconds：临时错误（见 transient）的重试总时长（默认 30 秒，跨设备任务用 300），退避 1、2、4…最多 30 秒一次。
+
+    只读请求和带 request_id 的新建轮次会重试；新建轮次重发时对端按 request_id 返回已建的那一轮，不会重复执行。
+    """
+
+    def __init__(self, url: str, token: str, *, timeout: float = 30, retry_seconds: float = 30):
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.retry_seconds = retry_seconds
 
     def _send(self, method: str, path: str, data: bytes | None, content_type: str,
               params: dict[str, Any] | None, timeout: float | None) -> bytes:
@@ -46,9 +59,19 @@ class PeerClient:
             raise PeerError(f"无法连接 {self.url}：{getattr(exc, 'reason', exc)}") from exc
 
     def request(self, method: str, path: str, body: Any = None, params: dict[str, Any] | None = None,
-                timeout: float | None = None) -> Any:
+                timeout: float | None = None, retry: bool | None = None) -> Any:
+        """retry 默认只对 GET 打开；非幂等的写请求要调用方确认可以重发（如带 request_id）才传 True。"""
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-        return json.loads(self._send(method, path, data, "application/json", params, timeout) or b"null")
+        deadline = time.monotonic() + (self.retry_seconds if (method == "GET" if retry is None else retry) else 0)
+        delay = 1.0
+        while True:
+            try:
+                return json.loads(self._send(method, path, data, "application/json", params, timeout) or b"null")
+            except PeerError as exc:
+                if not transient(exc) or time.monotonic() + delay > deadline:
+                    raise
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
 
     def raw(self, method: str, path: str, data: bytes | None = None, params: dict[str, Any] | None = None,
             timeout: float | None = None) -> bytes:
@@ -75,15 +98,21 @@ class PeerClient:
         if any(body.get(key) is not None for key in ("runtime", "model")):
             if "runtime_selection" not in self.manifest().get("capabilities", []):
                 raise PeerError("对端尚不支持单次运行时/模型选择，请先升级；未发送任务，不会退回默认运行时")
+        body = {**body, "context": {"request_id": uuid.uuid4().hex, **(body.get("context") or {})}}
         if session_id:
-            return self.request("POST", f"/sessions/{session_id}/turns", body)
-        return self.request("POST", "/sessions", body)["turns"][0]
+            return self.request("POST", f"/sessions/{session_id}/turns", body, retry=True)
+        return self.request("POST", "/sessions", body, retry=True)["turns"][0]
 
     def wait(self, turn: dict[str, Any], *, timeout: float, interval: float = 3) -> dict[str, Any]:
+        """等到结束或超时；中途断线不放弃，到 timeout 前一直接着查（对端重启后会自动续跑这一轮）。"""
         deadline = time.monotonic() + timeout
         while turn.get("status") not in TERMINAL_STATUSES and time.monotonic() < deadline:
             time.sleep(interval)
-            turn = self.get_turn(turn["id"])
+            try:
+                turn = self.get_turn(turn["id"])
+            except PeerError as exc:
+                if not transient(exc):
+                    raise
         return turn
 
 
@@ -91,7 +120,7 @@ def check_peer(store: ConfigStore, peer_key: str) -> dict[str, Any]:
     """请求对端 manifest，记录连通状态、节点 id 和展示名。"""
     peer = store.peer(peer_key)
     try:
-        manifest = PeerClient(peer["url"], peer["token"], timeout=15).manifest()
+        manifest = PeerClient(peer["url"], peer["token"], timeout=15, retry_seconds=0).manifest()
     except PeerError as exc:
         return store.update_peer(peer["id"], {"status": "error", "error": str(exc), "checked_at": time.time()})
     summary = {key: manifest.get(key) for key in ("display_name", "hostname", "device_role", "responsibilities",

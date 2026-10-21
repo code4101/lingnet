@@ -125,7 +125,8 @@ class Server:
         self.trace = trace
 
     def _client(self, peer: dict[str, Any]) -> PeerClient:
-        return PeerClient(peer["url"], peer["token"])
+        # 跨设备任务要扛住对端重启和网络抖动，临时错误多重试一会儿
+        return PeerClient(peer["url"], peer["token"], retry_seconds=300)
 
     def list_peers(self) -> Any:
         return [{"peer": p.get("name") or p["id"], "id": p["id"], "node_id": p.get("node_id"), "status": p.get("status"),

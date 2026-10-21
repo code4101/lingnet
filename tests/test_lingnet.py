@@ -414,3 +414,61 @@ def test_cancel_turn_api(client, lingnet, runs):
     assert client.post("/api/lingnet/turns/nope/cancel", headers=bearer(lingnet)).status_code == 404
     admin = client.post(f"/api/lingnet/admin/targets/self/turns/{turn['id']}/cancel", headers=ADMIN)
     assert admin.status_code == 200
+
+
+def test_restart_resumes_interrupted_turn_then_gives_up(lingnet, runs):
+    from lingnet.node import MAX_RESUMES, RESUMES_KEY
+    node = lingnet.node
+    node.save_config({"enabled": True})
+    turn = node.create_session(requester=request()["requester"], request_type="delegate", instruction="下载素材",
+                               context={}, title="")["turns"][0]
+    # 模拟执行到一半服务重启：轮次停在 running，重启后自动续跑，提示词说明被中断过
+    node.store.update_turn(turn["id"], status="running", stage="calling_ai")
+    assert lingnet.startup() == 1
+    resumed = node.get_turn(turn["id"])
+    assert resumed["status"] == "completed" and resumed["context"][RESUMES_KEY] == 1
+    assert "被中断" in runs[-1].prompt and RESUMES_KEY not in runs[-1].prompt
+    # 续跑次数用完才落成失败
+    node.store.update_turn(turn["id"], status="running", context={RESUMES_KEY: MAX_RESUMES})
+    lingnet.startup()
+    assert node.get_turn(turn["id"])["status"] == "failed" and len(runs) == 2
+
+
+def test_request_id_makes_turn_creation_idempotent(client, lingnet, runs):
+    lingnet.node.save_config({"enabled": True})
+    body = request(context={"request_id": "r-1"})
+    first = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=body).json()
+    again = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=body).json()
+    assert again["id"] == first["id"] and again["turns"][0]["id"] == first["turns"][0]["id"] and len(runs) == 1
+    follow = request(instruction="再看看内存", context={"request_id": "r-2"})
+    second = client.post(f"/api/lingnet/sessions/{first['id']}/turns", headers=bearer(lingnet), json=follow).json()
+    repeat = client.post(f"/api/lingnet/sessions/{first['id']}/turns", headers=bearer(lingnet), json=follow).json()
+    assert repeat["id"] == second["id"] and len(runs) == 2
+    assert "request_id" not in runs[-1].prompt
+
+
+def test_client_retries_transient_errors_and_keeps_waiting(monkeypatch):
+    from lingnet.errors import PeerError
+    from lingnet.peers import PeerClient
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    client = PeerClient("https://peer", "t", retry_seconds=60)
+    replies = iter([PeerError("无法连接"), PeerError("HTTP 502", status=502), b'{"turns": [{"id": "x", "status": "running"}]}',
+                    PeerError("无法连接"), b'{"id": "x", "status": "completed"}'])
+    bodies = []
+
+    def fake_send(method, path, data, content_type, params, timeout):
+        bodies.append(json.loads(data) if data else None)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(client, "_send", fake_send)
+    turn = client.send({"instruction": "x"})
+    # 三次发送带同一个 request_id，对端据此去重
+    assert len({b["context"]["request_id"] for b in bodies}) == 1 and len(bodies) == 3
+    assert client.wait(turn, timeout=60, interval=0)["status"] == "completed"
+    # 4xx 不重试
+    monkeypatch.setattr(client, "_send", lambda *a: (_ for _ in ()).throw(PeerError("HTTP 401", status=401)))
+    with pytest.raises(PeerError):
+        client.get_turn("x")

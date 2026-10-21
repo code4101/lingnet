@@ -32,6 +32,12 @@ REPORT_LIST_FIELDS = ("findings", "actions_taken", "not_verified", "suggested_ne
 MAX_HOPS = 3
 TRACE_KEY = "_lingnet"
 CANCELLED = "已被请求方取消"
+# 请求方给的幂等键：同一 request_id 只建一轮，网络断开后重发不会重复执行
+REQUEST_ID_KEY = "request_id"
+# 灵网重启时进行中的轮次自动续跑的次数（记在 context 里），超过才落成失败
+RESUMES_KEY = "_lingnet_resumes"
+MAX_RESUMES = 3
+INTERRUPTED = "灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"
 CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection")
 
 
@@ -218,6 +224,8 @@ class Node:
                        context: dict[str, Any] | None = None, title: str | None = None,
                        runtime: str | None = None, model: str | None = None) -> dict[str, Any]:
         self._ensure_enabled()
+        if existing := self._existing_turn(context):
+            return self.serialize_session(self.store.get_session(existing["session_id"]), [existing])
         requester = self._normalize_requester(requester)
         self._check_trace(context or {})
         selection = self.resolve_execution(runtime, model)
@@ -235,9 +243,15 @@ class Node:
         session = self.store.get_session(session_id)
         if session is None:
             raise LookupError("会话不存在")
+        if existing := self._existing_turn(context):
+            return self.serialize_turn(existing)
         self._check_trace(context or {})
         return self.serialize_turn(self._create_turn(session, self._normalize_requester(requester), request_type,
                                                      instruction, context, **self.resolve_execution(runtime, model)))
+
+    def _existing_turn(self, context: dict[str, Any] | None) -> dict[str, Any] | None:
+        request_id = (context or {}).get(REQUEST_ID_KEY)
+        return self.store.turn_by_request_id(str(request_id)) if request_id else None
 
     def resolve_execution(self, runtime: str | None = None, model: str | None = None) -> dict[str, str]:
         """A request overrides node defaults without changing configuration or permissions.
@@ -316,10 +330,21 @@ class Node:
         return {"role": "requester", "queue_task_id": None, **{key: turn[key] for key in keys}}
 
     def reconcile(self) -> int:
-        """轮次和传输都在进程内线程执行，灵网重启后未完成的不会继续，启动时统一标记失败。"""
+        """轮次和传输都在进程内线程执行，灵网重启后未完成的不会自己继续：启动时把轮次重新排队续跑
+        （提示词里说明被中断过，先查已做的再接着做），续跑超过 MAX_RESUMES 次或本节点已关闭接待才落成失败；传输标记失败。"""
         turns = self.store.unfinished_turns()
-        for turn in turns:
-            self._finish(turn, failed=True, report=failed_report("灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"))
+        enabled = self.config()["enabled"]
+        for turn in sorted(turns, key=lambda t: t["created_at"]):
+            resumes = int(turn["context"].get(RESUMES_KEY) or 0)
+            if not enabled or resumes >= MAX_RESUMES:
+                self._finish(turn, failed=True, report=failed_report(INTERRUPTED))
+                continue
+            self.store.update_turn(turn["id"], status="pending", stage="pending", started_at=None,
+                                   stage_label=f"灵网重启后自动续跑（第 {resumes + 1} 次）",
+                                   context={**turn["context"], RESUMES_KEY: resumes + 1})
+            self.store.update_session(turn["session_id"], status="pending")
+            self._cancels[turn["id"]] = threading.Event()
+            self.start_turn(turn["id"])
         return len(turns) + self.messenger.reconcile()
 
     def running_turns(self) -> int:
@@ -435,11 +460,14 @@ class Node:
 
     @staticmethod
     def build_prompt(session: dict[str, Any], turn: dict[str, Any], *, resumed: bool) -> str:
-        context = {k: v for k, v in (turn["context"] or {}).items() if k != TRACE_KEY}
+        context = {k: v for k, v in (turn["context"] or {}).items() if k not in (TRACE_KEY, RESUMES_KEY, REQUEST_ID_KEY)}
         payload = {"requester": turn["requester"], "request_type": turn["request_type"],
                    "instruction": turn["instruction"], "context": context,
                    "session": {"id": session["id"], "title": session["title"], "peer_name": session["peer_name"]}}
         lead = "同一会话的新一轮请求" if resumed else "请处理以下请求"
+        if (turn["context"] or {}).get(RESUMES_KEY):
+            lead = ("这一轮请求之前执行到一半时灵网服务重启被中断，现在自动续跑：先检查上次已经做过的改动、产物和登记，"
+                    "已完成的不要重复做，接着把剩下的做完。请求")
         return f"{lead}，完成后返回结构化执行报告：\n\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
 
 

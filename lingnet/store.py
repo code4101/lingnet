@@ -161,6 +161,10 @@ class Store:
     def list_turns(self, session_id: str) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM turns WHERE session_id = ? ORDER BY created_at", session_id)
 
+    def turn_by_request_id(self, request_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM turns WHERE json_extract(context, '$.request_id') = ? ORDER BY created_at LIMIT 1",
+                         request_id)
+
     def unfinished_turns(self) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM turns WHERE status IN ('pending', 'running')")
 
