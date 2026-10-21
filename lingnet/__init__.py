@@ -12,6 +12,7 @@ from lingnet.chat import create_chats
 from lingnet.host import Host, ServiceHost
 from lingnet.node import Node
 from lingnet.platform import Platform
+from lingnet.store import busy_in
 
 PREFIX = "/api/lingnet"
 #: device-agent v1 的路径，旧实现（CodeYun 设备入口代理）按这个前缀访问。
@@ -48,4 +49,4 @@ class Lingnet:
         return bool(self.node.running_turns()) or bool(self.node.messenger.active()) or any(not run.done for chat in self.chats.values() for run in chat.runs.values())
 
 
-__all__ = ["Host", "Lingnet", "Node", "PREFIX", "ServiceHost", "V1_PREFIX"]
+__all__ = ["Host", "Lingnet", "Node", "PREFIX", "ServiceHost", "V1_PREFIX", "busy_in"]

@@ -472,3 +472,13 @@ def test_client_retries_transient_errors_and_keeps_waiting(monkeypatch):
     monkeypatch.setattr(client, "_send", lambda *a: (_ for _ in ()).throw(PeerError("HTTP 401", status=401)))
     with pytest.raises(PeerError):
         client.get_turn("x")
+
+
+def test_busy_in_reports_unfinished_turns_out_of_process(lingnet, tmp_path):
+    from lingnet import busy_in
+    node = lingnet.node
+    assert busy_in(tmp_path / "nowhere") == 0 and busy_in(node.dir) == 0
+    node.save_config({"enabled": True})
+    turn = node.create_session(requester=request()["requester"], request_type="ask", instruction="x", context={}, title="")["turns"][0]
+    node.store.update_turn(turn["id"], status="running")
+    assert busy_in(node.dir) == 1

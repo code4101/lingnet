@@ -85,6 +85,21 @@ def _encode(fields: dict[str, Any]) -> dict[str, Any]:
     return {k: json.dumps(v, ensure_ascii=False) if k in JSON_FIELDS else v for k, v in fields.items()}
 
 
+def busy_in(directory: Path) -> int:
+    """进程外查询：灵网数据目录里未结束的接待轮次与进行中的传输数。
+
+    给宿主的热重载/看门进程用——重载前查一下，非 0 就先推迟，免得 AI 改了被监视的源码、重启把自己这一轮杀掉。
+    只读打开，不建库；目录或库不存在为 0。
+    """
+    path = Path(directory) / "lingnet.db"
+    if not path.is_file():
+        return 0
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as db:
+        turns = db.execute("SELECT COUNT(*) FROM turns WHERE status IN ('pending', 'running')").fetchone()[0]
+        messages = db.execute(f"SELECT COUNT(*) FROM messages WHERE status IN {ACTIVE_MESSAGE_STATUSES}").fetchone()[0]
+    return turns + messages
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
