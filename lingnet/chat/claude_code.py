@@ -133,6 +133,8 @@ class ClaudeRun(Run):
             resume=self.session_id,
             can_use_tool=None if self.permission_mode == "bypassPermissions" else self.can_use_tool,
             include_partial_messages=True,
+            # SDK 默认单条消息 1MB，读一张大截图的工具结果就会超限中断整轮。
+            max_buffer_size=4 * 1024 * 1024,
             # 新模型默认不返回思考内容（display=omitted），显式要思考摘要，页面才有思考过程可显示。
             thinking={"type": "adaptive", "display": "summarized"},
             env={"PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"},

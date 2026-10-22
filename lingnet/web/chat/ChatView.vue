@@ -486,7 +486,9 @@ onBeforeUnmount(() => controller?.abort())
 .user-image { align-self: flex-end; max-width: min(360px, 60%); max-height: 240px; border-radius: 8px; border: 1px solid #e4e7ed; cursor: zoom-in; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
-.thinking { align-self: flex-start; }
+/* 消息区是竖向 flex，思考框不能被压缩；组件自带的按钮 height:100% 会随框拉高，改回自适应。 */
+.thinking { align-self: flex-start; flex-shrink: 0; }
+.thinking :deep(.elx-thinking__trigger) { height: auto; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
