@@ -480,14 +480,16 @@ onBeforeUnmount(() => controller?.abort())
 .empty { color: #909399; font-size: 12px; text-align: center; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px max(16px, calc((100% - 880px) / 2)); display: flex; flex-direction: column; gap: 10px; }
+/* 消息多了会超出可视高度，竖向 flex 默认会压缩子项（工具卡片被压到只剩边框），一律保持原高、交给滚动。 */
+.messages > * { flex-shrink: 0; }
 .welcome { margin: auto; text-align: center; color: #606266; max-width: 520px; }
 .welcome h2 { color: #303133; }
 .welcome code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; }
 .user-image { align-self: flex-end; max-width: min(360px, 60%); max-height: 240px; border-radius: 8px; border: 1px solid #e4e7ed; cursor: zoom-in; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
-/* 消息区是竖向 flex，思考框不能被压缩；组件自带的按钮 height:100% 会随框拉高，改回自适应。 */
-.thinking { align-self: flex-start; flex-shrink: 0; }
+.thinking { align-self: flex-start; }
+/* 思考组件自带的按钮 height:100% 会随框拉高，改回自适应。 */
 .thinking :deep(.elx-thinking__trigger) { height: auto; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
