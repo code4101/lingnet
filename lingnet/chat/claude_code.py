@@ -133,6 +133,8 @@ class ClaudeRun(Run):
             resume=self.session_id,
             can_use_tool=None if self.permission_mode == "bypassPermissions" else self.can_use_tool,
             include_partial_messages=True,
+            # 新模型默认不返回思考内容（display=omitted），显式要思考摘要，页面才有思考过程可显示。
+            thinking={"type": "adaptive", "display": "summarized"},
             env={"PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"},
             mcp_servers=self.backend.node.mcp_servers(self.backend.node.new_trace()),
         )
