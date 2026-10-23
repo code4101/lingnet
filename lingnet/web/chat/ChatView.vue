@@ -575,7 +575,7 @@ onBeforeUnmount(() => controller?.abort())
             <el-select :model-value="permissionMode" size="small" class="mode" :disabled="running" @update:model-value="changeMode">
               <el-option v-for="[mode, label] in modeOptions" :key="mode" :value="mode" :label="label" />
             </el-select>
-            <template v-if="models.length">
+            <div v-if="models.length" class="model-picks">
               <el-select :model-value="model" size="small" class="model" :disabled="running" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
@@ -585,7 +585,7 @@ onBeforeUnmount(() => controller?.abort())
               >
                 <el-option v-for="e in effortOptions" :key="e" :value="e" :label="effortLabel(e)" />
               </el-select>
-            </template>
+            </div>
           </template>
         </XSender>
       </footer>
@@ -627,7 +627,23 @@ onBeforeUnmount(() => controller?.abort())
 .process-body > * { flex-shrink: 0; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
-.composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px max(16px, calc((100% - 880px) / 2)) 16px; border-top: 1px solid #f0f2f5; }
+.composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 6px max(16px, calc((100% - 880px) / 2)) 16px; }
+/* 输入框与 Codex 一致：大圆角卡片、浅边框和柔和阴影，聚焦时边框略加深，不用蓝色描边。 */
+.composer :deep(.elx-x-sender) { border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px #e5e6eb, 0 4px 16px rgba(15, 23, 42, .06); transition: box-shadow .15s; }
+.composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
+/* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
+.composer :deep(.elx-x-sender::after) { display: none; }
+/* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
+.composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; align-items: center; gap: 2px; }
+.model-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+/* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
+.composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
+.composer :deep(.el-select__wrapper:hover), .composer :deep(.el-select__wrapper.is-focused) { background: #f2f3f5; box-shadow: none; }
+.composer :deep(.el-select__selected-item), .composer :deep(.el-select__placeholder) { color: #606266; }
+/* 发送按钮：深色圆形，不可发送时浅灰。 */
+.composer :deep(.elx-x-sender__action-list-presets .el-button) { width: 32px; height: 32px; border: 0; background: #1f2329; color: #fff; }
+.composer :deep(.elx-x-sender__action-list-presets .el-button:hover) { background: #3a3f47; }
+.composer :deep(.elx-x-sender__action-list-presets .el-button.is-disabled) { background: #e5e6eb; color: #fff; }
 .composer.dragging { background: #ecf5ff; outline: 2px dashed #409eff; outline-offset: -6px; }
 .pending { display: flex; flex-wrap: wrap; gap: 8px; }
 .pending-item { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 64px; max-width: 200px; height: 72px; padding: 4px; border: 1px solid #e4e7ed; border-radius: 8px; background: #fafbfc; font-size: 12px; }
@@ -637,10 +653,11 @@ onBeforeUnmount(() => controller?.abort())
 .tag { color: #909399; font-size: 11px; }
 .remove { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: #909399; color: #fff; font-size: 10px; line-height: 18px; cursor: pointer; }
 .remove:hover { background: #f56c6c; }
-.attach { margin-right: 6px; font-weight: 600; }
-.mode { width: 130px; }
-.model { width: 140px; margin-left: 6px; }
-.effort { width: 96px; margin-left: 6px; }
+.attach.el-button { width: 28px; height: 28px; margin-right: 2px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #606266; font-size: 18px; font-weight: 400; }
+.attach.el-button:hover { background: #f2f3f5; color: #303133; }
+.mode { width: 116px; }
+.model { width: 112px; }
+.effort { width: 96px; }
 @keyframes spin { to { transform: rotate(360deg) } }
 @media (max-width: 768px) { .sessions { display: none; } }
 </style>
