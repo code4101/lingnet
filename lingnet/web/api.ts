@@ -82,11 +82,15 @@ export interface SpeedTest {
 /** 各 AI 的权限模式取值不同（Claude Code：bypassPermissions 等；Codex：danger-full-access 等），以后端给出的为准。 */
 export type PermissionMode = string
 
-export type ChatItem =
-  | { kind: 'user' | 'text' | 'thinking'; text: string }
+/** ts：消息时间（毫秒，历史记录读不到时缺省）；duration_ms：思考用时，从上一条消息算到思考结束。 */
+export type ChatItem = { ts?: number } & (
+  | { kind: 'user'; text: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'thinking'; text: string; duration_ms?: number }
   | { kind: 'image'; src: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { kind: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+)
 
 export interface PermissionRequest {
   type: 'permission'
@@ -100,7 +104,7 @@ export interface PermissionRequest {
   decision_reason?: string | null
 }
 
-export type RunEvent = { seq: number } & (
+export type RunEvent = { seq: number; ts: number } & (
   | { type: 'session'; session_id: string; model?: string; permission_mode?: string }
   | { type: 'delta'; kind: 'text' | 'thinking'; text: string }
   | { type: 'items'; items: ChatItem[] }
@@ -115,7 +119,10 @@ export interface ChatInfo {
   id: string; label: string; cwd: string; executable: string; available: boolean
   /** 权限模式 → 页面上的说明，顺序即下拉顺序。 */
   permission_modes: Record<string, string>; default_mode: string
+  /** 可选模型；efforts 为该模型支持的思考强度，default_effort 为空表示交给 AI 自己决定。 */
+  models: ChatModel[]; default_model: string
 }
+export interface ChatModel { id: string; label: string; efforts: string[]; default_effort: string }
 export interface ChatSession { session_id: string; title: string; last_modified: number; git_branch?: string | null; cwd?: string; active_run_id?: string | null }
 export interface RunSummary {
   run_id: string; ai: string; session_id: string | null; done: boolean; prompt: string; permission_mode: PermissionMode
@@ -202,8 +209,10 @@ export function createApi(binding: LingnetHostBinding) {
         { params: before === undefined ? {} : { before } })),
     deleteChatSession: (ai: string, id: string) => http.delete(`${ADMIN}/chat/${ai}/sessions/${id}`),
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
-    startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = []) =>
-      data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`, { prompt, session_id: sessionId, permission_mode: permissionMode, attachments })),
+    startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
+      model = '', effort = '') =>
+      data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`,
+        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort })),
     uploadFiles: (files: File[]) => {
       const form = new FormData()
       for (const file of files) form.append('files', file, file.name || 'pasted.png')

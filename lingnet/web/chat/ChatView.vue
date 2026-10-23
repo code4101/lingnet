@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Bubble, Thinking, XSender } from 'vue-element-plus-x'
+import { Bubble, XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import 'x-markdown-vue/style'
@@ -12,6 +12,8 @@ import {
   type RunEvent, type RunSummary,
 } from '../api'
 import PermissionCard from './PermissionCard.vue'
+import ThinkingBlock from './ThinkingBlock.vue'
+import { formatStamp } from './time'
 import ToolCard from './ToolCard.vue'
 
 /** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
@@ -20,15 +22,21 @@ const emit = defineEmits<{ switch: [ai: string] }>()
 const api = useApi()
 const ai = props.info.id
 
+// ts：发送或完成时间（毫秒），悬停时显示。
 type DisplayItem =
-  | { key: string; kind: 'user' | 'error'; text: string }
+  | { key: string; kind: 'user'; text: string; ts?: number }
+  | { key: string; kind: 'error'; text: string }
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）。
-  | { key: string; kind: 'text' | 'thinking'; text: string; live?: boolean }
+  | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number }
+  // startedAt：开始等待思考的时间，用来计时；durationMs：思考用时。
+  | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; durationMs?: number }
   | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: { content: string; is_error: boolean } }
   | { key: string; kind: 'result'; text: string; error: boolean }
   | { key: string; kind: 'image'; src: string }
 
 const MODE_KEY = `lingnet:chat:${ai}:permission-mode`
+const MODEL_KEY = `lingnet:chat:${ai}:model`
+const EFFORT_KEY = `lingnet:chat:${ai}:effort`
 const SESSION_KEY = `lingnet:chat:${ai}:session`
 
 function readStorage(key: string) {
@@ -55,39 +63,83 @@ let seq = 0
 const running = computed(() => !!run.value || starting.value)
 const modeOptions = computed(() => Object.entries(props.info.permission_modes))
 
+// ---------- 模型与思考强度：选择按 AI 记住；模型不支持记住的强度时回到该模型的默认 ----------
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: '不思考', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极限',
+}
+const effortLabel = (effort: string) => effort ? EFFORT_LABELS[effort] ?? effort : '默认强度'
+const models = computed(() => props.info.models ?? [])
+const storedModel = readStorage(MODEL_KEY)
+const model = ref(models.value.some(m => m.id === storedModel) ? storedModel
+  : models.value.some(m => m.id === props.info.default_model) ? props.info.default_model : models.value[0]?.id ?? '')
+const currentModel = computed(() => models.value.find(m => m.id === model.value))
+/** 默认强度为空（交给 AI 自己决定）时，下拉里多一个「默认强度」。 */
+const effortOptions = computed(() => {
+  const target = currentModel.value
+  if (!target) return []
+  return target.default_effort ? target.efforts : ['', ...target.efforts]
+})
+const fitEffort = (wanted: string) => effortOptions.value.includes(wanted) ? wanted : currentModel.value?.default_effort ?? ''
+const effort = ref(fitEffort(readStorage(EFFORT_KEY)))
+
+function changeModel(value: string) {
+  model.value = value
+  writeStorage(MODEL_KEY, value)
+  effort.value = fitEffort(effort.value)
+}
+function changeEffort(value: string) {
+  effort.value = value
+  writeStorage(EFFORT_KEY, value)
+}
+
 function nextKey() { return `i${seq++}` }
 
-/** 追加归一化消息：工具结果并入对应的工具调用卡片。 */
-function appendItems(list: ChatItem[]) {
+/** 上一个运行事件的时间：思考从这里开始计时（中转站整段缓冲时，等待也算在思考里）。 */
+let lastActivity = 0
+
+/** 追加归一化消息：工具结果并入对应的工具调用卡片。at 为实时事件的时间，历史消息用各自的 ts。 */
+function appendItems(list: ChatItem[], at?: number) {
   for (const item of list) {
+    const ts = item.ts ?? at
     if (item.kind === 'tool_result') {
       const tool = [...items.value].reverse().find(entry => entry.kind === 'tool' && entry.id === item.tool_use_id)
       if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error }
       continue
     }
     if (item.kind === 'tool' || item.kind === 'image') items.value.push({ key: nextKey(), ...item })
-    else if (item.kind === 'user') items.value.push({ key: nextKey(), kind: 'user', text: item.text })
-    else {
-      const live = liveItem(item.kind)
-      if (live) { live.text = item.text; live.live = false } else items.value.push({ key: nextKey(), kind: item.kind, text: item.text })
+    else if (item.kind === 'user') items.value.push({ key: nextKey(), kind: 'user', text: item.text, ts })
+    else if (item.kind === 'text') {
+      const live = liveItem('text')
+      if (live) Object.assign(live, { text: item.text, live: false, ts })
+      else items.value.push({ key: nextKey(), kind: 'text', text: item.text, ts })
+    } else {
+      const live = liveItem('thinking')
+      const startedAt = live?.startedAt ?? (at && lastActivity ? lastActivity : undefined)
+      const durationMs = item.duration_ms ?? (startedAt && ts ? ts - startedAt : undefined)
+      if (live) Object.assign(live, { text: item.text, live: false, durationMs })
+      else items.value.push({ key: nextKey(), kind: 'thinking', text: item.text, durationMs })
     }
   }
 }
 
 /** 本轮里正在逐字输出的同类条目（思考与正文可能交替出现，往回找到本轮开头为止）。 */
 type LiveItem = Extract<DisplayItem, { kind: 'text' | 'thinking' }>
-function liveItem(kind: LiveItem['kind']): LiveItem | undefined {
+function liveItem<K extends LiveItem['kind']>(kind: K): Extract<LiveItem, { kind: K }> | undefined {
   for (let i = items.value.length - 1; i >= 0; i--) {
     const entry = items.value[i]
     if (!entry || entry.kind === 'user') return undefined
-    if ((entry.kind === 'text' || entry.kind === 'thinking') && entry.kind === kind && entry.live) return entry
+    if (entry.kind === kind && (entry as LiveItem).live) return entry as Extract<LiveItem, { kind: K }>
   }
   return undefined
 }
 
 /** 运行结束或断开时，把还没收到完整内容的条目定格。 */
 function settleLive() {
-  for (const item of items.value) if ((item.kind === 'text' || item.kind === 'thinking') && item.live) item.live = false
+  for (const item of items.value) {
+    if (item.kind === 'thinking' && item.live && item.startedAt) item.durationMs = Date.now() - item.startedAt
+    if ((item.kind === 'text' || item.kind === 'thinking') && item.live) item.live = false
+  }
 }
 
 const streamingNow = computed(() => {
@@ -179,11 +231,12 @@ function onEvent(event: RunEvent) {
       if (!event.text) break
       const live = liveItem(event.kind)
       if (live) live.text += event.text
-      else items.value.push({ key: nextKey(), kind: event.kind, text: event.text, live: true })
+      else if (event.kind === 'thinking') items.value.push({ key: nextKey(), kind: 'thinking', text: event.text, live: true, startedAt: lastActivity || undefined })
+      else items.value.push({ key: nextKey(), kind: 'text', text: event.text, live: true })
       break
     }
     case 'items':
-      appendItems(event.items)
+      appendItems(event.items, event.ts)
       break
     case 'permission':
       permissions.value.push(event)
@@ -211,6 +264,7 @@ function onEvent(event: RunEvent) {
       void refreshSessions()
       break
   }
+  lastActivity = event.ts
   if (follow) void scrollToBottom(true)
 }
 
@@ -301,11 +355,13 @@ async function submit() {
   if ((!text && !ready.length) || running.value) return
   starting.value = true
   try {
-    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!))
+    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
+      model.value, effort.value)
+    lastActivity = Date.now()
     sender.value?.clear()
     for (const item of ready) if (item.kind === 'image' && item.preview) items.value.push({ key: nextKey(), kind: 'image', src: item.preview })
     const files = ready.filter(p => p.kind === 'file').map(p => `📎 ${p.name}`)
-    if (text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n') })
+    if (text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity })
     // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
     pending.value = []
     attach(summary, 0)
@@ -352,6 +408,19 @@ function changeMode(mode: PermissionMode) {
   permissionMode.value = mode
   writeStorage(MODE_KEY, mode)
 }
+
+/** 一轮的最终回复：其后（跳过结果行和报错）是下一条提问或列表末尾，悬停显示完成时间。 */
+const turnEnds = computed(() => {
+  const ends = new Set<string>()
+  let closed = !running.value
+  for (let i = items.value.length - 1; i >= 0; i--) {
+    const entry = items.value[i]!
+    if (entry.kind === 'user' || entry.kind === 'image') closed = true
+    else if (entry.kind === 'text' && closed) { ends.add(entry.key); closed = false }
+    else if (entry.kind !== 'result' && entry.kind !== 'error') closed = false
+  }
+  return ends
+})
 
 function formatTime(ms: number) {
   const date = new Date(ms)
@@ -407,17 +476,23 @@ onBeforeUnmount(() => controller?.abort())
           <p v-else>工作目录 <code>{{ info.cwd }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
         </div>
         <template v-for="item in items" :key="item.key">
-          <Bubble v-if="item.kind === 'user'" placement="end" shape="corner" max-width="80%" class="user-bubble">
-            <template #content><div class="user-text">{{ item.text }}</div></template>
-          </Bubble>
+          <div v-if="item.kind === 'user'" class="msg user-msg">
+            <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
+              <template #content><div class="user-text">{{ item.text }}</div></template>
+            </Bubble>
+            <div class="meta">{{ item.ts ? formatStamp(item.ts) : '' }}</div>
+          </div>
           <el-image
             v-else-if="item.kind === 'image'" :src="item.src" :preview-src-list="[item.src]" fit="contain"
             class="user-image" preview-teleported hide-on-click-modal
           />
-          <div v-else-if="item.kind === 'text'" class="assistant"><MarkdownRenderer :markdown="item.text" :enable-animate="!!item.live" /></div>
-          <Thinking
-            v-else-if="item.kind === 'thinking'" :content="item.text" :status="item.live ? 'thinking' : 'end'"
-            max-width="100%" class="thinking"
+          <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnds.has(item.key) }">
+            <MarkdownRenderer :markdown="item.text" :enable-animate="!!item.live" />
+            <div v-if="turnEnds.has(item.key)" class="meta">{{ item.ts ? formatStamp(item.ts) : '' }}</div>
+          </div>
+          <ThinkingBlock
+            v-else-if="item.kind === 'thinking'" :text="item.text" :live="item.live"
+            :duration-ms="item.durationMs" :started-at="item.startedAt"
           />
           <ToolCard v-else-if="item.kind === 'tool'" :name="item.name" :input="item.input" :result="item.result" :running="running" />
           <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
@@ -453,6 +528,14 @@ onBeforeUnmount(() => controller?.abort())
             <el-select :model-value="permissionMode" size="small" class="mode" :disabled="running" @update:model-value="changeMode">
               <el-option v-for="[mode, label] in modeOptions" :key="mode" :value="mode" :label="label" />
             </el-select>
+            <template v-if="models.length">
+              <el-select :model-value="model" size="small" class="model" :disabled="running" title="模型" @update:model-value="changeModel">
+                <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
+              </el-select>
+              <el-select :model-value="effort" size="small" class="effort" :disabled="running" title="思考强度" @update:model-value="changeEffort">
+                <el-option v-for="e in effortOptions" :key="e" :value="e" :label="effortLabel(e)" />
+              </el-select>
+            </template>
           </template>
         </XSender>
       </footer>
@@ -488,9 +571,10 @@ onBeforeUnmount(() => controller?.abort())
 .user-image { align-self: flex-end; max-width: min(360px, 60%); max-height: 240px; border-radius: 8px; border: 1px solid #e4e7ed; cursor: zoom-in; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
-.thinking { align-self: flex-start; }
-/* 思考组件自带的按钮 height:100% 会随框拉高，改回自适应。 */
-.thinking :deep(.elx-thinking__trigger) { height: auto; }
+/* 悬停显示时间：给发送的消息和一轮的最终回复留一行，平时透明。 */
+.msg .meta { height: 16px; margin-top: 2px; font-size: 11px; line-height: 16px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
+.msg:hover .meta { opacity: 1; }
+.user-msg .meta { text-align: right; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
@@ -507,6 +591,8 @@ onBeforeUnmount(() => controller?.abort())
 .remove:hover { background: #f56c6c; }
 .attach { margin-right: 6px; font-weight: 600; }
 .mode { width: 130px; }
+.model { width: 140px; margin-left: 6px; }
+.effort { width: 96px; margin-left: 6px; }
 @keyframes spin { to { transform: rotate(360deg) } }
 @media (max-width: 768px) { .sessions { display: none; } }
 </style>

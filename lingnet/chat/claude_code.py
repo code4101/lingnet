@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -20,8 +21,13 @@ from claude_agent_sdk import (
     ResultMessage, StreamEvent, SystemMessage, TextBlock, ThinkingBlock, ToolPermissionContext, ToolResultBlock,
     ToolUseBlock, UserMessage, delete_session, get_session_messages, list_sessions,
 )
+from claude_agent_sdk._internal.sessions import _read_session_file
 
-from .base import ChatBackend, Run, with_file_note
+from .base import ChatBackend, Run, iso_ms, with_file_note
+
+MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5"),
+          ("claude-fable-5-1", "Fable 5.1")]
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 # ---------- 消息归一化：实时消息与历史会话共用同一种 item 结构 ----------
 
@@ -130,6 +136,8 @@ class ClaudeRun(Run):
             system_prompt={"type": "preset", "preset": "claude_code"},
             setting_sources=["user", "project", "local"],
             permission_mode=self.permission_mode,
+            model=self.model or None,
+            effort=self.effort or None,
             resume=self.session_id,
             can_use_tool=None if self.permission_mode == "bypassPermissions" else self.can_use_tool,
             include_partial_messages=True,
@@ -221,17 +229,53 @@ class ClaudeChat(ChatBackend):
             "active_run_id": active.get(info.session_id),
         } for info in list_sessions(directory=self.workdir(), limit=limit, offset=offset, include_worktrees=False)]
 
+    def models(self) -> list[dict[str, Any]]:
+        listed = dict(MODELS)
+        default = self.default_model()
+        if default and default not in listed:
+            listed = {default: default, **listed}
+        return [{"id": mid, "label": label, "efforts": EFFORTS, "default_effort": ""} for mid, label in listed.items()]
+
+    def default_model(self) -> str:
+        """与终端里的 claude 一致：设置里的 model 优先，其次 ANTHROPIC_MODEL（设置 env 或进程环境）。"""
+        try:
+            settings = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            settings = {}
+        return settings.get("model") or (settings.get("env") or {}).get("ANTHROPIC_MODEL") \
+            or os.environ.get("ANTHROPIC_MODEL", "")
+
+    def _timestamps(self, session_id: str) -> dict[str, int]:
+        """SDK 返回的历史消息不带时间，从会话文件里按 uuid 取。"""
+        stamps: dict[str, int] = {}
+        for line in (_read_session_file(session_id, self.workdir()) or "").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("uuid") and (ts := iso_ms(record.get("timestamp"))):
+                stamps[record["uuid"]] = ts
+        return stamps
+
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
+        stamps = self._timestamps(session_id)
+        previous: int | None = None
         for message in get_session_messages(session_id, directory=self.workdir()):
             if message.parent_tool_use_id or message.type not in ("user", "assistant"):
                 continue
+            ts = stamps.get(message.uuid)
             content = (message.message or {}).get("content")
             blocks = content if isinstance(content, list) else [content]
             for block in blocks:
                 item = _dict_block_item(message.type, block)
                 if item and _visible(item):
+                    if ts:
+                        item["ts"] = ts
+                        if item["kind"] == "thinking" and previous:
+                            item["duration_ms"] = max(0, ts - previous)
                     items.append(item)
+            previous = ts or previous
         return items
 
     def remove_session(self, session_id: str) -> None:

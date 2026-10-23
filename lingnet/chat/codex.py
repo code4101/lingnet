@@ -11,12 +11,13 @@ import base64
 import json
 import mimetypes
 import shlex
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from lingnet.runtime.codex import codex_command, codex_env
 
-from .base import ChatBackend, ChatError, Run, with_file_note
+from .base import ChatBackend, ChatError, Run, iso_ms, with_file_note
 
 CODEX_HOME = Path.home() / ".codex"
 SHELL_PREFIXES = (["/bin/zsh", "-lc"], ["/bin/bash", "-lc"], ["bash", "-lc"], ["zsh", "-lc"])
@@ -135,7 +136,8 @@ class CodexRun(Run):
     async def execute(self) -> None:
         executable = self.backend.executable() or "codex"
         node = self.backend.node
-        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id,
+        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=self.model,
+                                extra_config={"model_reasoning_effort": self.effort} if self.effort else None,
                                 mcp_servers=node.mcp_servers(node.new_trace()),
                                 images=[a["path"] for a in self.attachments if a["kind"] == "image"])
         self.proc = await asyncio.create_subprocess_exec(
@@ -261,11 +263,41 @@ class CodexChat(ChatBackend):
                            "active_run_id": active.get(session_id)})
         return result
 
+    @staticmethod
+    def _config() -> dict[str, Any]:
+        try:
+            return tomllib.loads((CODEX_HOME / "config.toml").read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            return {}
+
+    def default_model(self) -> str:
+        return str(self._config().get("model") or "")
+
+    def models(self) -> list[dict[str, Any]]:
+        """Codex 自己缓存的模型清单（与桌面应用的模型选单一致），只列可见的。"""
+        try:
+            cached = json.loads((CODEX_HOME / "models_cache.json").read_text(encoding="utf-8")).get("models") or []
+        except (OSError, ValueError, AttributeError):
+            cached = []
+        config = self._config()
+        result = []
+        for model in cached:
+            if not isinstance(model, dict) or model.get("visibility") != "list" or not model.get("slug"):
+                continue
+            efforts = [level["effort"] for level in model.get("supported_reasoning_levels") or [] if level.get("effort")]
+            default = model.get("default_reasoning_level") or ""
+            if model["slug"] == config.get("model") and config.get("model_reasoning_effort") in efforts:
+                default = config["model_reasoning_effort"]
+            result.append({"id": model["slug"], "label": model.get("display_name") or model["slug"],
+                           "efforts": efforts, "default_effort": default})
+        return result
+
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         path = self._files().get(session_id)
         if path is None:
             raise FileNotFoundError(session_id)
         items: list[dict[str, Any]] = []
+        previous: int | None = None
         with path.open(encoding="utf-8") as handle:
             for line in handle:
                 try:
@@ -277,7 +309,15 @@ class CodexChat(ChatBackend):
                     continue
                 item = payload.get("item") or {}
                 call = tool_call(item)
-                items.extend([part for part in call if part] if call else message_items(item))
+                parts = [part for part in call if part] if call else message_items(item)
+                ts = iso_ms(record.get("timestamp"))
+                for part in parts:
+                    if ts:
+                        part["ts"] = ts
+                        if part["kind"] == "thinking" and previous:
+                            part["duration_ms"] = max(0, ts - previous)
+                items.extend(parts)
+                previous = ts or previous
         return items
 
     def remove_session(self, session_id: str) -> None:

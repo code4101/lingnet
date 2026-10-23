@@ -149,3 +149,38 @@ def test_interrupt_forces_stop_when_ai_hangs(client, lingnet, monkeypatch):
     assert time.monotonic() - started < 3 and clients[0].interrupted
     seen = list(events(client, run["run_id"]))
     assert [e["type"] for e in seen][-2:] == ["error", "done"] and seen[-2]["message"] == "已停止"
+
+
+def test_run_passes_model_and_effort(client, lingnet, fake_claude):
+    info = client.get("/api/lingnet/admin/chat", headers=ADMIN).json()[0]
+    assert "claude-sonnet-5-5" in [m["id"] for m in info["models"]] and info["models"][0]["efforts"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={
+        "prompt": "hi", "permission_mode": "bypassPermissions", "model": "claude-sonnet-5-5", "effort": "high"}).json()
+    assert all(isinstance(e["ts"], int) for e in events(client, run["run_id"]))
+    options = fake_claude[0].options
+    assert (options.model, options.effort) == ("claude-sonnet-5-5", "high")
+    # 不选就交给 Claude Code 自己的默认设置。
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "hi", "permission_mode": "bypassPermissions"}).json()
+    list(events(client, run["run_id"]))
+    assert (fake_claude[1].options.model, fake_claude[1].options.effort) == (None, None)
+    for bad in ({"model": "gpt-4"}, {"effort": "turbo"}):
+        response = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "hi", "permission_mode": "bypassPermissions", **bad})
+        assert response.status_code == 409
+
+
+def test_session_items_carry_time_and_thinking_duration(lingnet, monkeypatch):
+    def message(uuid, kind, content):
+        return SessionMessage(type=kind, uuid=uuid, session_id="s1", message={"content": content}, parent_tool_use_id=None)
+
+    history = [message("a", "user", "你好"), message("b", "assistant", [{"type": "thinking", "thinking": "想一想"}]),
+               message("c", "assistant", [{"type": "text", "text": "好的"}])]
+    stamps = {"a": "2026-10-22T02:00:00.000Z", "b": "2026-10-22T02:00:12.500Z", "c": "2026-10-22T02:00:13.000Z"}
+    monkeypatch.setattr(chat_module, "get_session_messages", lambda session_id, directory: history)
+    monkeypatch.setattr(chat_module, "_read_session_file", lambda session_id, directory: "\n".join(
+        json.dumps({"uuid": uuid, "timestamp": ts}) for uuid, ts in stamps.items()))
+    start = 1792634400000
+    assert lingnet.chats["claude-code"].session_items("s1") == [
+        {"kind": "user", "text": "你好", "ts": start},
+        {"kind": "thinking", "text": "想一想", "ts": start + 12500, "duration_ms": 12500},
+        {"kind": "text", "text": "好的", "ts": start + 13000},
+    ]

@@ -5,6 +5,8 @@
 
 - 事件：session / delta / items / permission / permission_resolved / result / error / done
 - 条目：user / text / thinking / image / tool / tool_result
+
+事件带 ts（毫秒）；历史条目尽量带 ts，思考条目另带 duration_ms（从上一条消息到思考结束）。
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -54,13 +57,16 @@ def with_file_note(prompt: str, attachments: list[dict[str, Any]]) -> str:
 
 class Run(ABC):
     def __init__(self, backend: ChatBackend, prompt: str, session_id: str | None, permission_mode: str,
-                 attachments: list[dict[str, Any]] | None = None):
+                 attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = ""):
         self.backend = backend
         self.id = uuid.uuid4().hex
         self.prompt = prompt
         self.session_id = session_id
         self.permission_mode = permission_mode
         self.attachments = attachments or []
+        #: 本轮指定的模型与思考强度，空串表示用 AI 自己的默认设置。
+        self.model = model
+        self.effort = effort
         self.events: list[dict[str, Any]] = []
         self.done = False
         self.finished_at = 0.0
@@ -71,6 +77,7 @@ class Run(ABC):
 
     def emit(self, event: dict[str, Any]) -> None:
         event["seq"] = len(self.events)
+        event["ts"] = int(time.time() * 1000)
         self.events.append(event)
         self._changed.set()
 
@@ -133,7 +140,8 @@ class Run(ABC):
     def summary(self) -> dict[str, Any]:
         pending = [e for e in self.events if e["type"] == "permission" and e["request_id"] in self.pending]
         return {"run_id": self.id, "ai": self.backend.id, "session_id": self.session_id, "done": self.done,
-                "prompt": self.prompt, "permission_mode": self.permission_mode, "pending_permissions": pending,
+                "prompt": self.prompt, "permission_mode": self.permission_mode, "model": self.model,
+                "effort": self.effort, "pending_permissions": pending,
                 "event_count": len(self.events)}
 
 
@@ -162,7 +170,25 @@ class ChatBackend(ABC):
         executable = self.executable()
         return {"id": self.id, "label": self.label, "cwd": self.workdir(), "executable": executable or "",
                 "available": bool(executable), "permission_modes": self.permission_modes,
-                "default_mode": self.default_mode}
+                "default_mode": self.default_mode, "models": self.models(), "default_model": self.default_model()}
+
+    def models(self) -> list[dict[str, Any]]:
+        """可选模型：id、label、efforts（可选思考强度）、default_effort（空串表示交给 AI 自己决定）。"""
+        return []
+
+    def default_model(self) -> str:
+        """AI 自身配置里的默认模型；读不到时为空串。"""
+        return ""
+
+    def check_model(self, model: str, effort: str) -> None:
+        if not model and not effort:
+            return
+        choices = {m["id"]: m for m in self.models()}
+        target = choices.get(model or self.default_model())
+        if model and target is None:
+            raise ChatError(f"不支持的模型：{model}")
+        if effort and target is not None and effort not in target["efforts"]:
+            raise ChatError(f"{target['label']} 不支持思考强度：{effort}")
 
     @abstractmethod
     def sessions(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
@@ -205,16 +231,18 @@ class ChatBackend(ABC):
         return checked
 
     def start_run(self, prompt: str, session_id: str | None, permission_mode: str | None,
-                  attachments: list[dict[str, Any]] | None = None) -> Run:
+                  attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = "") -> Run:
         self._prune()
         permission_mode = permission_mode or self.default_mode
         if permission_mode not in self.permission_modes:
             raise ChatError(f"不支持的权限模式：{permission_mode}")
         if not self.executable():
             raise ChatError(f"本机未找到 {self.label}")
+        self.check_model(model, effort)
         if session_id:
             self.ensure_idle(session_id)
-        run = self.run_class(self, prompt, session_id, permission_mode, self.check_attachments(attachments or []))
+        run = self.run_class(self, prompt, session_id, permission_mode, self.check_attachments(attachments or []),
+                             model, effort)
         self.runs[run.id] = run
         run.task = asyncio.create_task(run.run())
         return run
@@ -224,3 +252,13 @@ class ChatBackend(ABC):
         if not run:
             raise LookupError("运行不存在或已过期")
         return run
+
+
+def iso_ms(value: Any) -> int | None:
+    """会话记录里的 ISO 时间（如 2026-10-22T02:33:43.767Z）转毫秒。"""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return None

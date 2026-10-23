@@ -115,6 +115,8 @@ class ChatRunRequest(BaseModel):
     prompt: str = Field(default="", max_length=200_000)
     session_id: Optional[str] = None
     permission_mode: Optional[str] = None
+    model: str = Field(default="", max_length=100)
+    effort: str = Field(default="", max_length=20)
     attachments: list[Attachment] = Field(default_factory=list, max_length=20)
 
 
@@ -547,7 +549,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             if not payload.prompt.strip() and not payload.attachments:
                 raise ChatError("消息不能为空")
             run = backend(ai).start_run(payload.prompt, payload.session_id, payload.permission_mode,
-                                        [a.model_dump() for a in payload.attachments])
+                                        [a.model_dump() for a in payload.attachments], payload.model, payload.effort)
         except ChatError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         return run.summary()
