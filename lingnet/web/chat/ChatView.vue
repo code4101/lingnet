@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Bubble, XSender } from 'vue-element-plus-x'
+import { XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
-import { MarkdownRenderer } from 'x-markdown-vue'
 import 'x-markdown-vue/style'
 
 import {
@@ -11,10 +10,11 @@ import {
   type Attachment, type ChatInfo, type ChatItem, type ChatSession, type PermissionAnswer, type PermissionMode, type PermissionRequest,
   type RunEvent, type RunSummary,
 } from '../api'
+import type { DisplayItem } from './display'
+import MessageItem from './MessageItem.vue'
 import PermissionCard from './PermissionCard.vue'
-import ThinkingBlock from './ThinkingBlock.vue'
-import { formatStamp } from './time'
-import ToolCard from './ToolCard.vue'
+import { formatDuration } from './time'
+import ToolGroup from './ToolGroup.vue'
 
 /** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
 const props = defineProps<{ info: ChatInfo; backends: ChatInfo[] }>()
@@ -22,18 +22,6 @@ const emit = defineEmits<{ switch: [ai: string] }>()
 const api = useApi()
 const ai = props.info.id
 
-// ts：发送或完成时间（毫秒），悬停时显示。
-type DisplayItem =
-  | { key: string; kind: 'user'; text: string; ts?: number }
-  | { key: string; kind: 'error'; text: string }
-  // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）。
-  | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number }
-  // startedAt：开始等待思考的时间，用来计时；durationMs：思考用时。
-  // base：接续上一段思考时，之前几段的文字（收到本段完整内容时拼回去）。
-  | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; durationMs?: number; base?: string }
-  | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: { content: string; is_error: boolean } }
-  | { key: string; kind: 'result'; text: string; error: boolean }
-  | { key: string; kind: 'image'; src: string }
 
 const MODE_KEY = `lingnet:chat:${ai}:permission-mode`
 const MODEL_KEY = `lingnet:chat:${ai}:model`
@@ -118,11 +106,9 @@ function appendItems(list: ChatItem[], at?: number) {
       // 一次回复里的多段思考接在同一块里（逐字输出时已经接上，这里收到的是最后一段的完整内容）。
       const live = liveItem('thinking')
       const previous = live ? undefined : lastThinking()
-      const startedAt = live?.startedAt ?? previous?.startedAt ?? (at && lastActivity ? lastActivity : undefined)
-      const durationMs = item.duration_ms ?? (startedAt && ts ? ts - startedAt : undefined)
-      if (live) Object.assign(live, { text: live.base ? `${live.base}\n\n${item.text}` : item.text, live: false, base: undefined, durationMs })
-      else if (previous) Object.assign(previous, { text: `${previous.text}\n\n${item.text}`, durationMs })
-      else items.value.push({ key: nextKey(), kind: 'thinking', text: item.text, durationMs, startedAt })
+      if (live) Object.assign(live, { text: live.base ? `${live.base}\n\n${item.text}` : item.text, live: false, base: undefined })
+      else if (previous) previous.text = `${previous.text}\n\n${item.text}`
+      else items.value.push({ key: nextKey(), kind: 'thinking', text: item.text })
     }
   }
 }
@@ -147,7 +133,6 @@ function lastThinking() {
 /** 运行结束或断开时，把还没收到完整内容的条目定格。 */
 function settleLive() {
   for (const item of items.value) {
-    if (item.kind === 'thinking' && item.live && item.startedAt) item.durationMs = Date.now() - item.startedAt
     if ((item.kind === 'text' || item.kind === 'thinking') && item.live) item.live = false
   }
 }
@@ -265,7 +250,11 @@ function onEvent(event: RunEvent) {
       const usage = event.duration_ms ? ` · ${event.num_turns} 轮 · ${seconds}s${cost}`
         : event.tokens?.input ? ` · 输入 ${event.tokens.input} / 输出 ${event.tokens.output ?? 0} tokens` : ''
       if (event.is_error) items.value.push({ key: nextKey(), kind: 'result', error: true, text: `${event.result || event.subtype}（${seconds}s）` })
-      else items.value.push({ key: nextKey(), kind: 'result', error: false, text: `完成${usage}` })
+      else {
+        // 成功时不单独占一行：轮数、费用并入最终回复的悬停信息。
+        const last = [...items.value].reverse().find(entry => entry.kind === 'text' || entry.kind === 'user')
+        if (last?.kind === 'text') last.usage = usage.replace(/^ · /, '')
+      }
       break
     }
     case 'error':
@@ -436,6 +425,59 @@ const turnEnds = computed(() => {
   return ends
 })
 
+// ---------- 一轮结束后把过程折叠成「用时 …」一行，与 Codex 一致；进行中的一轮全部展开 ----------
+
+type RunStep = Extract<DisplayItem, { kind: 'tool' | 'thinking' }>
+type Step = { key: string; item: DisplayItem } | { key: string; steps: RunStep[] }
+type Block = { key: string; item: DisplayItem } | { key: string; steps: Step[]; label: string }
+
+/** 过程里连续的工具调用合成一行；Claude 每次调用工具前都会先思考，其间的思考一并收进去。 */
+function toSteps(list: DisplayItem[]): Step[] {
+  const steps: Step[] = []
+  let run: RunStep[] = []
+  const flush = () => {
+    if (run.filter(item => item.kind === 'tool').length > 1) steps.push({ key: `g${run[0]!.key}`, steps: run })
+    else for (const item of run) steps.push({ key: item.key, item })
+    run = []
+  }
+  for (const item of list) {
+    if (item.kind === 'tool' || item.kind === 'thinking') run.push(item)
+    else { flush(); steps.push({ key: item.key, item }) }
+  }
+  flush()
+  return steps
+}
+
+const blocks = computed<Block[]>(() => {
+  const result: Block[] = []
+  let buffer: DisplayItem[] = []
+  let turnStart: number | undefined
+  const flush = () => { for (const item of buffer) result.push({ key: item.key, item }); buffer = [] }
+  for (const item of items.value) {
+    if (item.kind === 'user' || item.kind === 'image') {
+      flush()
+      result.push({ key: item.key, item })
+      if (item.kind === 'user') turnStart = item.ts
+    } else if (item.kind === 'text' && turnEnds.value.has(item.key)) {
+      if (buffer.length) {
+        const label = turnStart && item.ts ? `用时 ${formatDuration(item.ts - turnStart)}` : '处理过程'
+        result.push({ key: `p${buffer[0]!.key}`, steps: toSteps(buffer), label })
+      }
+      buffer = []
+      result.push({ key: item.key, item })
+    } else buffer.push(item)
+  }
+  flush()
+  return result
+})
+
+const openProcesses = ref(new Set<string>())
+function toggleProcess(key: string) {
+  const next = new Set(openProcesses.value)
+  if (!next.delete(key)) next.add(key)
+  openProcesses.value = next
+}
+
 function formatTime(ms: number) {
   const date = new Date(ms)
   return date.toDateString() === new Date().toDateString()
@@ -489,28 +531,19 @@ onBeforeUnmount(() => controller?.abort())
           <p v-if="ai === 'codex'">工作目录 <code>{{ info.cwd }}</code>。与 Codex 桌面应用共用会话：那边的会话在这里能看到、能接着聊；另外可以用灵网工具直接联系其他设备。</p>
           <p v-else>工作目录 <code>{{ info.cwd }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
         </div>
-        <template v-for="item in items" :key="item.key">
-          <div v-if="item.kind === 'user'" class="msg user-msg">
-            <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
-              <template #content><div class="user-text">{{ item.text }}</div></template>
-            </Bubble>
-            <div class="meta">{{ item.ts ? formatStamp(item.ts) : '' }}</div>
+        <template v-for="block in blocks" :key="block.key">
+          <div v-if="'steps' in block" class="process" :class="{ open: openProcesses.has(block.key) }">
+            <button class="process-head" @click="toggleProcess(block.key)">
+              {{ block.label }}<span class="chevron">{{ openProcesses.has(block.key) ? '⌄' : '›' }}</span>
+            </button>
+            <div v-if="openProcesses.has(block.key)" class="process-body">
+              <template v-for="step in block.steps" :key="step.key">
+                <ToolGroup v-if="'steps' in step" :steps="step.steps" />
+                <MessageItem v-else :item="step.item" />
+              </template>
+            </div>
           </div>
-          <el-image
-            v-else-if="item.kind === 'image'" :src="item.src" :preview-src-list="[item.src]" fit="contain"
-            class="user-image" preview-teleported hide-on-click-modal
-          />
-          <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnds.has(item.key) }">
-            <MarkdownRenderer :markdown="item.text" :enable-animate="!!item.live" />
-            <div v-if="turnEnds.has(item.key)" class="meta">{{ item.ts ? formatStamp(item.ts) : '' }}</div>
-          </div>
-          <ThinkingBlock
-            v-else-if="item.kind === 'thinking'" :text="item.text" :live="item.live"
-            :duration-ms="item.durationMs" :started-at="item.startedAt"
-          />
-          <ToolCard v-else-if="item.kind === 'tool'" :name="item.name" :input="item.input" :result="item.result" :running="running" />
-          <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
-          <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
+          <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="running" />
         </template>
         <div v-if="running && !streamingNow && !permissions.length" class="working"><span class="spinner" />{{ info.label }} 正在工作…</div>
       </div>
@@ -585,15 +618,13 @@ onBeforeUnmount(() => controller?.abort())
 .welcome { margin: auto; text-align: center; color: #606266; max-width: 520px; }
 .welcome h2 { color: #303133; }
 .welcome code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; }
-.user-image { align-self: flex-end; max-width: min(360px, 60%); max-height: 240px; border-radius: 8px; border: 1px solid #e4e7ed; cursor: zoom-in; }
-.user-text { white-space: pre-wrap; word-break: break-word; }
-.assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
-/* 悬停显示时间：给发送的消息和一轮的最终回复留一行，平时透明。 */
-.msg .meta { height: 16px; margin-top: 2px; font-size: 11px; line-height: 16px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
-.msg:hover .meta { opacity: 1; }
-.user-msg .meta { text-align: right; }
-.result-line { align-self: center; font-size: 12px; color: #909399; }
-.result-line.error { color: #f56c6c; }
+/* 折叠的过程：一行灰字加分隔线，展开后中间文字照常显示，工具调用是灰色单行。 */
+.process { display: flex; flex-direction: column; gap: 10px; }
+.process-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 0 8px; border: 0; border-bottom: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.process-head:hover { color: #606266; }
+.process-head .chevron { font-size: 12px; }
+.process-body { display: flex; flex-direction: column; gap: 10px; }
+.process-body > * { flex-shrink: 0; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
 .composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px max(16px, calc((100% - 880px) / 2)) 16px; border-top: 1px solid #f0f2f5; }

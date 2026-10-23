@@ -1,10 +1,10 @@
-/** 用时：12s、3m 5s、1h 2m。 */
+/** 用时，与 Codex 一致：30秒、4分钟 21秒、1小时 2分钟。 */
 export function formatDuration(ms: number) {
   const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
+  if (seconds < 60) return `${seconds}秒`
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+  if (minutes < 60) return seconds % 60 ? `${minutes}分钟 ${seconds % 60}秒` : `${minutes}分钟`
+  return minutes % 60 ? `${Math.floor(minutes / 60)}小时 ${minutes % 60}分钟` : `${Math.floor(minutes / 60)}小时`
 }
 
 /** 消息时间：今天只显示时分，往年带年份，其余带月日。 */

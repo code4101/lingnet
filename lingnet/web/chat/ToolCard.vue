@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { toolDetail, toolSummary } from './toolSummary'
+import ToolIcon from './ToolIcon.vue'
+import { toolDetail, toolSummary, toolVerb } from './toolSummary'
 
 const props = defineProps<{
   name: string
@@ -14,13 +15,18 @@ const open = ref(false)
 const summary = computed(() => toolSummary(props.name, props.input))
 const detail = computed(() => toolDetail(props.name, props.input))
 const state = computed(() => props.result ? (props.result.is_error ? 'error' : 'ok') : props.running ? 'running' : 'idle')
+/** 一行说明，与 Codex 一致：已运行 / 正在运行 / 运行失败。 */
+const action = computed(() => {
+  const verb = toolVerb(props.name)
+  return state.value === 'error' ? `${verb}失败` : state.value === 'running' ? `正在${verb}` : `已${verb}`
+})
 </script>
 
 <template>
-  <div class="tool" :class="state">
-    <button class="tool-head" @click="open = !open">
-      <span class="dot" />
-      <strong>{{ name }}</strong>
+  <div class="tool" :class="[state, { open }]">
+    <button class="tool-head" :title="summary" @click="open = !open">
+      <ToolIcon :name="name" />
+      <span class="action">{{ action }}</span>
       <span class="summary">{{ summary }}</span>
       <span class="chevron">{{ open ? '▾' : '▸' }}</span>
     </button>
@@ -32,18 +38,19 @@ const state = computed(() => props.result ? (props.result.is_error ? 'error' : '
 </template>
 
 <style scoped>
-.tool { border: 1px solid #e4e7ed; border-radius: 8px; background: #fafbfc; font-size: 13px; overflow: hidden; }
-.tool-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; background: transparent; cursor: pointer; font: inherit; color: #303133; text-align: left; }
-.tool-head:hover { background: #f2f4f7; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: #c0c4cc; flex: none; }
-.running .dot { background: #e6a23c; animation: pulse 1s infinite alternate; }
-.ok .dot { background: #67c23a; }
-.error .dot { background: #f56c6c; }
-.summary { flex: 1; min-width: 0; color: #606266; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
-.chevron { color: #909399; }
-.tool-body { border-top: 1px solid #ebeef5; }
-pre { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12px/1.5 ui-monospace, Menlo, monospace; color: #303133; }
-.result { border-top: 1px dashed #e4e7ed; background: #fff; color: #606266; }
-.result.error { color: #c45656; background: #fef0f0; }
-@keyframes pulse { from { opacity: .4 } to { opacity: 1 } }
+/* 与 Codex 一致：一行灰字，不加边框底色；点开后在浅灰圆角框里看命令和输出。 */
+.tool { min-width: 0; font-size: 13px; }
+.tool-head { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 0; border: 0; background: none; cursor: pointer; font: inherit; color: #8a8f99; text-align: left; }
+.tool-head:hover { color: #4b5058; }
+.action { flex: none; }
+.summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chevron { flex: none; font-size: 11px; opacity: 0; }
+.tool-head:hover .chevron, .tool.open .chevron { opacity: 1; }
+.running .action { animation: breathe 1.4s ease-in-out infinite; }
+.error .action { color: #d4645f; }
+.tool-body { margin: 4px 0 6px 20px; border-radius: 8px; background: #f6f7f9; overflow: hidden; }
+pre { margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12px/1.55 ui-monospace, Menlo, monospace; color: #3c4048; }
+.result { border-top: 1px solid #eceef2; color: #6b707a; }
+.result.error { color: #c45656; background: #fdf3f3; }
+@keyframes breathe { 50% { opacity: .45 } }
 </style>

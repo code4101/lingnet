@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { formatDuration } from './time'
 
-/** 思考过程：一行灰字标题（思考中计时 / 已思考用时），思考时展开逐字显示，结束后自动收起，点击展开。 */
-const props = defineProps<{ text: string; live?: boolean; durationMs?: number; startedAt?: number }>()
+/** 思考过程：一行灰字标题（思考中计时 / 已思考），思考时展开逐字显示，结束后自动收起，点击展开。 */
+const props = defineProps<{ text: string; live?: boolean; startedAt?: number }>()
 
 const open = ref(!!props.live)
 const now = ref(Date.now())
@@ -23,7 +23,7 @@ onBeforeUnmount(() => clearInterval(timer))
 
 const label = computed(() => {
   if (props.live) return props.startedAt ? `思考中 ${formatDuration(now.value - props.startedAt)}` : '思考中'
-  return props.durationMs !== undefined ? `已思考 ${formatDuration(props.durationMs)}` : '已思考'
+  return '已思考'
 })
 </script>
 

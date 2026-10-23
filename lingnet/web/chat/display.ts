@@ -1,0 +1,11 @@
+/** 页面上的消息条目。ts：发送或完成时间（毫秒），悬停时显示。 */
+export type DisplayItem =
+  | { key: string; kind: 'user'; text: string; ts?: number }
+  | { key: string; kind: 'error'; text: string }
+  // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）；usage：本轮轮数与费用。
+  | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number; usage?: string }
+  // startedAt：开始等待思考的时间，思考中计时；base：接续上一段思考时之前几段的文字。
+  | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; base?: string }
+  | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: { content: string; is_error: boolean } }
+  | { key: string; kind: 'result'; text: string; error: boolean }
+  | { key: string; kind: 'image'; src: string }

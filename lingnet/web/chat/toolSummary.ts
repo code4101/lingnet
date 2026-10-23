@@ -13,6 +13,24 @@ export function toolSummary(name: string, input: Record<string, unknown>): strin
   }
 }
 
+/** 工具动作的中文说法：运行中「正在运行」、完成「已运行」、出错「运行失败」。 */
+export function toolVerb(name: string): string {
+  if (name.startsWith('mcp__')) return `调用 ${name.split('__').pop()}`
+  switch (name) {
+    case 'Bash': return '运行'
+    case 'Read': return '读取'
+    case 'Write': return '写入'
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return '编辑'
+    case 'Grep': case 'Glob': return '搜索'
+    case 'WebFetch': return '获取网页'
+    case 'WebSearch': return '搜索网页'
+    case 'Task': case 'Agent': return '派出子代理'
+    case 'TodoWrite': return '更新待办'
+    case 'Skill': return '使用技能'
+    default: return `调用 ${name}`
+  }
+}
+
 /** 展开详情：命令、编辑差异等按原文展示，其余显示 JSON。 */
 export function toolDetail(name: string, input: Record<string, unknown>): string {
   if (name === 'Bash' && typeof input.command === 'string') return `$ ${input.command}`
