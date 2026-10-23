@@ -29,7 +29,8 @@ type DisplayItem =
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）。
   | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number }
   // startedAt：开始等待思考的时间，用来计时；durationMs：思考用时。
-  | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; durationMs?: number }
+  // base：接续上一段思考时，之前几段的文字（收到本段完整内容时拼回去）。
+  | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; durationMs?: number; base?: string }
   | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: { content: string; is_error: boolean } }
   | { key: string; kind: 'result'; text: string; error: boolean }
   | { key: string; kind: 'image'; src: string }
@@ -114,11 +115,14 @@ function appendItems(list: ChatItem[], at?: number) {
       if (live) Object.assign(live, { text: item.text, live: false, ts })
       else items.value.push({ key: nextKey(), kind: 'text', text: item.text, ts })
     } else {
+      // 一次回复里的多段思考接在同一块里（逐字输出时已经接上，这里收到的是最后一段的完整内容）。
       const live = liveItem('thinking')
-      const startedAt = live?.startedAt ?? (at && lastActivity ? lastActivity : undefined)
+      const previous = live ? undefined : lastThinking()
+      const startedAt = live?.startedAt ?? previous?.startedAt ?? (at && lastActivity ? lastActivity : undefined)
       const durationMs = item.duration_ms ?? (startedAt && ts ? ts - startedAt : undefined)
-      if (live) Object.assign(live, { text: item.text, live: false, durationMs })
-      else items.value.push({ key: nextKey(), kind: 'thinking', text: item.text, durationMs })
+      if (live) Object.assign(live, { text: live.base ? `${live.base}\n\n${item.text}` : item.text, live: false, base: undefined, durationMs })
+      else if (previous) Object.assign(previous, { text: `${previous.text}\n\n${item.text}`, durationMs })
+      else items.value.push({ key: nextKey(), kind: 'thinking', text: item.text, durationMs, startedAt })
     }
   }
 }
@@ -132,6 +136,12 @@ function liveItem<K extends LiveItem['kind']>(kind: K): Extract<LiveItem, { kind
     if (entry.kind === kind && (entry as LiveItem).live) return entry as Extract<LiveItem, { kind: K }>
   }
   return undefined
+}
+
+/** 紧挨在列表末尾的思考块：下一段思考接着写进去，而不是另起一块从 0 计时。 */
+function lastThinking() {
+  const last = items.value[items.value.length - 1]
+  return last?.kind === 'thinking' ? last : undefined
 }
 
 /** 运行结束或断开时，把还没收到完整内容的条目定格。 */
@@ -231,7 +241,11 @@ function onEvent(event: RunEvent) {
       if (!event.text) break
       const live = liveItem(event.kind)
       if (live) live.text += event.text
-      else if (event.kind === 'thinking') items.value.push({ key: nextKey(), kind: 'thinking', text: event.text, live: true, startedAt: lastActivity || undefined })
+      else if (event.kind === 'thinking') {
+        const previous = lastThinking()
+        if (previous) Object.assign(previous, { base: previous.text, text: `${previous.text}\n\n${event.text}`, live: true })
+        else items.value.push({ key: nextKey(), kind: 'thinking', text: event.text, live: true, startedAt: lastActivity || undefined })
+      }
       else items.value.push({ key: nextKey(), kind: 'text', text: event.text, live: true })
       break
     }
@@ -532,7 +546,10 @@ onBeforeUnmount(() => controller?.abort())
               <el-select :model-value="model" size="small" class="model" :disabled="running" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
-              <el-select :model-value="effort" size="small" class="effort" :disabled="running" title="思考强度" @update:model-value="changeEffort">
+              <el-select
+                :model-value="effort" size="small" class="effort" :disabled="running" title="思考强度"
+                :placeholder="effortLabel('')" @update:model-value="changeEffort"
+              >
                 <el-option v-for="e in effortOptions" :key="e" :value="e" :label="effortLabel(e)" />
               </el-select>
             </template>

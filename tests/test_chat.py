@@ -172,15 +172,19 @@ def test_session_items_carry_time_and_thinking_duration(lingnet, monkeypatch):
     def message(uuid, kind, content):
         return SessionMessage(type=kind, uuid=uuid, session_id="s1", message={"content": content}, parent_tool_use_id=None)
 
-    history = [message("a", "user", "你好"), message("b", "assistant", [{"type": "thinking", "thinking": "想一想"}]),
+    # 一次回复里分两段的思考合成一块；中间被过滤掉的空思考不影响计时起点。
+    history = [message("a", "user", "你好"), message("x", "assistant", [{"type": "thinking", "thinking": ""}]),
+               message("b", "assistant", [{"type": "thinking", "thinking": "想一想"}]),
+               message("b2", "assistant", [{"type": "thinking", "thinking": "再想想"}]),
                message("c", "assistant", [{"type": "text", "text": "好的"}])]
-    stamps = {"a": "2026-10-22T02:00:00.000Z", "b": "2026-10-22T02:00:12.500Z", "c": "2026-10-22T02:00:13.000Z"}
+    stamps = {"a": "2026-10-22T02:00:00.000Z", "x": "2026-10-22T02:00:12.400Z", "b": "2026-10-22T02:00:12.450Z",
+              "b2": "2026-10-22T02:00:12.500Z", "c": "2026-10-22T02:00:13.000Z"}
     monkeypatch.setattr(chat_module, "get_session_messages", lambda session_id, directory: history)
     monkeypatch.setattr(chat_module, "_read_session_file", lambda session_id, directory: "\n".join(
         json.dumps({"uuid": uuid, "timestamp": ts}) for uuid, ts in stamps.items()))
     start = 1792634400000
     assert lingnet.chats["claude-code"].session_items("s1") == [
         {"kind": "user", "text": "你好", "ts": start},
-        {"kind": "thinking", "text": "想一想", "ts": start + 12500, "duration_ms": 12500},
+        {"kind": "thinking", "text": "想一想\n\n再想想", "ts": start + 12500, "duration_ms": 12500},
         {"kind": "text", "text": "好的", "ts": start + 13000},
     ]

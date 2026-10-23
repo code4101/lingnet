@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk._internal.sessions import _read_session_file
 
-from .base import ChatBackend, Run, iso_ms, with_file_note
+from .base import ChatBackend, Run, iso_ms, merge_thinking, with_file_note
 
 MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5"),
           ("claude-fable-5-1", "Fable 5.1")]
@@ -260,7 +260,6 @@ class ClaudeChat(ChatBackend):
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         stamps = self._timestamps(session_id)
-        previous: int | None = None
         for message in get_session_messages(session_id, directory=self.workdir()):
             if message.parent_tool_use_id or message.type not in ("user", "assistant"):
                 continue
@@ -272,11 +271,8 @@ class ClaudeChat(ChatBackend):
                 if item and _visible(item):
                     if ts:
                         item["ts"] = ts
-                        if item["kind"] == "thinking" and previous:
-                            item["duration_ms"] = max(0, ts - previous)
                     items.append(item)
-            previous = ts or previous
-        return items
+        return merge_thinking(items)
 
     def remove_session(self, session_id: str) -> None:
         self.ensure_idle(session_id)

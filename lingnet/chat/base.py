@@ -254,6 +254,29 @@ class ChatBackend(ABC):
         return run
 
 
+def merge_thinking(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """历史条目收尾：连续的思考块（一次回复里分段的思考摘要）合成一块；
+    思考用时从上一条可见消息算到思考结束，即这次请求从发出到思考完的时间。"""
+    result: list[dict[str, Any]] = []
+    previous: int | None = None
+    for item in items:
+        if item["kind"] != "thinking":
+            result.append(item)
+            previous = item.get("ts") or previous
+            continue
+        if result and result[-1]["kind"] == "thinking":
+            last = result[-1]
+            last["text"] = f"{last['text']}\n\n{item['text']}"
+            if item.get("ts"):
+                last["ts"] = item["ts"]
+        else:
+            last = dict(item)
+            result.append(last)
+        if previous and last.get("ts"):
+            last["duration_ms"] = max(0, last["ts"] - previous)
+    return result
+
+
 def iso_ms(value: Any) -> int | None:
     """会话记录里的 ISO 时间（如 2026-10-22T02:33:43.767Z）转毫秒。"""
     if not isinstance(value, str) or not value:

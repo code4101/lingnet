@@ -17,7 +17,7 @@ from typing import Any
 
 from lingnet.runtime.codex import codex_command, codex_env
 
-from .base import ChatBackend, ChatError, Run, iso_ms, with_file_note
+from .base import ChatBackend, ChatError, Run, iso_ms, merge_thinking, with_file_note
 
 CODEX_HOME = Path.home() / ".codex"
 SHELL_PREFIXES = (["/bin/zsh", "-lc"], ["/bin/bash", "-lc"], ["bash", "-lc"], ["zsh", "-lc"])
@@ -297,7 +297,6 @@ class CodexChat(ChatBackend):
         if path is None:
             raise FileNotFoundError(session_id)
         items: list[dict[str, Any]] = []
-        previous: int | None = None
         with path.open(encoding="utf-8") as handle:
             for line in handle:
                 try:
@@ -314,11 +313,8 @@ class CodexChat(ChatBackend):
                 for part in parts:
                     if ts:
                         part["ts"] = ts
-                        if part["kind"] == "thinking" and previous:
-                            part["duration_ms"] = max(0, ts - previous)
                 items.extend(parts)
-                previous = ts or previous
-        return items
+        return merge_thinking(items)
 
     def remove_session(self, session_id: str) -> None:
         self.ensure_idle(session_id)
