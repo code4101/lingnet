@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 TERMINAL_STATUSES = ("completed", "failed")
 # 断连、网关错误、对端重启中：可以重试；4xx 等是确定的失败，不重试
 TRANSIENT_STATUSES = (502, 503, 504)
+# 对端直连，不走本机系统代理：本机代理转发 code4101.com 时 TLS 握手会超时
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def transient(exc: PeerError) -> bool:
@@ -46,7 +48,7 @@ class PeerClient:
                    "Content-Type": content_type, "Accept": "application/json, application/octet-stream"}
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
+            with DIRECT.open(request, timeout=timeout or self.timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")
