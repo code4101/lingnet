@@ -73,8 +73,10 @@ def main() -> None:
     run = sub.add_parser("run")
     run.add_argument("peer")
     run.add_argument("--env", action="append", default=[], required=True)
-    run.add_argument("cmd", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    # run 的命令放在 -- 之后，原样交给子进程，不参与解析。
+    argv = sys.argv[1:]
+    command = argv[argv.index("--") + 1:] if "--" in argv else []
+    args = parser.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
     if not args.data_dir:
         sys.exit("请用 --data-dir 或 LINGNET_DATA_DIR 指定灵网数据目录")
     if args.command == "serve":
@@ -94,7 +96,7 @@ def main() -> None:
         try:
             peer = resources.client(store, args.peer)
             if args.command == "run":
-                sys.exit(resources.run(peer, args.env, args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd))
+                sys.exit(resources.run(peer, args.env, command))
             if args.command == "render":
                 result = {"output": str(args.output), "filled": resources.render_file(peer, args.template, args.output)}
             else:
