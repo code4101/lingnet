@@ -151,11 +151,15 @@ class ConfigStore:
         return peers if isinstance(peers, list) else []
 
     def peer(self, key: str) -> dict[str, Any]:
-        """按 id、节点 id 或名称（不区分大小写）查找对端。"""
+        """按 id、节点 id 或名称（不区分大小写）查找对端；名称也可只写唯一的前缀，如 CodeYun@codepc_mf 写 CodeYun。"""
         lowered = (key or "").strip().lower()
-        for peer in self.peers():
+        peers = self.peers()
+        for peer in peers:
             if lowered in (peer["id"], str(peer.get("node_id") or "").lower(), str(peer.get("name") or "").lower()):
                 return peer
+        matches = [peer for peer in peers if lowered and str(peer.get("name") or "").lower().startswith(lowered)]
+        if len(matches) == 1:
+            return matches[0]
         raise LookupError(f"未连接的设备：{key}")
 
     def add_peer(self, *, url: str, token: str, name: str = "", notes: str = "") -> dict[str, Any]:

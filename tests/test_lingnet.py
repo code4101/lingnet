@@ -310,6 +310,7 @@ def test_peers_registry(client, lingnet, monkeypatch):
                             json={"url": "https://remote.example/api/lingnet", "token": "x"})
     assert duplicate.status_code == 400
     assert lingnet.node.config_store.peer("远端")["id"] == peer["id"]
+    assert lingnet.node.config_store.peer("远")["id"] == peer["id"]
     assert client.delete(f"/api/lingnet/admin/peers/{peer['id']}", headers=ADMIN).status_code == 200
     assert client.get("/api/lingnet/admin/peers", headers=ADMIN).json() == []
 
