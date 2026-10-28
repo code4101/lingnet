@@ -83,6 +83,13 @@ class PeerClient:
     def manifest(self) -> dict[str, Any]:
         return self.request("GET", "/manifest")
 
+    def list_resources(self) -> list[dict[str, Any]]:
+        return self.request("GET", "/resources")["items"]
+
+    def get_resource(self, resource_id: str) -> dict[str, Any]:
+        """含明文 api_key，调用方只放进内存或写入目标配置，不要打印。"""
+        return self.request("GET", f"/resources/{urllib.parse.quote(resource_id, safe='')}")
+
     def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
         return self.request("GET", "/sessions", params={"limit": limit}).get("items", [])
 

@@ -144,6 +144,17 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 **调用链**：`context._lingnet = {trace_id, hops, origin}`。每转发一次 `hops + 1`；到 `MAX_HOPS`（3）的那一跳仍会处理但不再提供联系其他设备的工具，超过则拒绝；
 主体也不能把请求转回调用链的发起设备，防止互相回调成环。
 
+## 宿主资源
+
+宿主可以统一管理模型资源（AI 服务商的地址、模型清单、Key），其他设备首次配置时经灵网取用（CodeYun 提供 AI 配置页里管理员的服务商条目）。
+
+- 宿主实现 `Host.list_resources()`（不含 Key）和 `Host.get_resource(id)`（含明文 `api_key`）；默认返回 None，节点接口回 404。
+- 节点接口 `GET /resources`、`GET /resources/{id}`，凭访问令牌访问。
+- 模板、文档、源码里只写占位符 `{{resource:<资源 id>.<字段>}}`，真值只在配置那一刻填：
+  `render <设备> 模板 输出文件` 写出权限 0600 的配置；`run <设备> --env 变量=id.字段 -- 命令` 只注入子进程环境。
+  命令行不提供打印明文的命令，人要看明文去宿主页面看。
+- 对端离线只影响新配置和换 Key，已配好的配置照常用。
+
 ## 权限
 
 - 接待默认关闭，开启后才处理其他设备的请求；本机对话不受影响。
@@ -168,6 +179,9 @@ python -m lingnet --data-dir <宿主数据目录>/lingnet peers
 python -m lingnet --data-dir … ask <设备> "指令" [--type ask] [--session ID]
 python -m lingnet --data-dir … check <设备>
 python -m lingnet --data-dir … add-peer --url URL --token-env 变量名 [--name 名称]   # 令牌只从环境变量读
+python -m lingnet --data-dir … resources <设备>                                      # 对端宿主资源（不含 Key）
+python -m lingnet --data-dir … render <设备> 模板 输出文件                            # 填占位符，输出 0600
+python -m lingnet --data-dir … run <设备> --env 变量=id.字段 -- 命令                  # 真值只进子进程环境
 ```
 
 ## 开发

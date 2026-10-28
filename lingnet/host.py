@@ -43,6 +43,17 @@ class Host(ABC):
         """宿主自有的设备凭据也可访问节点接口（兼容按 device-agent v1 带设备 token 的旧调用方）。"""
         return False
 
+    def list_resources(self) -> list[dict[str, Any]] | None:
+        """宿主统一管理的模型资源（服务商地址、模型、Key），供其他设备首次配置时取用。
+
+        返回不含 Key 的条目（至少有 id、label）；None 表示本宿主不提供资源。
+        """
+        return None
+
+    def get_resource(self, resource_id: str) -> dict[str, Any] | None:
+        """单个资源，含明文 api_key；只经令牌鉴权的节点接口返回给对端。不存在时返回 None。"""
+        return None
+
 
 class ServiceHost(Host):
     """独立服务的宿主：信息来自 <灵网数据目录>/host.json。

@@ -482,3 +482,52 @@ def test_busy_in_reports_unfinished_turns_out_of_process(lingnet, tmp_path):
     turn = node.create_session(requester=request()["requester"], request_type="ask", instruction="x", context={}, title="")["turns"][0]
     node.store.update_turn(turn["id"], status="running")
     assert busy_in(node.dir) == 1
+
+
+class ResourceHost(FakeHost):
+    SECRET = "sk-test-private-credential-123456"
+
+    def list_resources(self):
+        return [{"id": "custom-demo", "label": "Demo", "base_url": "https://demo.example/v1", "key_hint": "sk-t…3456"}]
+
+    def get_resource(self, resource_id):
+        if resource_id == "custom-demo":
+            return {**self.list_resources()[0], "api_key": self.SECRET}
+        return None
+
+
+def test_resources_require_token_and_host_support(client, lingnet, tmp_path):
+    # 默认宿主不提供资源。
+    assert client.get("/api/lingnet/resources", headers=bearer(lingnet)).status_code == 404
+    instance = Lingnet(ResourceHost(tmp_path / "r"), QuietPlatform())
+    app = FastAPI()
+    for router in instance.routers():
+        app.include_router(router)
+    with TestClient(app) as test_client:
+        assert test_client.get("/api/lingnet/resources").status_code == 401
+        listed = test_client.get("/api/lingnet/resources", headers=bearer(instance)).json()["items"]
+        assert ResourceHost.SECRET not in json.dumps(listed)
+        item = test_client.get("/api/lingnet/resources/custom-demo", headers=bearer(instance)).json()
+        assert item["api_key"] == ResourceHost.SECRET
+        assert test_client.get("/api/lingnet/resources/missing", headers=bearer(instance)).status_code == 404
+
+
+def test_render_and_run_fill_placeholders(tmp_path):
+    from lingnet import resources
+
+    class Peer:
+        def get_resource(self, resource_id):
+            return ResourceHost(tmp_path).get_resource(resource_id) or {}
+
+    template = tmp_path / "env.tpl"
+    template.write_text("BASE={{resource:custom-demo.base_url}}\nKEY={{ resource:custom-demo.api_key }}\n")
+    output = tmp_path / "out" / ".env"
+    assert resources.render_file(Peer(), template, output) == ["custom-demo.base_url", "custom-demo.api_key"]
+    assert output.read_text() == f"BASE=https://demo.example/v1\nKEY={ResourceHost.SECRET}\n"
+    assert (output.stat().st_mode & 0o777) == 0o600
+    probe = tmp_path / "probe"
+    code = resources.run(Peer(), ["DEMO_KEY=custom-demo.api_key"],
+                         ["sh", "-c", f'test "$DEMO_KEY" = "{ResourceHost.SECRET}" && touch {probe}'])
+    assert code == 0 and probe.exists()
+    with pytest.raises(LingnetError):
+        resources.render(Peer(), "{{resource:custom-demo.missing}}")

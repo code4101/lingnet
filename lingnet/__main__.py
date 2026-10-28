@@ -10,6 +10,10 @@ python -m lingnet --data-dir <灵网数据目录> turn <设备> <轮次 ID>
 python -m lingnet --data-dir <灵网数据目录> check <设备>
 python -m lingnet --data-dir <灵网数据目录> add-peer --url URL --token-env 变量名 [--name 名称]
 
+python -m lingnet --data-dir <灵网数据目录> resources <设备>                       # 对端宿主管理的模型资源（不含 Key）
+python -m lingnet --data-dir <灵网数据目录> render <设备> 模板 输出文件            # 填 {{resource:id.字段}}，输出 0600
+python -m lingnet --data-dir <灵网数据目录> run <设备> --env 变量=id.字段 -- 命令  # 真值只进子进程环境
+
 数据目录也可用环境变量 LINGNET_DATA_DIR 指定。令牌只从环境变量读取，不出现在命令行参数里。
 """
 
@@ -61,6 +65,15 @@ def main() -> None:
     service.add_argument("--port", type=int, default=DEFAULT_PORT)
     service.add_argument("--now", action="store_true", help="restart 时立即重启，不等空闲")
     sub.add_parser("admin-token")
+    sub.add_parser("resources").add_argument("peer")
+    render = sub.add_parser("render")
+    render.add_argument("peer")
+    render.add_argument("template", type=Path)
+    render.add_argument("output", type=Path)
+    run = sub.add_parser("run")
+    run.add_argument("peer")
+    run.add_argument("--env", action="append", default=[], required=True)
+    run.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.data_dir:
         sys.exit("请用 --data-dir 或 LINGNET_DATA_DIR 指定灵网数据目录")
@@ -75,6 +88,20 @@ def main() -> None:
         return print(ConfigStore(args.data_dir).admin_token())
 
     store = ConfigStore(args.data_dir)
+    if args.command in ("resources", "render", "run"):
+        from lingnet import resources
+
+        try:
+            peer = resources.client(store, args.peer)
+            if args.command == "run":
+                sys.exit(resources.run(peer, args.env, args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd))
+            if args.command == "render":
+                result = {"output": str(args.output), "filled": resources.render_file(peer, args.template, args.output)}
+            else:
+                result = resources.summary(peer.list_resources())
+        except (PeerError, LookupError, LingnetError, OSError) as exc:
+            sys.exit(f"失败：{exc}")
+        return print(json.dumps(result, ensure_ascii=False, indent=2))
     server = Server(args.data_dir, {"trace_id": uuid.uuid4().hex, "hops": 0, "origin": store.node()["node_id"]})
     try:
         if args.command == "peers":

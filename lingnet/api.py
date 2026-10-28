@@ -191,6 +191,20 @@ def peer_router(node: Node) -> APIRouter:
     def put_config():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "请在本机的灵网配置页修改")
 
+    @router.get("/resources")
+    def list_resources():
+        items = node.host.list_resources()
+        if items is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "本机不提供资源")
+        return {"items": items}
+
+    @router.get("/resources/{resource_id}")
+    def get_resource(resource_id: str):
+        item = node.host.get_resource(resource_id)
+        if item is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
+        return item
+
     @router.get("/sessions")
     def list_sessions(limit: int = Query(30, ge=1, le=200)):
         return {"items": node.list_sessions(limit)}
