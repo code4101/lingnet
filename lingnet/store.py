@@ -65,6 +65,15 @@ CREATE TABLE IF NOT EXISTS messages (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_peer ON messages(peer_key, created_at);
+-- 本机发出去的会话：本机会话（如 Claude Code 会话 id）+ 话题 → 对方的会话 id，追问时自动接续。
+CREATE TABLE IF NOT EXISTS links (
+    peer_id TEXT NOT NULL,
+    local_ref TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    peer_session_id TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (peer_id, local_ref, topic)
+);
 CREATE INDEX IF NOT EXISTS messages_status ON messages(status);
 """
 JSON_FIELDS = ("requester", "context", "result_report", "sender", "runtime_threads")
@@ -107,7 +116,7 @@ class Store:
             db.executescript(SCHEMA)
             # Keep old receipts readable; never guess the provider of an old thread.
             for table, fields in {
-                "sessions": {"runtime_threads": "TEXT NOT NULL DEFAULT '{}'"},
+                "sessions": {"runtime_threads": "TEXT NOT NULL DEFAULT '{}'", "peer_ref": "TEXT NOT NULL DEFAULT ''"},
                 "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''"},
             }.items():
                 existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -182,6 +191,19 @@ class Store:
 
     def unfinished_turns(self) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM turns WHERE status IN ('pending', 'running')")
+
+    # ---------- 发出去的会话 ----------
+
+    def link(self, peer_id: str, local_ref: str, topic: str = "") -> str | None:
+        row = self._one("SELECT peer_session_id FROM links WHERE peer_id = ? AND local_ref = ? AND topic = ?",
+                        peer_id, local_ref, topic)
+        return row["peer_session_id"] if row else None
+
+    def save_link(self, peer_id: str, local_ref: str, topic: str, peer_session_id: str) -> None:
+        with self._connect() as db:
+            db.execute("INSERT INTO links (peer_id, local_ref, topic, peer_session_id, updated_at) VALUES (?, ?, ?, ?, ?) "
+                       "ON CONFLICT (peer_id, local_ref, topic) DO UPDATE SET peer_session_id = excluded.peer_session_id, "
+                       "updated_at = excluded.updated_at", (peer_id, local_ref, topic, peer_session_id, time.time()))
 
     # ---------- 消息与文件 ----------
 

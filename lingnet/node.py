@@ -38,7 +38,9 @@ REQUEST_ID_KEY = "request_id"
 RESUMES_KEY = "_lingnet_resumes"
 MAX_RESUMES = 3
 INTERRUPTED = "灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"
-CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection")
+#: native_reply：回复是对方 AI 的原话（不再要求 JSON 报告）；long_poll：GET /turns/{id}?wait= 结束即返回。
+CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection", "native_reply", "long_poll")
+REQUEST_LABELS = {"diagnose": "排查", "delegate": "委托修改", "repair": "修复"}
 
 
 def new_trace(origin: str) -> dict[str, Any]:
@@ -212,7 +214,8 @@ class Node:
     def _normalize_requester(value: Any) -> dict[str, Any]:
         raw = value if isinstance(value, dict) else {}
         kind = raw.get("kind") if raw.get("kind") in ("device", "user", "system") else "device"
-        return {"kind": kind, "id": str(raw.get("id") or ""), "display_name": str(raw.get("display_name") or "")}
+        return {"kind": kind, "id": str(raw.get("id") or ""), "display_name": str(raw.get("display_name") or ""),
+                "session": str(raw.get("session") or "")}
 
     @staticmethod
     def _check_trace(context: dict[str, Any]) -> None:
@@ -231,7 +234,7 @@ class Node:
         selection = self.resolve_execution(runtime, model)
         first_line = instruction.strip().splitlines()[0] if instruction.strip() else "灵网请求"
         session = self.store.create_session(peer_node_id=requester["id"], peer_name=requester["display_name"],
-                                            requester_kind=requester["kind"],
+                                            requester_kind=requester["kind"], peer_ref=requester["session"],
                                             title=(title or "").strip() or first_line[:60])
         turn = self._create_turn(session, requester, request_type, instruction, context, **selection)
         return self.serialize_session(self.store.get_session(session["id"]), [turn])
@@ -246,8 +249,11 @@ class Node:
         if existing := self._existing_turn(context):
             return self.serialize_turn(existing)
         self._check_trace(context or {})
-        return self.serialize_turn(self._create_turn(session, self._normalize_requester(requester), request_type,
-                                                     instruction, context, **self.resolve_execution(runtime, model)))
+        requester = self._normalize_requester(requester)
+        if requester["session"] and requester["session"] != session.get("peer_ref"):
+            self.store.update_session(session_id, peer_ref=requester["session"])
+        return self.serialize_turn(self._create_turn(session, requester, request_type, instruction, context,
+                                                     **self.resolve_execution(runtime, model)))
 
     def _existing_turn(self, context: dict[str, Any] | None) -> dict[str, Any] | None:
         request_id = (context or {}).get(REQUEST_ID_KEY)
@@ -315,7 +321,8 @@ class Node:
 
     def serialize_session(self, item: dict[str, Any], turns: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         payload = {"id": item["id"], "local_device_id": self.config()["node_id"], "peer_device_id": item["peer_node_id"],
-                   "peer_name": item["peer_name"], "requester_kind": item["requester_kind"], "title": item["title"],
+                   "peer_name": item["peer_name"], "peer_ref": item.get("peer_ref") or "",
+                   "requester_kind": item["requester_kind"], "title": item["title"],
                    "status": item["status"], "last_turn_id": item["last_turn_id"],
                    "created_at": item["created_at"], "updated_at": item["updated_at"]}
         if turns is not None:
@@ -406,7 +413,7 @@ class Node:
                     threads[runtime.id] = result.thread_id
                     self.store.update_session(session["id"], runtime_thread_id=result.thread_id,
                                               runtime_threads=threads)
-                self._finish(turn, failed=False, report=parse_report(result.text))
+                self._finish(turn, failed=False, report=reply_report(result.text, result.usage))
             except Cancelled:
                 self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
             except Exception as exc:  # noqa: BLE001  任何失败都要落成可查询的失败报告
@@ -449,31 +456,65 @@ class Node:
             f"- 负责事项：{config['responsibilities'] or '未配置'}",
             *([f"- 补充说明：{config['role_notes']}"] if config["role_notes"] else []),
             "",
-            "要求：",
-            "1. 基于本机真实状态处理，不要假装执行过未执行的检查；被权限拒绝的操作如实写进 not_verified。",
-            "2. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn / cancel_turn）直接联系对方，不要让请求方转述；"
+            "约定：",
+            "1. 收到的消息是其他设备的主体（或人）原话；同一会话的后续消息接着本会话上下文发来，不用重新摸底已经做过的事。",
+            "2. 基于本机真实状态处理，不要假装执行过未执行的检查；没核实的、被权限拒绝的，在回复里如实说明。",
+            "3. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn / cancel_turn）直接联系对方，不要让请求方转述；"
             "不要把请求原样转回来源设备。文件要在设备间搬运时用 send_file / fetch_file，不要把文件内容塞进消息。",
-            "3. 不原文返回密钥、令牌、密码、Cookie，必要时脱敏。",
-            "4. 最终回复只输出一个 JSON 对象，不要 Markdown 代码块，字段：status（completed/partial/failed）、summary、"
-            "findings、actions_taken、not_verified、suggested_next_steps、final_message。",
+            "4. 不原文返回密钥、令牌、密码、Cookie，必要时脱敏。",
+            "5. 最后一条回复会原样交给对方：直接写结论、依据和对方要的东西，不套固定格式；对方指定了格式就照对方的。",
         ])
 
     @staticmethod
     def build_prompt(session: dict[str, Any], turn: dict[str, Any], *, resumed: bool) -> str:
+        """对方的原话直接作为用户消息；只在首轮加一行来源，续跑时说明被打断过。"""
         context = {k: v for k, v in (turn["context"] or {}).items() if k not in (TRACE_KEY, RESUMES_KEY, REQUEST_ID_KEY)}
-        payload = {"requester": turn["requester"], "request_type": turn["request_type"],
-                   "instruction": turn["instruction"], "context": context,
-                   "session": {"id": session["id"], "title": session["title"], "peer_name": session["peer_name"]}}
-        lead = "同一会话的新一轮请求" if resumed else "请处理以下请求"
+        requester = turn["requester"] or {}
+        who = requester.get("display_name") or requester.get("id") or "其他设备"
+        label = REQUEST_LABELS.get(turn["request_type"])
+        lead = f"{who}{'（' + label + '）' if label else ''}："
+        if not resumed:
+            lead = f"灵网会话 {session['id']}，来自 {lead}"
         if (turn["context"] or {}).get(RESUMES_KEY):
-            lead = ("这一轮请求之前执行到一半时灵网服务重启被中断，现在自动续跑：先检查上次已经做过的改动、产物和登记，"
-                    "已完成的不要重复做，接着把剩下的做完。请求")
-        return f"{lead}，完成后返回结构化执行报告：\n\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+            lead = ("（这一轮执行到一半时灵网服务重启被中断，现在自动续跑：先检查上次已经做过的改动、产物和登记，"
+                    f"已完成的不要重复做，接着把剩下的做完。）\n{lead}")
+        extra = f"\n\n附带上下文：{json.dumps(context, ensure_ascii=False)}" if context else ""
+        return f"{lead}\n\n{turn['instruction']}{extra}"
 
 
 def failed_report(message: str) -> dict[str, Any]:
     return {"status": "failed", "summary": message, **{key: [] for key in REPORT_LIST_FIELDS},
             "final_message": f"执行失败：{message}"}
+
+
+def reply_report(text: str, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    """对方 AI 的最后一条回复原样作为 final_message；summary 取首行给列表和通知用。
+    对方按旧约定回了结构化报告（含 final_message/summary 的 JSON 对象）时照旧解析。"""
+    text = text.strip()
+    legacy = _json_object(text)
+    if isinstance(legacy, dict) and ("final_message" in legacy or "summary" in legacy):
+        report = parse_report(text)
+    else:
+        report = {"status": "completed", "summary": first_line(text), "final_message": text}
+    if usage:
+        report["usage"] = usage
+    return report
+
+
+def first_line(text: str, limit: int = 120) -> str:
+    for line in text.splitlines():
+        line = line.strip().lstrip("#>*-• ").strip()
+        if line:
+            return line if len(line) <= limit else line[:limit - 1] + "…"
+    return "（没有回复文字）"
+
+
+def _json_object(text: str) -> Any:
+    fenced = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+    try:
+        return json.loads(fenced.group(1) if fenced else text) if text.startswith(("{", "```")) else None
+    except json.JSONDecodeError:
+        return None
 
 
 def parse_report(content: str) -> dict[str, Any]:

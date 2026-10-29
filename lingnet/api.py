@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import time
@@ -26,12 +27,16 @@ from lingnet.roles import ROLES
 from lingnet.runtime import RUNTIMES, RuntimeError_, create_runtime
 
 SELF = "self"
+#: 长等待上限：code4101 等网关约一分钟断开单个请求。
+MAX_WAIT_SECONDS = 45
 
 
 class Requester(BaseModel):
     kind: Literal["device", "user", "system"] = "device"
     id: str = ""
     display_name: str = ""
+    #: 请求方自己这边的会话 id（如本机 Claude Code 会话），对方记下，双方各自都能定位到这件事。
+    session: str = ""
 
 
 class TurnRequest(BaseModel):
@@ -226,8 +231,14 @@ def peer_router(node: Node) -> APIRouter:
                      runtime=payload.runtime, model=payload.model)
 
     @router.get("/turns/{turn_id}")
-    def get_turn(turn_id: str):
-        return _call(node.get_turn, turn_id)
+    async def get_turn(turn_id: str, wait: float = Query(0, ge=0, le=MAX_WAIT_SECONDS)):
+        """wait>0 为长等待：轮次结束立即返回，否则最多挂 wait 秒（要短于网关超时），省掉请求方的高频轮询。"""
+        deadline = time.monotonic() + wait
+        while True:
+            turn = _call(node.get_turn, turn_id)
+            if turn["status"] not in ("pending", "running") or time.monotonic() >= deadline:
+                return turn
+            await asyncio.sleep(1)
 
     @router.post("/turns/{turn_id}/cancel")
     def cancel_turn(turn_id: str):

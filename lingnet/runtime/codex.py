@@ -71,7 +71,7 @@ class CodexRuntime(Runtime):
                                      timeout=request.timeout, cancel=request.cancel)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError_(f"Codex 超时（{int(request.timeout)} 秒）") from exc
-        thread_id, messages, errors = None, [], []
+        thread_id, messages, errors, usage = None, [], [], {}
         for line in proc.stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -81,10 +81,12 @@ class CodexRuntime(Runtime):
                 thread_id = event.get("thread_id")
             elif event.get("type") == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
                 messages.append(event["item"].get("text") or "")
+            elif event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+                usage = event["usage"]
             elif event.get("type") in ("turn.failed", "error"):
                 errors.append(str((event.get("error") or {}).get("message") or event.get("message") or event))
         if errors or (proc.returncode and not messages):
             detail = "；".join(errors) or (proc.stderr or proc.stdout).strip()[-500:]
             raise RuntimeError_(f"Codex 执行出错（退出码 {proc.returncode}）：{detail[:500]}")
         # 最后一条消息是最终回复，前面的是过程中的说明。
-        return RunResult(text=messages[-1] if messages else "", thread_id=thread_id or request.resume)
+        return RunResult(text=messages[-1] if messages else "", thread_id=thread_id or request.resume, usage=usage)

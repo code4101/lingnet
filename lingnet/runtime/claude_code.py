@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .base import RunRequest, RunResult, Runtime, RuntimeError_
 
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
 
 class ClaudeCodeRuntime(Runtime):
     """claude -p 单轮执行，--resume 接续同一 Claude Code 会话。"""
@@ -52,4 +54,7 @@ class ClaudeCodeRuntime(Runtime):
             raise RuntimeError_(f"Claude Code 输出无法解析（退出码 {proc.returncode}）：{detail}") from exc
         if payload.get("is_error"):
             raise RuntimeError_(f"Claude Code 执行出错：{str(payload.get('result') or payload.get('subtype'))[:500]}")
-        return RunResult(text=str(payload.get("result") or ""), thread_id=payload.get("session_id"))
+        usage = {key: value for key, value in (payload.get("usage") or {}).items() if key in USAGE_KEYS}
+        usage.update({"cost_usd": payload.get("total_cost_usd"), "num_turns": payload.get("num_turns")})
+        return RunResult(text=str(payload.get("result") or ""), thread_id=payload.get("session_id"),
+                         usage={key: value for key, value in usage.items() if value is not None})

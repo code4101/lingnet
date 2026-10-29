@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from lingnet.config import ConfigStore
 
 TERMINAL_STATUSES = ("completed", "failed")
+#: 长等待每次挂多久（对端上限 45 秒，留在网关一分钟超时以内）
+LONG_POLL_SECONDS = 40
 # 断连、网关错误、对端重启中：可以重试；4xx 等是确定的失败，不重试
 TRANSIENT_STATUSES = (502, 503, 504)
 # 对端直连，不走本机系统代理：本机代理转发 code4101.com 时 TLS 握手会超时
@@ -96,8 +98,11 @@ class PeerClient:
     def get_session(self, session_id: str) -> dict[str, Any]:
         return self.request("GET", f"/sessions/{session_id}")
 
-    def get_turn(self, turn_id: str) -> dict[str, Any]:
-        return self.request("GET", f"/turns/{turn_id}")
+    def get_turn(self, turn_id: str, wait: float = 0) -> dict[str, Any]:
+        """wait>0：对端挂到轮次结束或 wait 秒再回（旧对端忽略该参数、立即返回）。"""
+        if wait <= 0:
+            return self.request("GET", f"/turns/{turn_id}")
+        return self.request("GET", f"/turns/{turn_id}", params={"wait": int(wait)}, timeout=wait + 30)
 
     def cancel_turn(self, turn_id: str) -> dict[str, Any]:
         return self.request("POST", f"/turns/{turn_id}/cancel")
@@ -113,15 +118,18 @@ class PeerClient:
         return self.request("POST", "/sessions", body, retry=True)["turns"][0]
 
     def wait(self, turn: dict[str, Any], *, timeout: float, interval: float = 3) -> dict[str, Any]:
-        """等到结束或超时；中途断线不放弃，到 timeout 前一直接着查（对端重启后会自动续跑这一轮）。"""
+        """等到结束或超时：用长等待，结束即返回；中途断线不放弃，到 timeout 前一直接着查（对端重启后会自动续跑这一轮）。"""
         deadline = time.monotonic() + timeout
         while turn.get("status") not in TERMINAL_STATUSES and time.monotonic() < deadline:
-            time.sleep(interval)
+            started = time.monotonic()
             try:
-                turn = self.get_turn(turn["id"])
+                turn = self.get_turn(turn["id"], wait=min(LONG_POLL_SECONDS, max(1, deadline - started)))
             except PeerError as exc:
                 if not transient(exc):
                     raise
+            # 旧对端不认 wait、立即返回，或刚断线：按间隔再查，不空转
+            if turn.get("status") not in TERMINAL_STATUSES and time.monotonic() - started < interval:
+                time.sleep(interval)
         return turn
 
 

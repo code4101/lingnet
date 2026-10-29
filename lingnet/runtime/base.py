@@ -35,6 +35,8 @@ class RunRequest:
 class RunResult:
     text: str
     thread_id: str | None
+    #: 本轮用量：input_tokens、output_tokens、cache_read_input_tokens、cache_creation_input_tokens、cost_usd、num_turns 等，运行时有什么报什么。
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 class Runtime(ABC):
