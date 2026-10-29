@@ -80,6 +80,8 @@ class ExecRequest(BaseModel):
     command: str
     cwd: str = ""
     timeout: float = 120
+    #: 后台跑、立即返回 job_id，用 GET /exec/{job_id}?wait= 取结果
+    background: bool = False
 
 
 class PeerCreate(BaseModel):
@@ -303,7 +305,18 @@ def peer_router(node: Node) -> APIRouter:
 
     @router.post("/exec")
     def run_command(payload: ExecRequest):
+        if payload.background:
+            return _call(node.control.start, payload.command, payload.cwd, payload.timeout)
         return _call(node.control.run, payload.command, payload.cwd, payload.timeout)
+
+    @router.get("/exec/{job_id}")
+    async def command_result(job_id: str, wait: float = Query(0, ge=0, le=MAX_WAIT_SECONDS)):
+        deadline = time.monotonic() + wait
+        while True:
+            job = _call(node.control.job, job_id)
+            if job["status"] != "running" or time.monotonic() >= deadline:
+                return job
+            await asyncio.sleep(0.5)
 
     @router.get("/speedtest")
     def speedtest_download(size: int = Query(default=0, ge=0, alias="bytes")):

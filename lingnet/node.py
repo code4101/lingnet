@@ -39,7 +39,9 @@ RESUMES_KEY = "_lingnet_resumes"
 MAX_RESUMES = 3
 INTERRUPTED = "灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"
 #: native_reply：回复是对方 AI 的原话（不再要求 JSON 报告）；long_poll：GET /turns/{id}?wait= 结束即返回。
-CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection", "native_reply", "long_poll")
+#: exec_jobs：POST /exec background=true 后台跑命令，GET /exec/{job_id}?wait= 取结果。
+CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection", "native_reply", "long_poll",
+                "exec_jobs")
 REQUEST_LABELS = {"diagnose": "排查", "delegate": "委托修改", "repair": "修复"}
 
 

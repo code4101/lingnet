@@ -71,6 +71,7 @@ class ClaudeCodeRuntime(Runtime):
         if payload.get("is_error"):
             raise RuntimeError_(f"Claude Code 执行出错：{str(payload.get('result') or payload.get('subtype'))[:500]}")
         usage = {key: value for key, value in (payload.get("usage") or {}).items() if key in USAGE_KEYS}
-        usage.update({"cost_usd": payload.get("total_cost_usd"), "num_turns": payload.get("num_turns")})
+        # total_cost_usd 在 --resume 的会话里是累计值（实测逐轮递增），不能当本轮费用，只记 token 与本轮调用次数。
+        usage["num_turns"] = payload.get("num_turns")
         return RunResult(text=str(payload.get("result") or ""), thread_id=payload.get("session_id"),
                          usage={key: value for key, value in usage.items() if value is not None})

@@ -131,6 +131,7 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 | `POST /sessions` | 新会话并提交首轮，返回会话（含 `turns`） |
 | `POST /sessions/{id}/turns` | 同一会话追加一轮（运行时会话接续上下文） |
 | `GET /sessions`、`GET /sessions/{id}` | 列表、详情 |
+| `POST /exec`（`background: true`）、`GET /exec/{job_id}[?wait=秒]` | 在本机跑命令；后台跑时立即返回 job_id，长等待取结果，不受网关一分钟限制 |
 | `GET /turns/{id}[?wait=秒]` | 一轮的状态与回复；`wait`（≤45）挂到结束或超时再回。网关单个请求约一分钟断开，客户端一次次续上，总等待不限 |
 
 请求体：`{requester: {kind, id, display_name, session?}, request_type: ask|diagnose|delegate|repair, instruction, context, title?}`。
@@ -138,6 +139,7 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 **会话对接**：首轮不带对方会话 id，对方建会话后回给你；`requester.session` 是请求方自己这边的会话 id，对方记在会话的 `peer_ref`。
 请求方按“本机会话 + 话题”记下对方会话 id（`links` 表），同一件事的后续消息自动接续对方同一个 Claude Code / Codex 会话，双方各自都能精确定位。
 本机会话取 `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`，或显式 `LINGNET_LOCAL_REF`；都没有时用调用链 id。
+默认话题隔 2 小时以上再联系就开新会话（多半是另一件事，接着用只会背着越来越长的上下文）；显式话题一直接续。
 可选 `runtime`（`claude-code` / `codex`）与 `model` 仅覆盖本轮，不修改节点默认值；省略时取节点默认值。
 指定不同运行时而省略模型时，使用该运行时自身默认模型，避免将 Claude 模型名传给 Codex。
 例如 `python -m lingnet --data-dir … ask CodeHub "修复本机 CC 配置并实测回报" --type repair --runtime codex`；MCP `ask_peer` 使用同名参数。
@@ -145,7 +147,8 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 `manifest.capabilities` 中的 `runtime_selection` 表示支持本轮选择，`runtimes` 列出本机运行时与可用情况。
 客户端对旧端显式报升级要求，绝不静默退回默认运行时；部署时接收端也须升级。
 **原话直通**：对方的原话直接作为接待方 AI 的用户消息（首轮前面加一行来源），不包工单、不要求固定格式；
-接待方 AI 的最后一条回复原样作为 `result_report.final_message`，`summary` 取首行，`usage` 记本轮 token 用量与费用。
+接待方 AI 的最后一条回复原样作为 `result_report.final_message`，`summary` 取首行，`usage` 记本轮 token 与步数
+（Claude Code 的 `total_cost_usd` 在续接的会话里是累计值，不记）。
 请求方要求特定格式（如微信中转要 JSON）时由指令自己说明，原样返回。旧节点回的结构化报告（`findings` 等字段）照常解析。
 `manifest.capabilities` 含 `native_reply`、`long_poll`。
 

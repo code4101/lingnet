@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -53,6 +54,8 @@ class Control:
         self.config_store = config_store
         self.platform = platform
         self.records = directory / "trash"
+        #: 后台运行的命令（POST /exec async=true）：job_id → {status, result}；只在内存里，节点重启即丢失
+        self.jobs: dict[str, dict[str, Any]] = {}
 
     def _allowed(self) -> None:
         if not self.config_store.node().get("remote_control"):
@@ -130,6 +133,30 @@ class Control:
             return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                     f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"]
         return [os.environ.get("SHELL") or "/bin/sh", "-lc", command]
+
+    def start(self, command: str, cwd: str = "", timeout: float = 120) -> dict[str, Any]:
+        """后台跑命令、立即返回 job_id，再用 job() 长等待取结果：不受网关单个请求约一分钟的限制。"""
+        self._allowed()
+        job_id = uuid.uuid4().hex
+        self.jobs[job_id] = {"job_id": job_id, "status": "running", "started_at": time.time()}
+
+        def work() -> None:
+            try:
+                result = {"status": "completed", **self.run(command, cwd, timeout)}
+            except (LingnetError, OSError) as exc:
+                result = {"status": "failed", "error": str(exc)}
+            self.jobs[job_id] = {**self.jobs[job_id], **result, "finished_at": time.time()}
+            # 只留最近的结果，避免常驻进程里越积越多
+            for stale in [key for key, job in self.jobs.items() if time.time() - job.get("finished_at", time.time()) > 3600]:
+                self.jobs.pop(stale, None)
+
+        threading.Thread(target=work, name=f"lingnet-exec-{job_id[:8]}", daemon=True).start()
+        return self.jobs[job_id]
+
+    def job(self, job_id: str) -> dict[str, Any]:
+        if job_id not in self.jobs:
+            raise LookupError("没有这个命令（可能节点重启过，结果已丢失）")
+        return self.jobs[job_id]
 
     def run(self, command: str, cwd: str = "", timeout: float = 120) -> dict[str, Any]:
         """用本机 shell（Windows 为 PowerShell）跑一条命令，等它结束；输出各取末尾 OUTPUT_MAX 字符。"""

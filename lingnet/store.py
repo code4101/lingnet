@@ -194,10 +194,13 @@ class Store:
 
     # ---------- 发出去的会话 ----------
 
-    def link(self, peer_id: str, local_ref: str, topic: str = "") -> str | None:
-        row = self._one("SELECT peer_session_id FROM links WHERE peer_id = ? AND local_ref = ? AND topic = ?",
+    def link(self, peer_id: str, local_ref: str, topic: str = "", max_idle: float | None = None) -> str | None:
+        """max_idle：上次联系超过这么多秒就不再接续（隔了很久多半是另一件事，接着用只会背着越来越长的上下文）。"""
+        row = self._one("SELECT peer_session_id, updated_at FROM links WHERE peer_id = ? AND local_ref = ? AND topic = ?",
                         peer_id, local_ref, topic)
-        return row["peer_session_id"] if row else None
+        if row is None or (max_idle is not None and time.time() - row["updated_at"] > max_idle):
+            return None
+        return row["peer_session_id"]
 
     def save_link(self, peer_id: str, local_ref: str, topic: str, peer_session_id: str) -> None:
         with self._connect() as db:

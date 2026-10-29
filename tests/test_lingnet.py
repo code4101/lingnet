@@ -1,4 +1,5 @@
 import json
+import sys
 import subprocess
 import time
 from pathlib import Path
@@ -610,6 +611,12 @@ def test_ask_peer_links_local_session_to_peer_session(tmp_path, monkeypatch):
     assert server.ask_peer("peer", "三")["session_id"] == "remote-1"
     assert server.ask_peer("peer", "重开", new=True)["session_id"] == "remote-5"
     assert server.ask_peer("peer", "接新的")["session_id"] == "remote-5"
+    # 默认话题隔了两小时以上再联系，开新会话；显式话题一直接续
+    import sqlite3
+    with sqlite3.connect(tmp_path / "lingnet.db") as db:
+        db.execute("UPDATE links SET updated_at = updated_at - 3 * 3600")
+    assert server.ask_peer("peer", "隔天")["session_id"] == "remote-7"
+    assert server.ask_peer("peer", "b 的事", topic="b")["session_id"] == "remote-3"
 
 
 def test_client_wait_uses_long_poll(monkeypatch):
@@ -652,7 +659,7 @@ def test_claude_runtime_streams_progress_and_reads_result(lingnet, monkeypatch):
     assert "stream-json" in seen["command"] and seen["idle"] == 600
     assert progress == ["Bash：git pull", "回复中"]
     assert result.text == "已更新" and result.thread_id == "cc-9"
-    assert result.usage == {"input_tokens": 3, "output_tokens": 2, "cost_usd": 0.02, "num_turns": 2}
+    assert result.usage == {"input_tokens": 3, "output_tokens": 2, "num_turns": 2}
 
 
 def test_turn_progress_updates_heartbeat_and_stage(client, lingnet, monkeypatch):
@@ -674,3 +681,14 @@ def test_turn_progress_updates_heartbeat_and_stage(client, lingnet, monkeypatch)
     lingnet.node.save_config({"enabled": True})
     client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request())
     assert stage == ["Claude Code · Bash：ls"]
+
+
+def test_background_exec_returns_job_then_long_polls(client, lingnet):
+    lingnet.node.save_config({"remote_control": True})
+    command = f'"{sys.executable}" -c "import time; time.sleep(1.5); print(42)"'
+    job = client.post("/api/lingnet/exec", headers=bearer(lingnet),
+                      json={"command": command, "timeout": 30, "background": True}).json()
+    assert job["status"] == "running"
+    done = client.get(f"/api/lingnet/exec/{job['job_id']}?wait=10", headers=bearer(lingnet)).json()
+    assert done["status"] == "completed" and done["exit_code"] == 0 and done["stdout"].strip() == "42"
+    assert client.get("/api/lingnet/exec/missing", headers=bearer(lingnet)).status_code == 404

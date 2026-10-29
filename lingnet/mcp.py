@@ -17,12 +17,14 @@ from typing import Any
 from lingnet.config import ConfigStore
 from lingnet.errors import LingnetError, PeerError
 from lingnet.messaging import Messenger
-from lingnet.peers import PeerClient
+from lingnet.peers import PeerClient, transient
 from lingnet.store import Store
 
 SERVER_INFO = {"name": "lingnet", "version": "0.1"}
 DEFAULT_PROTOCOL = "2025-06-18"
 TRACE_KEY = "_lingnet"
+#: 同一话题隔了这么久再联系就开新会话（话题名显式给出的不受限）
+LINK_IDLE_SECONDS = 2 * 3600
 
 TOOLS = [
     {
@@ -180,7 +182,7 @@ class Server:
             raise PeerError("不要把请求转回调用链的发起设备，直接在报告里说明需要它补充什么")
         store = self._store()
         if not session_id and not new and self.local_ref:
-            session_id = store.link(target["id"], self.local_ref, topic)
+            session_id = store.link(target["id"], self.local_ref, topic, None if topic else LINK_IDLE_SECONDS)
         node = self.config.node()
         body = {"requester": {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"],
                               "session": self.local_ref},
@@ -230,9 +232,22 @@ class Server:
         return self._transfer_view(self._messenger().fetch_file(peer, path, background=False))
 
     def run_command(self, peer: str, command: str, cwd: str = "", timeout: int = 120) -> Any:
+        """对端支持就后台跑、长等待取结果（不受网关一分钟限制）；旧对端仍同步请求。"""
         timeout = max(1, min(int(timeout), 3600))
-        return self._client(self.config.peer(peer)).request(
-            "POST", "/exec", {"command": command, "cwd": cwd, "timeout": timeout}, timeout=timeout + 30)
+        client = self._client(self.config.peer(peer))
+        body = {"command": command, "cwd": cwd, "timeout": timeout}
+        if "exec_jobs" not in (client.manifest().get("capabilities") or []):
+            return client.request("POST", "/exec", body, timeout=timeout + 30)
+        job = client.request("POST", "/exec", {**body, "background": True})
+        deadline = time.monotonic() + timeout + 120
+        while job.get("status") == "running" and time.monotonic() < deadline:
+            try:
+                job = client.request("GET", f"/exec/{job['job_id']}", params={"wait": 40}, timeout=70)
+            except PeerError as exc:
+                if not transient(exc):
+                    raise
+                time.sleep(3)
+        return job
 
     def delete_file(self, peer: str, path: str) -> Any:
         return self._client(self.config.peer(peer)).request("POST", "/files/delete", {"path": path}, timeout=600)

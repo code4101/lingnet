@@ -154,7 +154,7 @@ def render_turn(view: dict, data_dir: Path) -> str:
         total_in = (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + \
             (usage.get("cache_creation_input_tokens") or 0)
         head.append(f"输入 {compact(total_in)}（缓存 {compact(cached)}）输出 {compact(usage.get('output_tokens') or 0)}"
-                    + (f" ${usage['cost_usd']:.2f}" if usage.get("cost_usd") else ""))
+                    + (f" {usage['num_turns']} 步" if usage.get("num_turns") else ""))
     lines = ["[" + " · ".join(part for part in head if part) + "]"]
     if view.get("status") in ("pending", "running"):
         lines.append(f"仍在执行（{view.get('stage') or view['status']}）。接着等：python -m lingnet --data-dir {data_dir} "
