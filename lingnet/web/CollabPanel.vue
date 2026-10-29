@@ -131,7 +131,10 @@ defineExpose({ reload: async () => { peers.value = await api.listPeers() } })
             <button class="stop" title="强制打断这一轮" @click="cancel(turn)">停止</button>
           </div>
           <div v-else class="report" :class="turn.status">
-            <div class="summary">{{ turn.result_report.summary || turn.error_message }}</div>
+            <!-- 原话回复只显示全文；旧格式的结构化报告才有摘要和分项 -->
+            <div v-if="!turn.result_report.final_message || REPORT_LISTS.some(([key]) => key in turn.result_report)" class="summary">
+              {{ turn.result_report.summary || turn.error_message }}
+            </div>
             <template v-for="[key, label] in REPORT_LISTS" :key="key">
               <div v-if="turn.result_report[key]?.length" class="list-block">
                 <span class="label">{{ label }}</span>

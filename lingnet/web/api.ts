@@ -47,6 +47,7 @@ export interface Peer {
 export interface Report {
   status?: string; summary?: string; final_message?: string
   findings?: unknown[]; actions_taken?: unknown[]; not_verified?: unknown[]; suggested_next_steps?: unknown[]
+  usage?: Record<string, number>
 }
 export interface Turn {
   id: string; session_id: string; requester: { kind: string; id: string; display_name: string }
@@ -54,7 +55,7 @@ export interface Turn {
   result_report: Report; error_message: string | null; created_at: number; finished_at: number | null
 }
 export interface AgentSession {
-  id: string; peer_name: string; peer_device_id: string; requester_kind: string; title: string; status: string
+  id: string; peer_name: string; peer_device_id: string; peer_ref?: string; requester_kind: string; title: string; status: string
   created_at: number; updated_at: number; turns?: Turn[]
 }
 

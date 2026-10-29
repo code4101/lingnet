@@ -130,16 +130,24 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 | `GET /config` | 公开配置（`PUT` 一律 403，只能在本机配置页改） |
 | `POST /sessions` | 新会话并提交首轮，返回会话（含 `turns`） |
 | `POST /sessions/{id}/turns` | 同一会话追加一轮（运行时会话接续上下文） |
-| `GET /sessions`、`GET /sessions/{id}`、`GET /turns/{id}` | 列表、详情、轮询一轮的状态与报告 |
+| `GET /sessions`、`GET /sessions/{id}` | 列表、详情 |
+| `GET /turns/{id}[?wait=秒]` | 一轮的状态与回复；`wait`（≤45）挂到结束或超时再回，代替高频轮询 |
 
-请求体：`{requester: {kind, id, display_name}, request_type: ask|diagnose|delegate|repair, instruction, context, title?}`。
+请求体：`{requester: {kind, id, display_name, session?}, request_type: ask|diagnose|delegate|repair, instruction, context, title?}`。
+
+**会话对接**：首轮不带对方会话 id，对方建会话后回给你；`requester.session` 是请求方自己这边的会话 id，对方记在会话的 `peer_ref`。
+请求方按“本机会话 + 话题”记下对方会话 id（`links` 表），同一件事的后续消息自动接续对方同一个 Claude Code / Codex 会话，双方各自都能精确定位。
+本机会话取 `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`，或显式 `LINGNET_LOCAL_REF`；都没有时用调用链 id。
 可选 `runtime`（`claude-code` / `codex`）与 `model` 仅覆盖本轮，不修改节点默认值；省略时取节点默认值。
 指定不同运行时而省略模型时，使用该运行时自身默认模型，避免将 Claude 模型名传给 Codex。
 例如 `python -m lingnet --data-dir … ask CodeHub "修复本机 CC 配置并实测回报" --type repair --runtime codex`；MCP `ask_peer` 使用同名参数。
 本轮实际选择会保存并随轮次返回，排队后修改默认值不会改道；同一会话按运行时分别续接，未知归属的旧线程不强行续接。
 `manifest.capabilities` 中的 `runtime_selection` 表示支持本轮选择，`runtimes` 列出本机运行时与可用情况。
 客户端对旧端显式报升级要求，绝不静默退回默认运行时；部署时接收端也须升级。
-轮次异步执行，`result_report` 字段：`status, summary, findings[], actions_taken[], not_verified[], suggested_next_steps[], final_message`。
+**原话直通**：对方的原话直接作为接待方 AI 的用户消息（首轮前面加一行来源），不包工单、不要求固定格式；
+接待方 AI 的最后一条回复原样作为 `result_report.final_message`，`summary` 取首行，`usage` 记本轮 token 用量与费用。
+请求方要求特定格式（如微信中转要 JSON）时由指令自己说明，原样返回。旧节点回的结构化报告（`findings` 等字段）照常解析。
+`manifest.capabilities` 含 `native_reply`、`long_poll`。
 
 **调用链**：`context._lingnet = {trace_id, hops, origin}`。每转发一次 `hops + 1`；到 `MAX_HOPS`（3）的那一跳仍会处理但不再提供联系其他设备的工具，超过则拒绝；
 主体也不能把请求转回调用链的发起设备，防止互相回调成环。
@@ -176,7 +184,8 @@ python -m lingnet --data-dir <灵网数据目录> serve [--port 8790] [--no-v1-a
 python -m lingnet --data-dir … service install|status|restart [--now]|logs|uninstall
 python -m lingnet --data-dir … admin-token
 python -m lingnet --data-dir <宿主数据目录>/lingnet peers
-python -m lingnet --data-dir … ask <设备> "指令" [--type ask] [--session ID]
+python -m lingnet --data-dir … ask <设备> "指令" [--type ask] [--topic 话题] [--new] [--wait 900] [--json]
+python -m lingnet --data-dir … turn <设备> <轮次 ID> [--wait 秒]                     # 接着等没完成的一轮
 python -m lingnet --data-dir … check <设备>
 python -m lingnet --data-dir … add-peer --url URL --token-env 变量名 [--name 名称]   # 令牌只从环境变量读
 python -m lingnet --data-dir … resources <设备>                                      # 对端宿主资源（不含 Key）
@@ -194,6 +203,6 @@ uv run pytest
 
 1. 以独立服务装进 CodeYun（`--no-v1-alias`，与它的 device-agent 并存；Windows 托管用计划任务），补齐文件通道后替换。Codex 本机对话可改用 app-server，补上逐字输出与网页审批。
 2. 文件通道：`blobs` 上传下载（SHA-256 校验），报告带 `attachments`。
-3. 报告增加 `questions`，需要人或对端补充信息时挂起等待；事件推送（SSE）代替轮询。
+3. 回复增加 `questions`，需要人或对端补充信息时挂起等待；执行中插话（`claude -p` 只能取消后续接，需改常驻 stream-json 输入）。
 4. 主体的长期记忆与收件箱；秘书管家角色接入微信渠道。
 5. 一次粘贴完成双向配对。

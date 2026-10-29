@@ -10,7 +10,7 @@ from lingnet.config import ConfigStore, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
 from lingnet.mcp import Server
-from lingnet.node import MAX_HOPS, TRACE_KEY, parse_report
+from lingnet.node import MAX_HOPS, TRACE_KEY, parse_report, reply_report
 from lingnet.platform import GenericPlatform
 from lingnet.runtime import RunResult
 from lingnet.runtime.claude_code import ClaudeCodeRuntime
@@ -340,7 +340,7 @@ def test_mcp_server_tools(lingnet, monkeypatch):
     assert names == ["list_peers", "ask_peer", "get_turn", "cancel_turn", "send_message", "send_file", "fetch_file", "run_command", "delete_file"]
     result = server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                             "params": {"name": "ask_peer", "arguments": {"peer": "远端", "instruction": "在吗"}}})["result"]
-    assert json.loads(result["content"][0]["text"])["report"] == {"summary": "好了"}
+    assert json.loads(result["content"][0]["text"])["reply"] == "好了"
     assert sent[0]["context"][TRACE_KEY] == {"trace_id": "t", "hops": 2, "origin": "ln-origin"}
     missing = server.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
                              "params": {"name": "ask_peer", "arguments": {"peer": "不存在", "instruction": "x"}}})
@@ -532,3 +532,93 @@ def test_render_and_run_fill_placeholders(tmp_path):
     assert code == 0 and probe.exists()
     with pytest.raises(LingnetError):
         resources.render(Peer(), "{{resource:custom-demo.missing}}")
+
+
+def test_native_reply_passes_words_through(client, lingnet, monkeypatch):
+    """对方 AI 收到原话、回原话：不包 JSON 工单，也不要求 JSON 报告；用量记进报告。"""
+    calls = []
+
+    def fake_run(self, request):
+        calls.append(request)
+        return RunResult(text="## 磁盘还剩 120G\n\n详细：C 盘 80G。", thread_id="thread-9",
+                         usage={"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.01})
+
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", fake_run)
+    lingnet.node.save_config({"enabled": True})
+    body = request()
+    body["requester"]["session"] = "cc-local-1"
+    created = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=body).json()
+    assert created["peer_ref"] == "cc-local-1"
+    report = created["turns"][0]["result_report"]
+    assert report["final_message"] == "## 磁盘还剩 120G\n\n详细：C 盘 80G。" and report["summary"] == "磁盘还剩 120G"
+    assert report["usage"]["output_tokens"] == 5 and "findings" not in report
+    assert calls[0].prompt.endswith("对端：\n\n看看磁盘空间") and "{" not in calls[0].prompt
+    assert "JSON" not in calls[0].system_prompt
+    client.post(f"/api/lingnet/sessions/{created['id']}/turns", headers=bearer(lingnet),
+                json=request(instruction="内存呢", request_type="diagnose"))
+    assert calls[1].prompt == "对端（排查）：\n\n内存呢" and calls[1].resume == "thread-9"
+
+
+def test_reply_report_keeps_legacy_and_formatted_answers():
+    legacy = reply_report('{"status": "partial", "summary": "s", "not_verified": ["x"], "final_message": "全文"}')
+    assert legacy["status"] == "partial" and legacy["final_message"] == "全文" and legacy["not_verified"] == ["x"]
+    # 请求方指定 JSON 格式（如微信中转）时，原样作为 final_message
+    wechat = reply_report('{"action": "reply", "text": "好", "question_seqs": [1]}')
+    assert json.loads(wechat["final_message"])["action"] == "reply"
+    fenced = reply_report('```json\n{"action": "ignore", "text": "", "question_seqs": []}\n```')
+    assert json.loads(fenced["final_message"])["action"] == "ignore"
+    nested = reply_report('{"status": "completed", "final_message": {"action": "defer"}}')
+    assert json.loads(nested["final_message"]) == {"action": "defer"}
+    assert reply_report("")["summary"] == "（没有回复文字）"
+
+
+def test_get_turn_long_poll_returns_when_finished(client, lingnet):
+    lingnet.node.save_config({"enabled": True})
+    lingnet.node.start_turn = lambda turn_id: None  # 留在 pending
+    created = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request()).json()
+    turn_id = created["turns"][0]["id"]
+    started = time.monotonic()
+    assert client.get(f"/api/lingnet/turns/{turn_id}?wait=2", headers=bearer(lingnet)).json()["status"] == "pending"
+    assert time.monotonic() - started >= 1.5
+    lingnet.node.run_turn(turn_id)
+    started = time.monotonic()
+    assert client.get(f"/api/lingnet/turns/{turn_id}?wait=30", headers=bearer(lingnet)).json()["status"] == "completed"
+    assert time.monotonic() - started < 1
+
+
+def test_ask_peer_links_local_session_to_peer_session(tmp_path, monkeypatch):
+    """首轮不带对方 id，记下对方回的会话；同一本机会话+话题自动接续，换话题或 new 另开。"""
+    from lingnet.peers import PeerClient
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cc-1")
+    config = ConfigStore(tmp_path)
+    config.add_peer(url="https://peer.example", token="t", name="peer")
+    sent = []
+
+    def send(self, body, session_id=None):
+        sent.append((body, session_id))
+        return {"id": f"turn-{len(sent)}", "session_id": session_id or f"remote-{len(sent)}", "status": "completed",
+                "result_report": {"final_message": "ok"}}
+
+    monkeypatch.setattr(PeerClient, "send", send)
+    server = Server(tmp_path, {"trace_id": "t", "hops": 0, "origin": "me"})
+    assert server.ask_peer("peer", "一")["session_id"] == "remote-1"
+    assert sent[0][0]["requester"]["session"] == "cc-1" and sent[0][1] is None
+    assert server.ask_peer("peer", "二")["session_id"] == "remote-1"
+    assert server.ask_peer("peer", "另一件", topic="b")["session_id"] == "remote-3"
+    assert server.ask_peer("peer", "三")["session_id"] == "remote-1"
+    assert server.ask_peer("peer", "重开", new=True)["session_id"] == "remote-5"
+    assert server.ask_peer("peer", "接新的")["session_id"] == "remote-5"
+
+
+def test_client_wait_uses_long_poll(monkeypatch):
+    from lingnet.peers import PeerClient
+    client = PeerClient("https://peer", "t")
+    params = []
+
+    def fake_send(method, path, data, content_type, params_, timeout):
+        params.append((params_, timeout))
+        return b'{"id": "x", "status": "completed"}'
+
+    monkeypatch.setattr(client, "_send", fake_send)
+    assert client.wait({"id": "x", "status": "running"}, timeout=600)["status"] == "completed"
+    assert params == [({"wait": 40}, 70)]

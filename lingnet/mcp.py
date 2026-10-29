@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,9 @@ TOOLS = [
     },
     {
         "name": "ask_peer",
-        "description": "向另一台设备的 AI 主体发消息并等待它的执行报告。对方看不到你的上下文，指令要自成一体："
-                       "写清目标、具体路径、期望结果。追问时传 session_id 接续同一会话。",
+        "description": "向另一台设备的 AI 主体发消息并等待它的回复（对方 AI 的原话）。同一件事的后续消息自动接续对方的同一会话，"
+                       "对方记得前文，不用重复背景；另起一件并行的事时给 topic 起个名，想彻底重开传 new。"
+                       "首次联系时对方看不到你的上下文，要写清目标、具体路径、期望结果。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -40,7 +42,9 @@ TOOLS = [
                 "instruction": {"type": "string"},
                 "request_type": {"type": "string", "enum": ["ask", "diagnose", "delegate", "repair"],
                                  "description": "只读询问 ask，排查 diagnose，委托修改 delegate，修复 repair"},
-                "session_id": {"type": "string", "description": "接续已有会话时填写"},
+                "topic": {"type": "string", "description": "话题名：同一话题接续对方同一会话，不同话题各开一个，可并行"},
+                "new": {"type": "boolean", "description": "不接续，开新会话（之后该话题接续新会话）"},
+                "session_id": {"type": "string", "description": "直接指定对方的会话 id（一般不用，按话题自动接续）"},
                 "runtime": {"type": "string", "description": "仅本次使用的对端运行时，如 codex、claude-code；省略用对端默认值"},
                 "model": {"type": "string", "description": "仅本次使用的模型；切换运行时且省略时使用该运行时自身默认值"},
                 "wait_seconds": {"type": "integer", "description": "最多等待秒数，默认 600；超时后用 get_turn 继续查"},
@@ -50,10 +54,11 @@ TOOLS = [
     },
     {
         "name": "get_turn",
-        "description": "查询之前发给某台设备的一轮请求的状态与报告（不等待）。",
+        "description": "查询之前发给某台设备的一轮请求的状态与回复；给 wait_seconds 则等到它结束（最多该秒数）。",
         "inputSchema": {
             "type": "object",
-            "properties": {"peer": {"type": "string"}, "turn_id": {"type": "string"}},
+            "properties": {"peer": {"type": "string"}, "turn_id": {"type": "string"},
+                           "wait_seconds": {"type": "integer", "description": "最多等待秒数，默认 0 即只查不等"}},
             "required": ["peer", "turn_id"],
         },
     },
@@ -118,11 +123,39 @@ TOOLS = [
 ]
 
 
+def local_ref(trace: dict[str, Any]) -> str:
+    """本机这一方的会话 id：Claude Code / Codex 会话，或显式指定；都没有时用调用链 id（同一轮里的多次联系算一件事）。"""
+    return (os.environ.get("LINGNET_LOCAL_REF") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+            or os.environ.get("CODEX_THREAD_ID") or str(trace.get("trace_id") or ""))
+
+
+def turn_view(peer: str | None, turn: dict[str, Any], started: float | None = None) -> dict[str, Any]:
+    """给 AI 看的精简结果：对方原话放 reply；旧对端的结构化字段有内容才带上。"""
+    report = turn.get("result_report") or {}
+    view = {"peer": peer, "session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
+            "runtime": turn.get("runtime"), "model": turn.get("model")}
+    if turn.get("status") in ("pending", "running"):
+        view["stage"] = turn.get("stage_label")
+    else:
+        view["reply"] = report.get("final_message") or report.get("summary") or turn.get("error_message") or ""
+    for key in ("findings", "actions_taken", "not_verified", "suggested_next_steps"):
+        if report.get(key):
+            view[key] = report[key]
+    if report.get("usage"):
+        view["usage"] = report["usage"]
+    if turn.get("started_at") and turn.get("finished_at"):
+        view["seconds"] = round(turn["finished_at"] - turn["started_at"])
+    elif started is not None:
+        view["waited_seconds"] = round(time.monotonic() - started)
+    return view
+
+
 class Server:
     def __init__(self, data_dir: Path, trace: dict[str, Any]):
         self.data_dir = data_dir
         self.config = ConfigStore(data_dir)
         self.trace = trace
+        self.local_ref = local_ref(trace)
 
     def _client(self, peer: dict[str, Any]) -> PeerClient:
         # 跨设备任务要扛住对端重启和网络抖动，临时错误多重试一会儿
@@ -135,28 +168,41 @@ class Server:
                  "runtime": (p.get("manifest") or {}).get("configured_provider"), "notes": p.get("notes")}
                 for p in self.config.peers()]
 
+    def _store(self) -> Store:
+        return Store(self.data_dir / "lingnet.db")
+
     def ask_peer(self, peer: str, instruction: str, request_type: str = "ask", session_id: str | None = None,
-                 wait_seconds: int = 600, runtime: str | None = None, model: str | None = None) -> Any:
+                 wait_seconds: int = 600, runtime: str | None = None, model: str | None = None,
+                 topic: str = "", new: bool = False) -> Any:
+        """本机会话 + 话题 → 对方会话 id 记在 links 表：首轮不带 id，对方回的会话 id 记下，之后自动接续。"""
         target = self.config.peer(peer)
         if target.get("node_id") and target["node_id"] == self.trace.get("origin"):
             raise PeerError("不要把请求转回调用链的发起设备，直接在报告里说明需要它补充什么")
+        store = self._store()
+        if not session_id and not new and self.local_ref:
+            session_id = store.link(target["id"], self.local_ref, topic)
         node = self.config.node()
-        body = {"requester": {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"]},
+        body = {"requester": {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"],
+                              "session": self.local_ref},
                 "request_type": request_type, "instruction": instruction,
                 "context": {TRACE_KEY: {**self.trace, "hops": int(self.trace.get("hops") or 0) + 1}}}
         client = self._client(target)
         body.update({k: v for k, v in {"runtime": runtime, "model": model}.items() if v is not None})
+        started = time.monotonic()
         turn = client.send(body, session_id)
-        turn = client.wait(turn, timeout=max(10, min(int(wait_seconds), 1800)))
-        return {"peer": target.get("name"), "session_id": turn.get("session_id"), "turn_id": turn.get("id"),
-                "status": turn.get("status"), "runtime": turn.get("runtime"), "model": turn.get("model"),
-                "report": turn.get("result_report") or {}}
+        if self.local_ref and turn.get("session_id"):
+            store.save_link(target["id"], self.local_ref, topic, turn["session_id"])
+        if wait_seconds > 0:
+            turn = client.wait(turn, timeout=max(10, min(int(wait_seconds), 3600)))
+        return turn_view(target.get("name"), turn, started)
 
-    def get_turn(self, peer: str, turn_id: str) -> Any:
-        turn = self._client(self.config.peer(peer)).get_turn(turn_id)
-        return {"session_id": turn.get("session_id"), "turn_id": turn.get("id"), "status": turn.get("status"),
-                "runtime": turn.get("runtime"), "model": turn.get("model"),
-                "report": turn.get("result_report") or {}}
+    def get_turn(self, peer: str, turn_id: str, wait_seconds: int = 0) -> Any:
+        target = self.config.peer(peer)
+        client, started = self._client(target), time.monotonic()
+        turn = client.get_turn(turn_id)
+        if wait_seconds > 0:
+            turn = client.wait(turn, timeout=min(int(wait_seconds), 3600))
+        return turn_view(target.get("name"), turn, started)
 
     def cancel_turn(self, peer: str, turn_id: str) -> Any:
         turn = self._client(self.config.peer(peer)).cancel_turn(turn_id)

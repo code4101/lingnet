@@ -495,6 +495,8 @@ def reply_report(text: str, usage: dict[str, Any] | None = None) -> dict[str, An
     if isinstance(legacy, dict) and ("final_message" in legacy or "summary" in legacy):
         report = parse_report(text)
     else:
+        if isinstance(legacy, dict) and text.startswith("```"):  # 要求 JSON 的请求方直接 json.loads，去掉代码块
+            text = json.dumps(legacy, ensure_ascii=False)
         report = {"status": "completed", "summary": first_line(text), "final_message": text}
     if usage:
         report["usage"] = usage
@@ -517,6 +519,10 @@ def _json_object(text: str) -> Any:
         return None
 
 
+def as_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def parse_report(content: str) -> dict[str, Any]:
     text = content.strip()
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
@@ -532,7 +538,7 @@ def parse_report(content: str) -> dict[str, Any]:
     report = {
         "status": str(payload.get("status") or "completed"),
         "summary": str(payload.get("summary") or payload.get("final_message") or "").strip(),
-        "final_message": str(payload.get("final_message") or payload.get("summary") or "").strip(),
+        "final_message": as_text(payload.get("final_message") or payload.get("summary") or ""),
     }
     for key in REPORT_LIST_FIELDS:
         report[key] = payload.get(key) if isinstance(payload.get(key), list) else []

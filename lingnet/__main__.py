@@ -5,8 +5,12 @@ python -m lingnet --data-dir <灵网数据目录> service install|status|restart
 python -m lingnet --data-dir <灵网数据目录> admin-token                  # 本机管理口令（应急页面登录用）
 
 python -m lingnet --data-dir <灵网数据目录> peers
-python -m lingnet --data-dir <灵网数据目录> ask <设备> "指令" [--type ask] [--session ID] [--wait 900]
-python -m lingnet --data-dir <灵网数据目录> turn <设备> <轮次 ID>
+python -m lingnet --data-dir <灵网数据目录> ask <设备> "指令" [--type ask] [--topic 话题] [--new] [--wait 900] [--json]
+python -m lingnet --data-dir <灵网数据目录> turn <设备> <轮次 ID> [--wait 秒]
+
+ask 按“本机会话 + 话题”自动接续对方的同一会话（本机会话取 CLAUDE_CODE_SESSION_ID 等，或 LINGNET_LOCAL_REF），
+对方记得前文；并行的另一件事用 --topic 分开，--new 重开。输出首行是会话/轮次/耗时/用量，其后是对方 AI 的原话；
+--wait 0 只提交不等，超时未完成会给出继续等待的命令。
 python -m lingnet --data-dir <灵网数据目录> check <设备>
 python -m lingnet --data-dir <灵网数据目录> add-peer --url URL --token-env 变量名 [--name 名称]
 
@@ -44,13 +48,18 @@ def main() -> None:
     ask.add_argument("peer")
     ask.add_argument("instruction")
     ask.add_argument("--type", default="ask", choices=("ask", "diagnose", "delegate", "repair"))
-    ask.add_argument("--session")
-    ask.add_argument("--wait", type=int, default=900)
+    ask.add_argument("--session", help="直接指定对方会话 id（一般不用，按话题自动接续）")
+    ask.add_argument("--topic", default="", help="话题名：同一话题接续对方同一会话，不同话题各开一个")
+    ask.add_argument("--new", action="store_true", help="不接续，开新会话")
+    ask.add_argument("--wait", type=int, default=900, help="最多等待秒数，0 为只提交")
+    ask.add_argument("--json", action="store_true", help="输出完整 JSON")
     ask.add_argument("--runtime", help="仅本次指定对端运行时，如 codex、claude-code")
     ask.add_argument("--model", help="仅本次指定模型")
     turn = sub.add_parser("turn")
     turn.add_argument("peer")
     turn.add_argument("turn_id")
+    turn.add_argument("--wait", type=int, default=0, help="等到结束，最多该秒数")
+    turn.add_argument("--json", action="store_true")
     sub.add_parser("check").add_argument("peer")
     add = sub.add_parser("add-peer")
     add.add_argument("--url", required=True)
@@ -110,12 +119,16 @@ def main() -> None:
             result = server.list_peers()
         elif args.command == "ask":
             result = server.ask_peer(args.peer, args.instruction, args.type, args.session, args.wait,
-                                     runtime=args.runtime, model=args.model)
+                                     runtime=args.runtime, model=args.model, topic=args.topic, new=args.new)
+            if not args.json:
+                return print(render_turn(result, args.data_dir))
         elif args.command == "check":
             peer = check_peer(store, args.peer)
             result = {key: peer.get(key) for key in ("id", "name", "node_id", "status", "error", "manifest")}
         elif args.command == "turn":
-            result = server.get_turn(args.peer, args.turn_id)
+            result = server.get_turn(args.peer, args.turn_id, args.wait)
+            if not args.json:
+                return print(render_turn(result, args.data_dir))
         else:
             token = os.environ.get(args.token_env, "")
             peer = check_peer(store, store.add_peer(url=args.url, token=token, name=args.name)["id"])
@@ -123,6 +136,35 @@ def main() -> None:
     except (PeerError, LookupError, LingnetError) as exc:
         sys.exit(f"失败：{exc}")
     print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def compact(value: float) -> str:
+    return f"{value / 1000:.1f}k" if value >= 1000 else str(int(value))
+
+
+def render_turn(view: dict, data_dir: Path) -> str:
+    """首行：设备、会话、轮次、状态、耗时、用量；其后是对方原话。没结束时给出继续等待的命令。"""
+    head = [view.get("peer") or "", f"会话 {view.get('session_id')}", f"轮次 {view.get('turn_id')}", view.get("status") or ""]
+    if view.get("seconds") is not None:
+        head.append(f"{view['seconds']} 秒")
+    usage = view.get("usage") or {}
+    if usage:
+        cached = usage.get("cache_read_input_tokens") or usage.get("cached_input_tokens") or 0
+        total_in = (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + \
+            (usage.get("cache_creation_input_tokens") or 0)
+        head.append(f"输入 {compact(total_in)}（缓存 {compact(cached)}）输出 {compact(usage.get('output_tokens') or 0)}"
+                    + (f" ${usage['cost_usd']:.2f}" if usage.get("cost_usd") else ""))
+    lines = ["[" + " · ".join(part for part in head if part) + "]"]
+    if view.get("status") in ("pending", "running"):
+        lines.append(f"仍在执行（{view.get('stage') or view['status']}）。继续等：python -m lingnet --data-dir {data_dir} "
+                     f"turn {view.get('peer')} {view.get('turn_id')} --wait 900")
+    else:
+        lines.append(view.get("reply") or "")
+    for key, label in (("findings", "发现"), ("actions_taken", "已执行"), ("not_verified", "未核实"),
+                       ("suggested_next_steps", "建议下一步")):
+        if view.get(key):
+            lines.append(f"{label}：" + "；".join(str(item) for item in view[key]))
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
