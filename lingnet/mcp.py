@@ -47,7 +47,7 @@ TOOLS = [
                 "session_id": {"type": "string", "description": "直接指定对方的会话 id（一般不用，按话题自动接续）"},
                 "runtime": {"type": "string", "description": "仅本次使用的对端运行时，如 codex、claude-code；省略用对端默认值"},
                 "model": {"type": "string", "description": "仅本次使用的模型；切换运行时且省略时使用该运行时自身默认值"},
-                "wait_seconds": {"type": "integer", "description": "最多等待秒数，默认 600；超时后用 get_turn 继续查"},
+                "wait_seconds": {"type": "integer", "description": "这次最多等多少秒，默认 600；0 只提交不等。没等到也不影响对方继续执行，用 get_turn 接着等"},
             },
             "required": ["peer", "instruction"],
         },
@@ -172,7 +172,7 @@ class Server:
         return Store(self.data_dir / "lingnet.db")
 
     def ask_peer(self, peer: str, instruction: str, request_type: str = "ask", session_id: str | None = None,
-                 wait_seconds: int = 600, runtime: str | None = None, model: str | None = None,
+                 wait_seconds: int | None = 600, runtime: str | None = None, model: str | None = None,
                  topic: str = "", new: bool = False) -> Any:
         """本机会话 + 话题 → 对方会话 id 记在 links 表：首轮不带 id，对方回的会话 id 记下，之后自动接续。"""
         target = self.config.peer(peer)
@@ -192,16 +192,16 @@ class Server:
         turn = client.send(body, session_id)
         if self.local_ref and turn.get("session_id"):
             store.save_link(target["id"], self.local_ref, topic, turn["session_id"])
-        if wait_seconds > 0:
-            turn = client.wait(turn, timeout=max(10, min(int(wait_seconds), 3600)))
+        if wait_seconds is None or wait_seconds > 0:
+            turn = client.wait(turn, timeout=None if wait_seconds is None else int(wait_seconds))
         return turn_view(target.get("name"), turn, started)
 
-    def get_turn(self, peer: str, turn_id: str, wait_seconds: int = 0) -> Any:
+    def get_turn(self, peer: str, turn_id: str, wait_seconds: int | None = 0) -> Any:
         target = self.config.peer(peer)
         client, started = self._client(target), time.monotonic()
         turn = client.get_turn(turn_id)
-        if wait_seconds > 0:
-            turn = client.wait(turn, timeout=min(int(wait_seconds), 3600))
+        if wait_seconds is None or wait_seconds > 0:
+            turn = client.wait(turn, timeout=None if wait_seconds is None else int(wait_seconds))
         return turn_view(target.get("name"), turn, started)
 
     def cancel_turn(self, peer: str, turn_id: str) -> Any:

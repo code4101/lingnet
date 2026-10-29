@@ -219,9 +219,9 @@ defineExpose({ reload: load })
           </el-form-item>
           <el-form-item label="模型"><el-input v-model="form.model" placeholder="留空用默认模型" /></el-form-item>
           <el-form-item label="工作目录"><el-input v-model="form.cwd" /></el-form-item>
-          <el-form-item label="单轮时限">
-            <el-input-number v-model="form.timeout_seconds" :min="30" :max="3600" :step="60" />
-            <span class="hint">秒</span>
+          <el-form-item label="无输出判卡死">
+            <el-input-number v-model="form.timeout_seconds" :min="60" :max="7200" :step="60" />
+            <span class="hint">秒（一直有输出就一直跑）</span>
           </el-form-item>
         </div>
         <el-form-item label="设备职责"><el-input v-model="form.device_role" placeholder="这台设备是做什么的" /></el-form-item>

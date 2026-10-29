@@ -16,8 +16,10 @@ if TYPE_CHECKING:
     from lingnet.config import ConfigStore
 
 TERMINAL_STATUSES = ("completed", "failed")
-#: 长等待每次挂多久（对端上限 45 秒，留在网关一分钟超时以内）
+#: 长等待每次挂多久：网关（code4101 的 nginx）单个请求约一分钟断开，所以每次挂 40 秒、结束即回，接着再挂，总等待不受限。
 LONG_POLL_SECONDS = 40
+#: 等待中对端持续连不上多久才放弃（对端在跑的轮次不受影响，之后可接着查）
+UNREACHABLE_SECONDS = 1800
 # 断连、网关错误、对端重启中：可以重试；4xx 等是确定的失败，不重试
 TRANSIENT_STATUSES = (502, 503, 504)
 # 对端直连，不走本机系统代理：本机代理转发 code4101.com 时 TLS 握手会超时
@@ -117,15 +119,19 @@ class PeerClient:
             return self.request("POST", f"/sessions/{session_id}/turns", body, retry=True)
         return self.request("POST", "/sessions", body, retry=True)["turns"][0]
 
-    def wait(self, turn: dict[str, Any], *, timeout: float, interval: float = 3) -> dict[str, Any]:
-        """等到结束或超时：用长等待，结束即返回；中途断线不放弃，到 timeout 前一直接着查（对端重启后会自动续跑这一轮）。"""
-        deadline = time.monotonic() + timeout
-        while turn.get("status") not in TERMINAL_STATUSES and time.monotonic() < deadline:
+    def wait(self, turn: dict[str, Any], *, timeout: float | None = None, interval: float = 3) -> dict[str, Any]:
+        """等到这一轮结束：一次次长等待接起来，timeout=None 不限时（对端连续无输出会自己判卡死结束这一轮）；
+        中途断线不放弃，对端重启后会自动续跑这一轮；只有对端持续连不上 UNREACHABLE_SECONDS 才抛错。"""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        reached = time.monotonic()
+        while turn.get("status") not in TERMINAL_STATUSES and (deadline is None or time.monotonic() < deadline):
             started = time.monotonic()
+            hold = LONG_POLL_SECONDS if deadline is None else min(LONG_POLL_SECONDS, max(1, deadline - started))
             try:
-                turn = self.get_turn(turn["id"], wait=min(LONG_POLL_SECONDS, max(1, deadline - started)))
+                turn = self.get_turn(turn["id"], wait=hold)
+                reached = time.monotonic()
             except PeerError as exc:
-                if not transient(exc):
+                if not transient(exc) or time.monotonic() - reached > UNREACHABLE_SECONDS:
                     raise
             # 旧对端不认 wait、立即返回，或刚断线：按间隔再查，不空转
             if turn.get("status") not in TERMINAL_STATUSES and time.monotonic() - started < interval:

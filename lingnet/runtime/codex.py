@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .base import RunRequest, RunResult, Runtime, RuntimeError_
+from .base import RunRequest, RunResult, Runtime, RuntimeError_, describe_tool
 
 SANDBOX_BY_PERMISSION = {"default": "read-only", "plan": "read-only", "acceptEdits": "workspace-write",
                          "bypassPermissions": "danger-full-access"}
@@ -66,11 +66,26 @@ class CodexRuntime(Runtime):
         command = codex_command(executable, sandbox=SANDBOX_BY_PERMISSION.get(request.permission_mode, "read-only"),
                                 resume=request.resume, model=request.model, mcp_servers=request.mcp_servers,
                                 extra_config={"developer_instructions": request.system_prompt})
+        def on_line(line: str) -> None:
+            if not request.progress:
+                return
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                return
+            item = event.get("item") or {}
+            if event.get("type") == "item.started" and item.get("type") == "command_execution":
+                request.progress(describe_tool("命令", {"command": item.get("command")}))
+            elif event.get("type") == "item.started" and item.get("type") in ("file_change", "mcp_tool_call", "web_search"):
+                request.progress(describe_tool(item.get("tool") or item["type"], item.get("arguments") or item))
+            elif event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                request.progress("回复中")
+
         try:
             proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=codex_env(executable),
-                                     timeout=request.timeout, cancel=request.cancel)
+                                     cancel=request.cancel, on_line=on_line, idle_timeout=request.idle_timeout)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError_(f"Codex 超时（{int(request.timeout)} 秒）") from exc
+            raise RuntimeError_(f"Codex 连续 {int(request.idle_timeout)} 秒没有任何输出，判定卡住已结束") from exc
         thread_id, messages, errors, usage = None, [], [], {}
         for line in proc.stdout.splitlines():
             try:

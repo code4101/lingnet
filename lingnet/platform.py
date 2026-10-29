@@ -14,7 +14,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 class Cancelled(Exception):
@@ -56,9 +56,16 @@ class Platform(ABC):
 
     def run(self, command: list[str], *, input: str | None = None, cwd: Path | str | None = None,
             env: dict[str, str] | None = None, timeout: float | None = None,
-            cancel: threading.Event | None = None) -> subprocess.CompletedProcess:
+            cancel: threading.Event | None = None, on_line: Callable[[str], None] | None = None,
+            idle_timeout: float | None = None) -> subprocess.CompletedProcess:
         """跑完一个子进程（UTF-8 收发）；超时或 cancel 被置位时先结束整棵进程树，
-        再分别抛 subprocess.TimeoutExpired / Cancelled。"""
+        再分别抛 subprocess.TimeoutExpired / Cancelled。
+
+        on_line：逐行读 stdout 并回调（流式输出的 AI 运行时用来报进度）；idle_timeout：连续这么久没有新输出才算卡死，
+        一直有输出就一直跑。timeout 是总时长上限，None 不限。"""
+        if on_line is not None:
+            return self._run_streaming(command, input=input, cwd=cwd, env=env, timeout=timeout, cancel=cancel,
+                                       on_line=on_line, idle_timeout=idle_timeout)
         command = self.resolve_command(command)
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -83,6 +90,59 @@ class Platform(ABC):
                         raise subprocess.TimeoutExpired(command, timeout) from None
                     raise Cancelled("已取消") from None
         return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+    def _run_streaming(self, command: list[str], *, input: str | None, cwd: Path | str | None,
+                       env: dict[str, str] | None, timeout: float | None, cancel: threading.Event | None,
+                       on_line: Callable[[str], None], idle_timeout: float | None) -> subprocess.CompletedProcess:
+        command = self.resolve_command(command)
+        proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                **self.popen_kwargs())
+        lines: list[str] = []
+        errors: list[str] = []
+        last_output = [time.monotonic()]
+
+        def feed() -> None:
+            try:
+                proc.stdin.write(input)
+                proc.stdin.close()
+            except OSError:
+                pass
+
+        def read_stdout() -> None:
+            for line in proc.stdout:
+                last_output[0] = time.monotonic()
+                lines.append(line)
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001  进度回调出错不影响子进程
+                    pass
+
+        def read_stderr() -> None:
+            for line in proc.stderr:
+                errors.append(line)
+
+        readers = [threading.Thread(target=fn, daemon=True) for fn in (read_stdout, read_stderr)]
+        if input is not None:
+            readers.append(threading.Thread(target=feed, daemon=True))
+        for thread in readers:
+            thread.start()
+        started = time.monotonic()
+        while proc.poll() is None:
+            time.sleep(0.5)
+            now = time.monotonic()
+            expired = (timeout is not None and now - started >= timeout) or \
+                (idle_timeout is not None and now - last_output[0] >= idle_timeout)
+            if expired or (cancel and cancel.is_set()):
+                self.kill_tree(proc.pid)
+                proc.kill()
+                proc.wait()
+                if expired:
+                    raise subprocess.TimeoutExpired(command, idle_timeout if idle_timeout is not None else timeout) from None
+                raise Cancelled("已取消") from None
+        for thread in readers[:2]:
+            thread.join(timeout=5)
+        return subprocess.CompletedProcess(command, proc.returncode, "".join(lines), "".join(errors))
 
 
 class GenericPlatform(Platform):

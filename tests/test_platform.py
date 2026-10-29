@@ -65,3 +65,22 @@ def test_run_cancel_kills_child_processes(tmp_path):
     with pytest.raises(ProcessLookupError):
         import os
         os.kill(child, 0)
+
+
+def test_streaming_run_keeps_going_while_output_continues():
+    """一直有输出就一直跑：总时长超过无输出时限也不截断，每行都回调。"""
+    code = "import time\nfor i in range(5):\n    print(i, flush=True); time.sleep(0.6)"
+    lines = []
+    started = time.monotonic()
+    proc = GenericPlatform().run([sys.executable, "-c", code], input="", on_line=lines.append, idle_timeout=1.5)
+    assert time.monotonic() - started > 2.5 and proc.returncode == 0
+    assert [line.strip() for line in lines] == ["0", "1", "2", "3", "4"] and proc.stdout.split() == ["0", "1", "2", "3", "4"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="用 POSIX 进程组验证")
+def test_streaming_run_kills_after_silence():
+    code = "import time\nprint('start', flush=True)\ntime.sleep(30)"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        GenericPlatform().run([sys.executable, "-c", code], on_line=lambda line: None, idle_timeout=1.5)
+    assert time.monotonic() - started < 5

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .base import RunRequest, RunResult, Runtime, RuntimeError_
+from .base import RunRequest, RunResult, Runtime, RuntimeError_, describe_tool
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -30,7 +30,8 @@ class ClaudeCodeRuntime(Runtime):
         with tempfile.TemporaryDirectory(prefix="lingnet-") as tmp:
             system_file = Path(tmp) / "system.md"
             system_file.write_text(request.system_prompt, encoding="utf-8")
-            command = [executable, "-p", "--output-format", "json", "--permission-mode", request.permission_mode,
+            # 流式输出：每个事件都算“还活着”，只有长时间没有事件才判卡死；结果在最后的 result 事件里。
+            command = [executable, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", request.permission_mode,
                        "--append-system-prompt-file", str(system_file)]
             if request.mcp_servers:
                 mcp_file = Path(tmp) / "mcp.json"
@@ -42,16 +43,31 @@ class ClaudeCodeRuntime(Runtime):
                 command += ["--resume", request.resume]
             if request.model:
                 command += ["--model", request.model]
+            events: list[dict] = []
+
+            def on_line(line: str) -> None:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    return
+                if event.get("type") == "result":
+                    events.append(event)
+                if request.progress and event.get("type") == "assistant":
+                    for block in (event.get("message") or {}).get("content") or []:
+                        if block.get("type") == "tool_use":
+                            request.progress(describe_tool(block.get("name") or "工具", block.get("input")))
+                        elif block.get("type") == "text":
+                            request.progress("回复中")
+
             try:
-                proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=env, timeout=request.timeout,
-                                         cancel=request.cancel)
+                proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=env, cancel=request.cancel,
+                                         on_line=on_line, idle_timeout=request.idle_timeout)
             except subprocess.TimeoutExpired as exc:
-                raise RuntimeError_(f"Claude Code 超时（{int(request.timeout)} 秒）") from exc
-        try:
-            payload = json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
+                raise RuntimeError_(f"Claude Code 连续 {int(request.idle_timeout)} 秒没有任何输出，判定卡住已结束") from exc
+        if not events:
             detail = (proc.stderr or proc.stdout).strip()[-500:]
-            raise RuntimeError_(f"Claude Code 输出无法解析（退出码 {proc.returncode}）：{detail}") from exc
+            raise RuntimeError_(f"Claude Code 没有返回结果（退出码 {proc.returncode}）：{detail}")
+        payload = events[-1]
         if payload.get("is_error"):
             raise RuntimeError_(f"Claude Code 执行出错：{str(payload.get('result') or payload.get('subtype'))[:500]}")
         usage = {key: value for key, value in (payload.get("usage") or {}).items() if key in USAGE_KEYS}

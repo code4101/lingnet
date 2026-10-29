@@ -89,8 +89,8 @@ class Node:
                 raise LingnetError(f"收件目录不可用：{exc}") from exc
         if key == "public_url":
             return normalize_url(value) if str(value).strip() else ""
-        if key == "timeout_seconds":
-            return max(30, min(int(value), 3600))
+        if key == "timeout_seconds":  # 连续无输出多久判卡死，不是总时长
+            return max(60, min(int(value), 7200))
         return value
 
     def save_config(self, changes: dict[str, Any]) -> dict[str, Any]:
@@ -402,12 +402,13 @@ class Node:
                     prompt=self.build_prompt(session, turn, resumed=bool(resume)),
                     system_prompt=self.build_system_prompt(config),
                     cwd=Path(config["cwd"]).expanduser(),
-                    timeout=float(config["timeout_seconds"]),
+                    idle_timeout=float(config["timeout_seconds"]),
                     resume=resume,
                     permission_mode=config["permission_mode"],
                     model=selection["model"],
                     mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
                     cancel=cancel,
+                    progress=self._progress_reporter(turn_id, runtime.label),
                 ))
                 if result.thread_id:
                     threads[runtime.id] = result.thread_id
@@ -423,6 +424,19 @@ class Node:
         finished = self.get_turn(turn_id)
         self._notify(finished)
         return finished
+
+    def _progress_reporter(self, turn_id: str, label: str):
+        """AI 每做一步就刷新心跳和“正在做什么”；同一句话 10 秒内不重复写库。"""
+        last = {"text": "", "at": 0.0}
+
+        def report(text: str) -> None:
+            now = time.time()
+            if text == last["text"] and now - last["at"] < 10:
+                return
+            last.update(text=text, at=now)
+            self.store.update_turn(turn_id, heartbeat_at=now, stage_label=f"{label} · {text}"[:200])
+
+        return report
 
     def _notify(self, turn: dict[str, Any]) -> None:
         requester = turn["requester"] or {}

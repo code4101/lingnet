@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from lingnet.platform import Platform
 
@@ -20,7 +20,8 @@ class RunRequest:
     prompt: str
     system_prompt: str
     cwd: Path
-    timeout: float
+    #: 连续这么久没有任何输出（AI 不再产生事件）才算卡死并结束；一直有输出就一直跑。
+    idle_timeout: float
     #: 运行时自己的会话/线程 id，传入则接续上一轮上下文。
     resume: str | None = None
     permission_mode: str = "bypassPermissions"
@@ -29,6 +30,8 @@ class RunRequest:
     mcp_servers: dict[str, Any] = field(default_factory=dict)
     #: 置位即强制结束本轮（连同子进程树），run() 抛 Cancelled。
     cancel: threading.Event | None = None
+    #: 进度回调：AI 每做一步（调用工具、开始回复）报一句简短描述，用于心跳和显示当前在做什么。
+    progress: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -37,6 +40,15 @@ class RunResult:
     thread_id: str | None
     #: 本轮用量：input_tokens、output_tokens、cache_read_input_tokens、cache_creation_input_tokens、cost_usd、num_turns 等，运行时有什么报什么。
     usage: dict[str, Any] = field(default_factory=dict)
+
+
+def describe_tool(name: str, arguments: Any) -> str:
+    """把一次工具调用压成一句进度：工具名加命令或路径的开头。"""
+    arguments = arguments if isinstance(arguments, dict) else {}
+    detail = next((str(arguments[key]) for key in ("command", "file_path", "path", "pattern", "url", "description")
+                   if arguments.get(key)), "")
+    detail = " ".join(detail.split())
+    return f"{name}：{detail[:80]}" if detail else name
 
 
 class Runtime(ABC):

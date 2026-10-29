@@ -1,5 +1,7 @@
 import json
+import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, Header, HTTPException
@@ -622,3 +624,53 @@ def test_client_wait_uses_long_poll(monkeypatch):
     monkeypatch.setattr(client, "_send", fake_send)
     assert client.wait({"id": "x", "status": "running"}, timeout=600)["status"] == "completed"
     assert params == [({"wait": 40}, 70)]
+
+
+def test_claude_runtime_streams_progress_and_reads_result(lingnet, monkeypatch):
+    """stream-json：工具调用报进度（刷新心跳和当前在做什么），最后的 result 事件给回复、会话 id 和用量。"""
+    from lingnet.runtime import RunRequest
+    from lingnet.runtime.claude_code import ClaudeCodeRuntime as Runtime
+    monkeypatch.undo()  # 用真的 ClaudeCodeRuntime.run，只替换子进程
+    events = [{"type": "system"},
+              {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git  pull"}}]}},
+              {"type": "assistant", "message": {"content": [{"type": "text", "text": "好了"}]}},
+              {"type": "result", "result": "已更新", "session_id": "cc-9", "usage": {"input_tokens": 3, "output_tokens": 2},
+               "total_cost_usd": 0.02, "num_turns": 2}]
+    seen = {}
+
+    def fake_run(command, *, on_line, idle_timeout, **kwargs):
+        seen.update(command=command, idle=idle_timeout)
+        for event in events:
+            on_line(json.dumps(event) + "\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    platform = QuietPlatform()
+    monkeypatch.setattr(platform, "run", fake_run)
+    progress = []
+    result = Runtime(platform).run(RunRequest(prompt="x", system_prompt="s", cwd=Path("."), idle_timeout=600,
+                                              progress=progress.append))
+    assert "stream-json" in seen["command"] and seen["idle"] == 600
+    assert progress == ["Bash：git pull", "回复中"]
+    assert result.text == "已更新" and result.thread_id == "cc-9"
+    assert result.usage == {"input_tokens": 3, "output_tokens": 2, "cost_usd": 0.02, "num_turns": 2}
+
+
+def test_turn_progress_updates_heartbeat_and_stage(client, lingnet, monkeypatch):
+    def fake_run(self, request):
+        request.progress("Bash：ls")
+        stage.append(lingnet.node.store.get_turn(turn_ids[-1])["stage_label"] if turn_ids else None)
+        return RunResult(text="ok", thread_id="t")
+
+    stage, turn_ids = [], []
+    original = lingnet.node.store.create_turn
+
+    def create_turn(**fields):
+        turn = original(**fields)
+        turn_ids.append(turn["id"])
+        return turn
+
+    monkeypatch.setattr(lingnet.node.store, "create_turn", create_turn)
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", fake_run)
+    lingnet.node.save_config({"enabled": True})
+    client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request())
+    assert stage == ["Claude Code · Bash：ls"]

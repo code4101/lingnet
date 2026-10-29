@@ -131,7 +131,7 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 | `POST /sessions` | 新会话并提交首轮，返回会话（含 `turns`） |
 | `POST /sessions/{id}/turns` | 同一会话追加一轮（运行时会话接续上下文） |
 | `GET /sessions`、`GET /sessions/{id}` | 列表、详情 |
-| `GET /turns/{id}[?wait=秒]` | 一轮的状态与回复；`wait`（≤45）挂到结束或超时再回，代替高频轮询 |
+| `GET /turns/{id}[?wait=秒]` | 一轮的状态与回复；`wait`（≤45）挂到结束或超时再回。网关单个请求约一分钟断开，客户端一次次续上，总等待不限 |
 
 请求体：`{requester: {kind, id, display_name, session?}, request_type: ask|diagnose|delegate|repair, instruction, context, title?}`。
 
@@ -148,6 +148,9 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 接待方 AI 的最后一条回复原样作为 `result_report.final_message`，`summary` 取首行，`usage` 记本轮 token 用量与费用。
 请求方要求特定格式（如微信中转要 JSON）时由指令自己说明，原样返回。旧节点回的结构化报告（`findings` 等字段）照常解析。
 `manifest.capabilities` 含 `native_reply`、`long_poll`。
+
+**不截断**：接待方用流式输出跑 AI（Claude Code `stream-json`、Codex `--json`），每个事件都刷新心跳，并把当前一步写进 `stage_label`（如 `Claude Code · Bash：git pull`）；
+一轮没有总时长限制，连续无输出超过 `timeout_seconds`（默认 900，配置页“无输出判卡死”）才结束。
 
 **调用链**：`context._lingnet = {trace_id, hops, origin}`。每转发一次 `hops + 1`；到 `MAX_HOPS`（3）的那一跳仍会处理但不再提供联系其他设备的工具，超过则拒绝；
 主体也不能把请求转回调用链的发起设备，防止互相回调成环。
