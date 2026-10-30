@@ -126,6 +126,11 @@ class TerminalKey(BaseModel):
     key: str
 
 
+class TerminalCreate(BaseModel):
+    #: 第一个问题，格式同 TerminalInput.parts
+    parts: list[dict[str, str]] = Field(default_factory=list)
+
+
 class Attachment(BaseModel):
     path: str
     name: str = ""
@@ -552,9 +557,13 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def list_terminals():
         return {"available": terminals.available(), "items": terminals.list()}
 
+    @router.post("/terminals")
+    def create_terminal(payload: TerminalCreate):
+        return _call(terminals.create, payload.parts)
+
     @router.get("/terminals/{session_id}/items")
-    def terminal_items(session_id: str, after: Optional[int] = Query(None, ge=0)):
-        return _call(terminals.items, session_id, after)
+    def terminal_items(session_id: str, after: Optional[int] = Query(None, ge=0), before: Optional[int] = Query(None, ge=0)):
+        return _call(terminals.items, session_id, after, before)
 
     @router.get("/terminals/{session_id}/screen")
     def terminal_screen(session_id: str):

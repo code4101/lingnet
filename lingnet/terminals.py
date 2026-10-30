@@ -16,7 +16,6 @@ import html
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -86,23 +85,19 @@ with timeout of 5 seconds
 end timeout
 return out
 """
-# 新建会话：在最前面的 iTerm2 窗口里开新标签（没有窗口就开新窗口）执行命令，不把 iTerm2 切到前台。
+# 新建会话：在最前面的 iTerm2 窗口里按默认配置开新标签（配置里自己会启动 claude），不把 iTerm2 切到前台。
 NEW_SCRIPT = """
-on run argv
-  with timeout of 8 seconds
-    tell application "iTerm2"
-      if (count of windows) is 0 then
-        set s to current session of (create window with default profile)
-      else
-        tell current window to set s to current session of (create tab with default profile)
-      end if
-      tell s to write text (item 1 of argv)
-      return unique id of s
-    end tell
-  end timeout
-end run
+with timeout of 8 seconds
+  tell application "iTerm2"
+    if (count of windows) is 0 then
+      return unique id of current session of (create window with default profile)
+    end if
+    tell current window to return unique id of current session of (create tab with default profile)
+  end tell
+end timeout
 """
-
+#: 新会话等 Claude Code 启动登记的最长时间（秒）
+NEW_WAIT = 40
 
 def _tab_title(name: str) -> str:
     """iTerm2 标签标题「✳ hf 采集 (claude)」去掉前面的状态符号和末尾的「(claude)」。"""
@@ -111,6 +106,8 @@ def _tab_title(name: str) -> str:
 
 
 ORDER_TTL = 5.0
+#: 还没起名的新标签标题，用 Claude Code 自己登记的名字
+GENERIC_TITLES = {"", "Chat", "Claude Code"}
 
 
 def _alive(pid: int) -> bool:
@@ -285,9 +282,11 @@ class Terminals:
             titles = dict(tabs)
             for item in items:
                 uuid = iterm.get(item["pid"], "")
-                live = uuid in order  # 进程还在但标签已关掉的，不算在终端里
+                # 标签已关掉的、程序拉起的（sdk-cli，会从父进程继承 ITERM_SESSION_ID），都不算在终端里
+                live = uuid in order and item["entrypoint"] in ("cli", "")
                 item.update(iterm=uuid if live else "", control="iterm" if live else "", background=not live)
-                item["name"] = _tab_title(titles.get(uuid, "")) or item["name"]
+                title = _tab_title(titles.get(uuid, ""))
+                item["name"] = title if title not in GENERIC_TITLES else item["name"] or title
             return sorted(items, key=lambda item: (order.get(item["iterm"], len(order)), item["started_at"]))
         for item in items:
             item["control"] = "console" if item["entrypoint"] == "cli" else ""
@@ -326,23 +325,32 @@ class Terminals:
             self._paths[session_id] = path
         return path
 
-    def create(self, cwd: str, name: str = "") -> None:
-        """在终端里新开一个 Claude Code 会话：macOS 是 iTerm2 新标签，Windows 是新控制台窗口。
-        新会话几秒后出现在 list() 里（Claude Code 启动后自己登记）。"""
-        folder = Path(cwd).expanduser()
-        if not folder.is_dir():
-            raise LingnetError(f"目录不存在：{cwd}")
-        args = ["claude", *(["-n", name.strip()] if name.strip() else [])]
+    def create(self, parts: list[dict[str, str]]) -> dict[str, Any]:
+        """新开一个 Claude Code 会话并把第一个问题发进去：macOS 是 iTerm2 按默认配置开的新标签，
+        Windows 是在用户目录开新控制台窗口。等它启动登记好再发，返回这个会话。"""
+        known = {item["pid"] for item in self.list()}
         if self.platform == "darwin":
-            command = f"cd {shlex.quote(str(folder))} && {shlex.join(args)}"
-            self._osascript(NEW_SCRIPT, [command])
+            uuid = self._osascript(NEW_SCRIPT, [])
+            match = lambda item: item["iterm"] == uuid
         elif self.platform == "win32":
             exe = shutil.which("claude")
             if not exe:
                 raise LingnetError("这台机器上找不到 claude 命令")
-            subprocess.Popen([exe, *args[1:]], cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            subprocess.Popen([exe], cwd=Path.home(), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            match = lambda item: item["pid"] not in known and item["control"] == "console"
         else:
             raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
+        deadline = time.monotonic() + NEW_WAIT
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            self._order = (0.0, self._order[1])  # 新标签要马上出现在顺序里
+            found = next((item for item in self.list() if match(item)), None)
+            if found:
+                time.sleep(1.5)  # 登记后界面还要一会儿才能接收输入
+                if parts:
+                    self.send(found["session_id"], parts)
+                return found
+        raise LingnetError("新会话开好了，但 Claude Code 没有按时启动；请到终端里看一下")
 
     # ---------- 内容 ----------
 

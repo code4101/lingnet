@@ -84,6 +84,10 @@ def test_order_follows_iterm_tabs_and_windows_console(claude_dir, monkeypatch):
     monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [(f"UUID-{first}", "")])
     items = Terminals(claude_dir, platform="darwin").list()
     assert [(i["session_id"], i["control"], i["background"]) for i in items] == [("s-a", "iterm", False), ("s-b", "", True)]
+    # 程序拉起的 claude -p 继承了标签的 ITERM_SESSION_ID，也算后台
+    register(claude_dir, first, "s-a", startedAt=1, entrypoint="sdk-cli")
+    items = Terminals(claude_dir, platform="darwin").list()
+    assert [(i["session_id"], i["background"]) for i in items] == [("s-a", True), ("s-b", True)]
     # Windows：终端里开的（cli）在前、能操作，程序拉起的排后、只能看；各自按开启先后
     items = Terminals(claude_dir, platform="win32").list()
     assert [(i["session_id"], i["control"]) for i in items] == [("s-b", "console"), ("s-a", "")]

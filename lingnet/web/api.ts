@@ -141,6 +141,8 @@ export interface TerminalSession {
   updated_at: number; started_at: number; version: string; iterm: string
   /** iterm / console：能读画面、输入；空：程序拉起的会话，只能查看。 */
   control: '' | 'iterm' | 'console'; entrypoint: string
+  /** 不在终端里（程序拉起的、标签已关掉的），列表里收进「后台」。 */
+  background: boolean
 }
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
 export type TerminalPart = { text: string } | { path: string }
@@ -216,9 +218,11 @@ export function createApi(binding: LingnetHostBinding) {
     },
 
     terminals: () => data(http.get<{ available: boolean; items: TerminalSession[] }>(`${ADMIN}/terminals`)),
-    /** 不传 after：最近一批；传上次返回的 offset：只取之后新写入的。 */
-    terminalItems: (id: string, after?: number) =>
-      data(http.get<{ items: ChatItem[]; offset: number }>(`${ADMIN}/terminals/${id}/items`, { params: after === undefined ? {} : { after } })),
+    /** 新开一个 Claude Code 会话（macOS 为 iTerm2 按默认配置开的新标签，Windows 为新控制台窗口），启动好后发进第一个问题，返回这个会话。 */
+    terminalCreate: (parts: TerminalPart[]) => data(http.post<TerminalSession>(`${ADMIN}/terminals`, { parts }, { timeout: 60_000 })),
+    /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
+    terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>
+      data(http.get<{ items: ChatItem[]; offset: number; start?: number }>(`${ADMIN}/terminals/${id}/items`, { params: page })),
     terminalScreen: (id: string) => data(http.get<{ text: string }>(`${ADMIN}/terminals/${id}/screen`)),
     terminalInput: (id: string, parts: TerminalPart[], submit = true) =>
       http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit }, { timeout: 60_000 }),
