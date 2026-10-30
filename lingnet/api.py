@@ -115,6 +115,8 @@ class Message(BaseModel):
 
 
 class TerminalInput(BaseModel):
+    #: 按顺序粘贴：{"text": 文字} 或 {"path": 图片文件路径}（Claude Code 转成 [Image #N]）
+    parts: list[dict[str, str]] = Field(default_factory=list)
     text: str = ""
     #: 粘贴后按回车发送；False 只放进输入框
     submit: bool = True
@@ -560,7 +562,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.post("/terminals/{session_id}/input")
     def terminal_input(session_id: str, payload: TerminalInput):
-        _call(terminals.send, session_id, payload.text, payload.submit)
+        _call(terminals.send, session_id, payload.parts or ([{"text": payload.text}] if payload.text else []), payload.submit)
         return {"ok": True}
 
     @router.post("/terminals/{session_id}/key")

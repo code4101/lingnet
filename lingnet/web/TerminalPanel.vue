@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import 'x-markdown-vue/style'
 
-import { errorMessage, useApi, type TerminalKey, type TerminalSession } from './api'
+import { errorMessage, useApi, type Attachment, type TerminalKey, type TerminalPart, type TerminalSession } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import { formatStamp } from './chat/time'
@@ -22,6 +22,14 @@ const items = ref<DisplayItem[]>([])
 const loading = ref(false)
 const draft = ref('')
 const sending = ref(false)
+/** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
+const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
+const uploading = ref(false)
+const input = ref<{ textarea?: HTMLTextAreaElement }>()
+/** 窄屏（手机）：会话列表改成顶部下拉，内容占满整宽。 */
+const narrow = ref(false)
+let media: MediaQueryList | undefined
+const syncNarrow = () => { narrow.value = !!media?.matches }
 const screen = ref('')
 const showScreen = ref(false)
 const scroller = ref<HTMLElement>()
@@ -102,7 +110,7 @@ async function pullItems() {
 
 async function pullScreen() {
   const session = current.value
-  if (!session?.iterm || !(showScreen.value || waiting.value)) return
+  if (!session?.control || !(showScreen.value || waiting.value)) return
   try { screen.value = (await api.terminalScreen(session.session_id)).text } catch (error) { screen.value = errorMessage(error) }
   // 画面和终端一样停在最底下（输入框、确认选项都在那里）
   await nextTick()
@@ -112,16 +120,75 @@ async function pullScreen() {
 watch(pid, () => { screen.value = ''; void pullItems(); void pullScreen() })
 watch(waiting, value => { if (value) void pullScreen() })
 
+/** 草稿拆成按顺序粘贴的段：文字，以及标签对应的图片路径。 */
+function toParts(text: string): TerminalPart[] {
+  const byTag = new Map(images.value.map(image => [image.tag, image.file.path]))
+  const parts: TerminalPart[] = []
+  for (const piece of text.split(/(\[Image #\d+\])/)) {
+    const path = byTag.get(piece)
+    if (path) parts.push({ path })
+    else if (piece) parts.push({ text: piece })
+  }
+  return parts
+}
+
 async function send() {
   const session = current.value
   const text = draft.value.trim()
-  if (!session || !text || sending.value) return
+  if (!session || !text || sending.value || uploading.value) return
   sending.value = true
   try {
-    await api.terminalInput(session.session_id, text)
+    await api.terminalInput(session.session_id, toParts(text))
     draft.value = ''
+    clearImages()
     setTimeout(() => { void refreshList(); void pullItems() }, 800)
   } catch (error) { ElMessage.error(errorMessage(error)) } finally { sending.value = false }
+}
+
+function clearImages() {
+  for (const image of images.value) URL.revokeObjectURL(image.preview)
+  images.value = []
+}
+
+/** 和终端里粘贴图片一样：在光标处插入 [Image #n]，图片同时传到本机。 */
+async function addImages(files: File[]) {
+  const pictures = files.filter(file => file.type.startsWith('image/'))
+  if (!pictures.length) return false
+  const el = input.value?.textarea
+  let at = el ? el.selectionStart : draft.value.length
+  uploading.value = true
+  try {
+    const saved = await api.uploadFiles(pictures)
+    saved.forEach((file, index) => {
+      const tag = `[Image #${images.value.length + 1}]`
+      images.value.push({ tag, file, preview: URL.createObjectURL(pictures[index]!) })
+      draft.value = draft.value.slice(0, at) + tag + draft.value.slice(at)
+      at += tag.length
+    })
+    await nextTick()
+    el?.focus()
+    el?.setSelectionRange(at, at)
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally { uploading.value = false }
+  return true
+}
+
+function onPaste(event: ClipboardEvent) {
+  const files = [...(event.clipboardData?.files ?? [])]
+  if (files.some(file => file.type.startsWith('image/'))) {
+    event.preventDefault()
+    void addImages(files)
+  }
+}
+
+function onDrop(event: DragEvent) {
+  void addImages([...(event.dataTransfer?.files ?? [])])
+}
+
+function removeImage(tag: string) {
+  const image = images.value.find(item => item.tag === tag)
+  if (image) URL.revokeObjectURL(image.preview)
+  images.value = images.value.filter(item => item.tag !== tag)
+  draft.value = draft.value.replace(tag, '')
 }
 
 async function press(key: TerminalKey) {
@@ -152,6 +219,9 @@ function ago(ms: number) {
 }
 
 onMounted(async () => {
+  media = window.matchMedia('(max-width: 768px)')
+  syncNarrow()
+  media.addEventListener('change', syncNarrow)
   await refreshList()
   await pullItems()
   timers = [
@@ -160,16 +230,20 @@ onMounted(async () => {
     window.setInterval(pullScreen, 2000),
   ]
 })
-onBeforeUnmount(() => timers.forEach(clearInterval))
+onBeforeUnmount(() => {
+  timers.forEach(clearInterval)
+  media?.removeEventListener('change', syncNarrow)
+  clearImages()
+})
 </script>
 
 <template>
-  <div class="terminal">
-    <aside class="sessions">
+  <div class="terminal" :class="{ narrow }">
+    <aside v-if="!narrow" class="sessions">
       <div class="session-list">
         <div
           v-for="s in sessions" :key="s.pid" class="session" :class="{ active: s.pid === pid }"
-          :title="[s.cwd, `进程 ${s.pid}`, s.iterm ? '' : '不在 iTerm2 里，只能查看'].filter(Boolean).join('\n')"
+          :title="[s.cwd, `进程 ${s.pid}`, s.control ? '' : '不是在终端里开的，只能查看'].filter(Boolean).join('\n')"
           @click="select(s.pid)"
         >
           <span class="dot" :class="s.status" :title="STATUS[s.status] || s.status" />
@@ -181,6 +255,14 @@ onBeforeUnmount(() => timers.forEach(clearInterval))
     </aside>
 
     <section class="chat">
+      <div v-if="narrow" class="picker">
+        <el-select :model-value="pid ?? undefined" placeholder="选择终端" class="picker-select" @update:model-value="(value: number) => select(value)">
+          <template #prefix><span v-if="current" class="dot" :class="current.status" /></template>
+          <el-option v-for="s in sessions" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
+            <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span class="session-time">{{ ago(s.updated_at) }}</span></span>
+          </el-option>
+        </el-select>
+      </div>
       <div ref="scroller" v-loading="loading" class="messages">
         <template v-for="block in blocks" :key="block.key">
           <div v-if="'steps' in block" class="process">
@@ -203,14 +285,19 @@ onBeforeUnmount(() => timers.forEach(clearInterval))
         <pre>{{ screen || '读取终端画面…' }}</pre>
       </div>
 
-      <footer v-if="current" class="composer">
+      <footer v-if="current" class="composer" @dragover.prevent @drop.prevent="onDrop">
+        <div v-if="images.length" class="images">
+          <span v-for="image in images" :key="image.tag" class="image-chip" :title="image.file.name">
+            <img :src="image.preview" alt="">{{ image.tag }}<button title="去掉" @click="removeImage(image.tag)">✕</button>
+          </span>
+        </div>
         <el-input
-          v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
-          :disabled="!current.iterm" :placeholder="current.iterm ? `发给「${current.name || '终端'}」，回车发送，Shift+回车换行` : '这个会话不在 iTerm2 里，只能查看'"
-          @keydown="onKey"
+          ref="input" v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
+          :disabled="!current.control" :placeholder="current.control ? `发给「${current.name || '终端'}」，回车发送，Shift+回车换行，可粘贴图片` : '这个会话不是在终端里开的，只能查看'"
+          @keydown="onKey" @paste="onPaste"
         />
         <div class="keys">
-          <button v-for="b in KEY_BUTTONS" :key="b.key" class="key" :title="b.title" :disabled="!current.iterm" @click="press(b.key)">{{ b.label }}</button>
+          <button v-for="b in KEY_BUTTONS" :key="b.key" class="key" :title="b.title" :disabled="!current.control" @click="press(b.key)">{{ b.label }}</button>
           <button class="key screen-toggle" :class="{ on: showScreen || waiting }" title="显示终端当前画面（等你确认时自动显示）" @click="showScreen = !showScreen; pullScreen()">画面</button>
         </div>
       </footer>
@@ -250,6 +337,17 @@ onBeforeUnmount(() => timers.forEach(clearInterval))
 .key:hover:not(:disabled) { border-color: #409eff; color: #409eff; }
 .key:disabled { opacity: .4; cursor: not-allowed; }
 .screen-toggle { margin-left: auto; font-family: inherit; }
+.images { display: flex; flex-wrap: wrap; gap: 6px; }
+.image-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 2px; border: 1px solid #dcdfe6; border-radius: 6px; background: #f5f7fa; font-size: 12px; color: #606266; }
+.image-chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.image-chip button { border: 0; background: none; color: #909399; cursor: pointer; padding: 0 2px; }
+.picker { flex: none; padding: 8px 12px 0; }
+.picker-select { width: 100%; }
+.option { display: flex; align-items: center; gap: 6px; }
+.option .session-time { margin-left: auto; padding-left: 12px; }
+.narrow .messages { padding: 12px; }
+.narrow .screen { margin: 0 12px; }
+.narrow .composer { padding: 8px 12px 12px; }
 .screen-toggle.on { border-color: #409eff; color: #409eff; background: #ecf5ff; }
 @keyframes spin { to { transform: rotate(360deg) } }
 @keyframes pulse { 50% { opacity: .35 } }

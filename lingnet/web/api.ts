@@ -139,7 +139,11 @@ export interface PermissionAnswer { allow: boolean; message?: string; interrupt?
 export interface TerminalSession {
   pid: number; session_id: string; name: string; cwd: string; status: string; waiting_for: string
   updated_at: number; started_at: number; version: string; iterm: string
+  /** iterm / console：能读画面、输入；空：程序拉起的会话，只能查看。 */
+  control: '' | 'iterm' | 'console'; entrypoint: string
 }
+/** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
+export type TerminalPart = { text: string } | { path: string }
 export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' | 'left' | 'right' | 'ctrl-c' | 'backspace'
   | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
 
@@ -216,8 +220,8 @@ export function createApi(binding: LingnetHostBinding) {
     terminalItems: (id: string, after?: number) =>
       data(http.get<{ items: ChatItem[]; offset: number }>(`${ADMIN}/terminals/${id}/items`, { params: after === undefined ? {} : { after } })),
     terminalScreen: (id: string) => data(http.get<{ text: string }>(`${ADMIN}/terminals/${id}/screen`)),
-    terminalInput: (id: string, text: string, submit = true) =>
-      http.post(`${ADMIN}/terminals/${id}/input`, { text, submit }, { timeout: 20_000 }),
+    terminalInput: (id: string, parts: TerminalPart[], submit = true) =>
+      http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit }, { timeout: 60_000 }),
     terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),

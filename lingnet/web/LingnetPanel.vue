@@ -56,8 +56,8 @@ function select(next: Tab) {
 
 <style scoped>
 .lingnet { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f5f7fa; }
-nav { display: flex; align-items: center; gap: 4px; height: 44px; flex: none; padding: 0 12px; background: #fff; border-bottom: 1px solid #e4e7ed; }
-.tab { border: 0; background: transparent; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; color: #606266; }
+nav { display: flex; align-items: center; gap: 4px; height: 44px; flex: none; padding: 0 12px; background: #fff; border-bottom: 1px solid #e4e7ed; overflow-x: auto; scrollbar-width: none; }
+.tab { flex: none; white-space: nowrap; border: 0; background: transparent; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; color: #606266; }
 .tab:hover { background: #f0f2f5; }
 .tab.active { background: #ecf5ff; color: #409eff; font-weight: 600; }
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }

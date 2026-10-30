@@ -1,11 +1,13 @@
-"""终端镜像：把本机正在 iTerm2 里跑的 Claude Code 会话原样搬到网页上，看和操作都与终端对等。
+"""终端镜像：把本机正在运行的 Claude Code 交互会话原样搬到网页上，看和操作都与终端对等。
 
 - 有哪些会话：Claude Code 自己在 ~/.claude/sessions/<pid>.json 登记（会话 id、名字、状态 busy/idle/waiting），只取进程还活着的；
+  顺序与终端一致：macOS 按 iTerm2 的窗口、标签顺序，Windows 按开启先后。
 - 对话内容：会话记录 jsonl，按字节偏移增量读，和本机对话共用同一种消息条目；
-- 当前画面与输入：按进程环境里的 ITERM_SESSION_ID 找到 iTerm2 会话，用 AppleScript 读画面、粘贴文字、按键。
-  后台服务第一次这样做时 macOS 会弹窗请求“自动化 → iTerm”权限，允许一次即可。
-
-只在 macOS + iTerm2 上可用；其他环境 available() 为 False。
+- 读画面、输入、按键：
+  - macOS：按进程环境里的 ITERM_SESSION_ID 找到 iTerm2 会话，用 AppleScript 读画面、写入。后台服务第一次这样做时
+    macOS 会弹窗请求“自动化 → iTerm”权限，允许一次即可。
+  - Windows：附着到 claude 进程的控制台（winconsole.py），读屏幕缓冲区、写入按键事件；程序拉起的（sdk-cli）会话没有控制台，只能查看。
+- 文字按括号粘贴写入（多行不会提前回车）；图片先传到本机，再单独粘贴文件路径，Claude Code 会把它转成 [Image #N]，与在终端里粘贴图片一样。
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,22 +38,22 @@ KEYS = {
 }
 
 # 按 iTerm2 会话 id 找到会话后执行动作；参数走 argv，文字里有引号、换行都不用转义。
+# argv：会话 id、screen|type、是否回车（1/0）、要依次粘贴的若干段（段间稍停，等 Claude Code 把图片路径转成标签）。
 SCRIPT = """
 on run argv
   set target to item 1 of argv
-  set action to item 2 of argv
   with timeout of 8 seconds
     tell application "iTerm2"
       repeat with w in windows
         repeat with t in tabs of w
           repeat with s in sessions of t
             if unique id of s is target then
-              if action is "screen" then return contents of s
-              tell s to write text (item 3 of argv) newline no
-              if action is "submit" then
-                delay 0.3
-                tell s to write text (ASCII character 13) newline no
-              end if
+              if item 2 of argv is "screen" then return contents of s
+              repeat with i from 4 to count of argv
+                tell s to write text (item i of argv) newline no
+                delay 0.4
+              end repeat
+              if item 3 of argv is "1" then tell s to write text (ASCII character 13) newline no
               return "ok"
             end if
           end repeat
@@ -61,6 +64,23 @@ on run argv
   return "missing"
 end run
 """
+# iTerm2 里所有会话按窗口、标签、分屏的顺序
+ORDER_SCRIPT = """
+set out to ""
+with timeout of 5 seconds
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          set out to out & (unique id of s) & linefeed
+        end repeat
+      end repeat
+    end repeat
+  end tell
+end timeout
+return out
+"""
+ORDER_TTL = 5.0
 
 
 def _alive(pid: int) -> bool:
@@ -124,17 +144,31 @@ def _record_items(record: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def paste(text: str) -> str:
+    return f"{ESC}[200~{text}{ESC}[201~"
+
+
+def path_text(path: str) -> str:
+    """粘贴的图片路径：有空格时按各平台终端拖入文件的写法转义，Claude Code 才认得出是一个文件。"""
+    if " " not in path:
+        return path
+    return f'"{path}"' if sys.platform == "win32" else path.replace(" ", "\\ ")
+
+
 class Terminals:
-    def __init__(self, claude_dir: Path = CLAUDE_DIR):
+    def __init__(self, claude_dir: Path = CLAUDE_DIR, platform: str | None = None):
         self.claude_dir = claude_dir
+        self.platform = platform or sys.platform
         self._paths: dict[str, Path] = {}
+        self._order: tuple[float, list[str]] = (0.0, [])
 
     def available(self) -> bool:
-        return sys.platform == "darwin" and (self.claude_dir / "sessions").is_dir()
+        return self.platform in ("darwin", "win32") and (self.claude_dir / "sessions").is_dir()
 
     # ---------- 会话 ----------
 
     def list(self) -> list[dict[str, Any]]:
+        """control：iterm / console 可操作，空为只能查看。"""
         items = []
         for file in (self.claude_dir / "sessions").glob("*.json") if self.available() else []:
             try:
@@ -149,11 +183,30 @@ class Terminals:
                 "cwd": data.get("cwd") or "", "status": data.get("status") or "", "waiting_for": data.get("waitingFor") or "",
                 "updated_at": data.get("statusUpdatedAt") or data.get("updatedAt") or data.get("startedAt") or 0,
                 "started_at": data.get("startedAt") or 0, "version": data.get("version") or "",
+                "entrypoint": data.get("entrypoint") or "", "iterm": "", "control": "",
             })
-        iterm = _iterm_sessions([item["pid"] for item in items])
+        if self.platform == "darwin":
+            iterm = _iterm_sessions([item["pid"] for item in items])
+            for item in items:
+                item["iterm"] = iterm.get(item["pid"], "")
+                item["control"] = "iterm" if item["iterm"] else ""
+            order = {uuid: index for index, uuid in enumerate(self._iterm_order())}
+            return sorted(items, key=lambda item: (order.get(item["iterm"], len(order)), item["started_at"]))
         for item in items:
-            item["iterm"] = iterm.get(item["pid"], "")
-        return sorted(items, key=lambda item: item["updated_at"], reverse=True)
+            item["control"] = "console" if item["entrypoint"] == "cli" else ""
+        return sorted(items, key=lambda item: item["started_at"])
+
+    def _iterm_order(self) -> list[str]:
+        cached_at, order = self._order
+        if time.monotonic() - cached_at < ORDER_TTL:
+            return order
+        try:
+            proc = subprocess.run(["osascript", "-"], input=ORDER_SCRIPT, capture_output=True, text=True, timeout=10)
+            order = [line.strip() for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else order
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        self._order = (time.monotonic(), order)
+        return order
 
     def find(self, session_id: str) -> dict[str, Any]:
         for item in self.list():
@@ -197,13 +250,19 @@ class Terminals:
 
     # ---------- 终端 ----------
 
-    def _iterm(self, session_id: str, action: str, payload: str = "") -> str:
-        target = self.find(session_id)["iterm"]
-        if not target:
-            raise LingnetError("这个会话不在 iTerm2 里运行，只能查看不能操作")
+    def _control(self, session_id: str, action: str, parts: list[str] | None = None, submit: bool = False) -> str:
+        item = self.find(session_id)
+        if item["control"] == "iterm":
+            return self._iterm(item["iterm"], action, parts or [], submit)
+        if item["control"] == "console":
+            from lingnet import winconsole
+            return winconsole.call(item["pid"], action, parts or [], submit)
+        raise LingnetError("这个会话不是在终端里开的（如程序调用的），只能查看不能操作")
+
+    def _iterm(self, target: str, action: str, parts: list[str], submit: bool) -> str:
         try:
-            proc = subprocess.run(["osascript", "-", target, action, payload], input=SCRIPT, capture_output=True,
-                                  text=True, timeout=15)
+            proc = subprocess.run(["osascript", "-", target, action, "1" if submit else "0", *parts], input=SCRIPT,
+                                  capture_output=True, text=True, timeout=15 + len(parts))
         except subprocess.TimeoutExpired as exc:
             raise LingnetError("iTerm2 没有响应：可能有系统弹窗在等确认（自动化 → iTerm），请到 Mac 上处理") from exc
         if proc.returncode != 0:
@@ -219,19 +278,20 @@ class Terminals:
         return result
 
     def screen(self, session_id: str) -> dict[str, Any]:
-        lines = self._iterm(session_id, "screen").splitlines()
+        lines = self._control(session_id, "screen").splitlines()
         while lines and not lines[-1].strip():
             lines.pop()
         return {"text": "\n".join(lines[-SCREEN_LINES:])}
 
-    def send(self, session_id: str, text: str, submit: bool = True) -> None:
-        """按粘贴送进输入框（括号粘贴：多行不会被当成多次回车），submit 再按回车发送。"""
-        if not text and not submit:
+    def send(self, session_id: str, parts: list[dict[str, str]], submit: bool = True) -> None:
+        """parts 按顺序：{"text": …} 括号粘贴文字，{"path": …} 粘贴图片文件路径（Claude Code 转成 [Image #N]）；submit 最后回车。"""
+        pasted = [paste(path_text(part["path"])) if part.get("path") else paste(part.get("text") or "")
+                  for part in parts if part.get("path") or part.get("text")]
+        if not pasted and not submit:
             return
-        payload = f"{ESC}[200~{text}{ESC}[201~" if text else ""
-        self._iterm(session_id, "submit" if submit else "type", payload)
+        self._control(session_id, "type", pasted, submit)
 
     def key(self, session_id: str, key: str) -> None:
         if key not in KEYS:
             raise LingnetError(f"不支持的按键：{key}")
-        self._iterm(session_id, "type", KEYS[key])
+        self._control(session_id, "type", [KEYS[key]])
