@@ -327,7 +327,7 @@ class Terminals:
 
     def create(self, parts: list[dict[str, str]]) -> dict[str, Any]:
         """新开一个 Claude Code 会话并把第一个问题发进去：macOS 是 iTerm2 按默认配置开的新标签，
-        Windows 是在用户目录开新控制台窗口。等它启动登记好再发，返回这个会话。"""
+        Windows 是在最近交互会话的目录开新控制台窗口。等它启动登记好再发，返回这个会话。"""
         known = {item["pid"] for item in self.list()}
         if self.platform == "darwin":
             uuid = self._osascript(NEW_SCRIPT, [])
@@ -336,7 +336,10 @@ class Terminals:
             exe = shutil.which("claude")
             if not exe:
                 raise LingnetError("这台机器上找不到 claude 命令")
-            subprocess.Popen([exe], cwd=Path.home(), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            # 和 iTerm2 沿用当前标签目录一样：在最近开的交互会话的目录里开（已信任过，不会卡在“信任此目录”上）
+            recent = max((item for item in self.list() if item["control"]), key=lambda item: item["started_at"], default=None)
+            folder = Path(recent["cwd"]) if recent and Path(recent["cwd"]).is_dir() else Path.home()
+            subprocess.Popen([exe], cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             match = lambda item: item["pid"] not in known and item["control"] == "console"
         else:
             raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
