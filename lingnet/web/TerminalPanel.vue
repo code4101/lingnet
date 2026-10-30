@@ -95,9 +95,12 @@ function select(next: number) {
 }
 
 /** 选中的进程换了会话（/clear、/resume）也跟着换；会话记录增量读。 */
+/** 同一时间只拉一次：带大图的记录读得慢，上一次没回来下一次又从同一位置读，同一段就会重复追加。 */
+let pulling = ''
 async function pullItems() {
   const session = current.value
   if (!session) return
+  if (session.session_id === pulling) return
   if (session.session_id !== loadedSession) {
     loadedSession = session.session_id
     offset = undefined
@@ -105,11 +108,14 @@ async function pullItems() {
     openProcesses.value = new Set()
     loading.value = true
   }
+  pulling = session.session_id
+  const from = offset
   try {
     const follow = nearBottom()
-    const first = offset === undefined
-    const page = await api.terminalItems(session.session_id, first ? {} : { after: offset })
-    if (session.session_id !== loadedSession) return
+    const first = from === undefined
+    const page = await api.terminalItems(session.session_id, first ? {} : { after: from })
+    // 换了会话，或这段已被别的请求接上（切走又切回时旧请求才回来），结果作废
+    if (session.session_id !== loadedSession || offset !== from) return
     if (first) start = page.start ?? 0
     offset = page.offset
     if (page.items.length) {
@@ -121,7 +127,10 @@ async function pullItems() {
     if (first && el && el.scrollHeight <= el.clientHeight) void loadOlder()
   } catch (error) {
     if (offset === undefined) items.value = []
-  } finally { loading.value = false }
+  } finally {
+    if (pulling === session.session_id) pulling = ''
+    loading.value = false
+  }
 }
 
 /** 旧消息惰性加载：翻到顶部附近时取更早的一页，接在前面，视线停在原处。 */
