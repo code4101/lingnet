@@ -692,3 +692,52 @@ def test_background_exec_returns_job_then_long_polls(client, lingnet):
     done = client.get(f"/api/lingnet/exec/{job['job_id']}?wait=10", headers=bearer(lingnet)).json()
     assert done["status"] == "completed" and done["exit_code"] == 0 and done["stdout"].strip() == "42"
     assert client.get("/api/lingnet/exec/missing", headers=bearer(lingnet)).status_code == 404
+
+
+def test_claude_code_relay_continues_same_session(monkeypatch):
+    """API 临时报错：等一会儿在出错的会话里发「继续」，成功就返回；认证类错误不续流。"""
+    import lingnet.runtime.claude_code as cc
+    from lingnet.runtime import RunRequest
+    from lingnet.runtime.base import RuntimeError_
+
+    monkeypatch.setattr(cc, "RELAY_WAIT_SECONDS", 0)
+    calls = []
+    outcomes = [cc._Transient("API Error: 499 Client Closed Request", "sess-1"),
+                cc._Transient("API Error: 502", "sess-1"),
+                RunResult(text="好了", thread_id="sess-1")]
+
+    def fake_once(self, request):
+        calls.append((request.prompt, request.resume))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(cc.ClaudeCodeRuntime, "_once", fake_once)
+    runtime = cc.ClaudeCodeRuntime(QuietPlatform())
+    request = RunRequest(prompt="原题", system_prompt="", cwd=Path("."), idle_timeout=60, resume=None)
+    assert runtime.run(request).text == "好了"
+    assert calls == [("原题", None), ("继续", "sess-1"), ("继续", "sess-1")]
+
+    assert not cc._transient("API Error: 401 authentication failed")
+    assert cc._transient("API Error: 499 Client Closed Request")
+
+
+def test_claude_code_relay_restarts_then_gives_up(monkeypatch):
+    """续流 3 次都失败：用原提示词重做一次，还不行就报错。"""
+    import lingnet.runtime.claude_code as cc
+    from lingnet.runtime import RunRequest
+    from lingnet.runtime.base import RuntimeError_
+
+    monkeypatch.setattr(cc, "RELAY_WAIT_SECONDS", 0)
+    calls = []
+
+    def fake_once(self, request):
+        calls.append((request.prompt, request.resume))
+        raise cc._Transient("API Error: 529 overloaded", "sess-x")
+
+    monkeypatch.setattr(cc.ClaudeCodeRuntime, "_once", fake_once)
+    runtime = cc.ClaudeCodeRuntime(QuietPlatform())
+    with pytest.raises(RuntimeError_, match="已续流 3 次"):
+        runtime.run(RunRequest(prompt="原题", system_prompt="", cwd=Path("."), idle_timeout=60, resume="old"))
+    assert calls == [("原题", "old"), *[("继续", "sess-x")] * 3, ("原题", "old"), *[("继续", "sess-x")] * 3]

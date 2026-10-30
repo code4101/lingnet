@@ -4,11 +4,33 @@ import json
 import os
 import subprocess
 import tempfile
+import time
+from dataclasses import replace
 from pathlib import Path
 
+from ..platform import Cancelled
 from .base import RunRequest, RunResult, Runtime, RuntimeError_, describe_tool
 
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+# 续流：API 临时报错（499、5xx、连接重置）时等一会儿在同一会话发「继续」，连续几次不行就用原提示词重做一次。
+RELAY_WAIT_SECONDS = 60
+RELAY_CONTINUES = 3
+RELAY_RESTARTS = 1
+FATAL_HINTS = ("authentication", "invalid api key", "credit balance", "billing", "unauthorized", "401", "403",
+               "max_tokens", "output token")
+
+
+class _Transient(RuntimeError_):
+    """可续流的 API 临时报错；session_id 是出错那一轮的会话，用来 --resume。"""
+
+    def __init__(self, message: str, session_id: str | None):
+        super().__init__(message)
+        self.session_id = session_id
+
+
+def _transient(text: str) -> bool:
+    low = text.lower()
+    return "api error" in low and not any(hint in low for hint in FATAL_HINTS)
 
 
 class ClaudeCodeRuntime(Runtime):
@@ -22,6 +44,31 @@ class ClaudeCodeRuntime(Runtime):
         return self.platform.find_executable("claude")
 
     def run(self, request: RunRequest) -> RunResult:
+        """跑一轮，带续流：API 临时报错先在同一会话「继续」，不行再用原提示词重做。"""
+        error: _Transient | None = None
+        for _ in range(RELAY_RESTARTS + 1):
+            try:
+                return self._once(request)
+            except _Transient as exc:
+                error = exc
+            for attempt in range(RELAY_CONTINUES):
+                if not error.session_id:
+                    break
+                if request.progress:
+                    request.progress(f"API 报错，{RELAY_WAIT_SECONDS} 秒后续流（第 {attempt + 1} 次）")
+                if request.cancel and request.cancel.wait(RELAY_WAIT_SECONDS):
+                    raise Cancelled("已取消")
+                if not request.cancel:
+                    time.sleep(RELAY_WAIT_SECONDS)
+                try:
+                    return self._once(replace(request, prompt="继续", resume=error.session_id))
+                except _Transient as exc:
+                    error = exc
+            if request.progress:
+                request.progress("续流仍失败，用原提示词重做")
+        raise RuntimeError_(f"Claude Code 执行出错（已续流 {RELAY_CONTINUES} 次、重做 {RELAY_RESTARTS} 次）：{error}")
+
+    def _once(self, request: RunRequest) -> RunResult:
         executable = self.executable()
         if not executable:
             raise RuntimeError_("本机未找到 Claude Code CLI（claude）")
@@ -44,12 +91,15 @@ class ClaudeCodeRuntime(Runtime):
             if request.model:
                 command += ["--model", request.model]
             events: list[dict] = []
+            seen = {"session_id": request.resume}
 
             def on_line(line: str) -> None:
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     return
+                if event.get("session_id"):
+                    seen["session_id"] = event["session_id"]
                 if event.get("type") == "result":
                     events.append(event)
                 if request.progress and event.get("type") == "assistant":
@@ -69,7 +119,10 @@ class ClaudeCodeRuntime(Runtime):
             raise RuntimeError_(f"Claude Code 没有返回结果（退出码 {proc.returncode}）：{detail}")
         payload = events[-1]
         if payload.get("is_error"):
-            raise RuntimeError_(f"Claude Code 执行出错：{str(payload.get('result') or payload.get('subtype'))[:500]}")
+            detail = str(payload.get("result") or payload.get("subtype"))[:500]
+            if _transient(detail):
+                raise _Transient(detail, payload.get("session_id") or seen["session_id"])
+            raise RuntimeError_(f"Claude Code 执行出错：{detail}")
         usage = {key: value for key, value in (payload.get("usage") or {}).items() if key in USAGE_KEYS}
         # total_cost_usd 在 --resume 的会话里是累计值（实测逐轮递增），不能当本轮费用，只记 token 与本轮调用次数。
         usage["num_turns"] = payload.get("num_turns")
