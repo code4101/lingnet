@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform as _platform
+import queue
 import re
 import shutil
 import signal
@@ -57,15 +58,16 @@ class Platform(ABC):
     def run(self, command: list[str], *, input: str | None = None, cwd: Path | str | None = None,
             env: dict[str, str] | None = None, timeout: float | None = None,
             cancel: threading.Event | None = None, on_line: Callable[[str], None] | None = None,
-            idle_timeout: float | None = None) -> subprocess.CompletedProcess:
+            idle_timeout: float | None = None, stdin_queue: queue.Queue | None = None) -> subprocess.CompletedProcess:
         """跑完一个子进程（UTF-8 收发）；超时或 cancel 被置位时先结束整棵进程树，
         再分别抛 subprocess.TimeoutExpired / Cancelled。
 
         on_line：逐行读 stdout 并回调（流式输出的 AI 运行时用来报进度）；idle_timeout：连续这么久没有新输出才算卡死，
-        一直有输出就一直跑。timeout 是总时长上限，None 不限。"""
+        一直有输出就一直跑。timeout 是总时长上限，None 不限。
+        stdin_queue（需 on_line）：写完 input 后 stdin 不关，继续写队列里的文字，取到 None 才关——用于执行中插话。"""
         if on_line is not None:
             return self._run_streaming(command, input=input, cwd=cwd, env=env, timeout=timeout, cancel=cancel,
-                                       on_line=on_line, idle_timeout=idle_timeout)
+                                       on_line=on_line, idle_timeout=idle_timeout, stdin_queue=stdin_queue)
         command = self.resolve_command(command)
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -93,7 +95,8 @@ class Platform(ABC):
 
     def _run_streaming(self, command: list[str], *, input: str | None, cwd: Path | str | None,
                        env: dict[str, str] | None, timeout: float | None, cancel: threading.Event | None,
-                       on_line: Callable[[str], None], idle_timeout: float | None) -> subprocess.CompletedProcess:
+                       on_line: Callable[[str], None], idle_timeout: float | None,
+                       stdin_queue: queue.Queue | None = None) -> subprocess.CompletedProcess:
         command = self.resolve_command(command)
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -105,8 +108,12 @@ class Platform(ABC):
         def feed() -> None:
             try:
                 proc.stdin.write(input)
+                proc.stdin.flush()
+                while stdin_queue is not None and (item := stdin_queue.get()) is not None:
+                    proc.stdin.write(item)
+                    proc.stdin.flush()
                 proc.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
         def read_stdout() -> None:
@@ -134,6 +141,8 @@ class Platform(ABC):
             expired = (timeout is not None and now - started >= timeout) or \
                 (idle_timeout is not None and now - last_output[0] >= idle_timeout)
             if expired or (cancel and cancel.is_set()):
+                if stdin_queue is not None:
+                    stdin_queue.put(None)
                 self.kill_tree(proc.pid)
                 proc.kill()
                 proc.wait()

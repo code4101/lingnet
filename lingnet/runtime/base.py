@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import queue
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,34 @@ from lingnet.platform import Platform
 
 class RuntimeError_(RuntimeError):
     pass
+
+
+class Steering:
+    """执行中插话：本轮跑着时，别的消息经 offer() 直接写进 AI 的输入，在下一个工具间隙并入这一轮，不排队等这轮结束。
+
+    运行时 attach() 接上自己的 stdin 队列，结果出来时 close()；没接上或已结束时 offer() 返回 False，调用方照常排队。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._queue: queue.Queue | None = None
+
+    def attach(self, stdin_queue: queue.Queue, encode: Callable[[str], str]) -> None:
+        with self._lock:
+            self._queue, self._encode = stdin_queue, encode
+
+    def offer(self, text: str) -> bool:
+        with self._lock:
+            if self._queue is None:
+                return False
+            self._queue.put(self._encode(text))
+            return True
+
+    def close(self) -> None:
+        with self._lock:
+            if self._queue is not None:
+                self._queue.put(None)
+            self._queue = None
 
 
 @dataclass
@@ -32,6 +61,8 @@ class RunRequest:
     cancel: threading.Event | None = None
     #: 进度回调：AI 每做一步（调用工具、开始回复）报一句简短描述，用于心跳和显示当前在做什么。
     progress: Callable[[str], None] | None = None
+    #: 执行中插话的通道；运行时支持时在本轮里接上（见 Steering）。
+    steering: Steering | None = None
 
 
 @dataclass
@@ -55,6 +86,8 @@ class Runtime(ABC):
     id: str = ""
     label: str = ""
     permission_modes: tuple[str, ...] = ()
+    #: 支持执行中插话（RunRequest.steering）
+    steerable: bool = False
 
     def __init__(self, platform: Platform):
         self.platform = platform

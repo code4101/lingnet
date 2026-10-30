@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import tempfile
 import time
@@ -33,12 +34,17 @@ def _transient(text: str) -> bool:
     return "api error" in low and not any(hint in low for hint in FATAL_HINTS)
 
 
+def _user_line(text: str) -> str:
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n"
+
+
 class ClaudeCodeRuntime(Runtime):
     """claude -p 单轮执行，--resume 接续同一 Claude Code 会话。"""
 
     id = "claude-code"
     label = "Claude Code"
     permission_modes = ("bypassPermissions", "acceptEdits", "default", "plan")
+    steerable = True
 
     def executable(self) -> str | None:
         return self.platform.find_executable("claude")
@@ -90,6 +96,13 @@ class ClaudeCodeRuntime(Runtime):
                 command += ["--resume", request.resume]
             if request.model:
                 command += ["--model", request.model]
+            # 插话：输入改成 stream-json 且 stdin 不关，执行中别人发来的消息写进去，Claude Code 在下一个工具间隙并入本轮。
+            stdin_queue = queue.Queue() if request.steering else None
+            prompt = request.prompt
+            if request.steering:
+                command += ["--input-format", "stream-json"]
+                prompt = _user_line(request.prompt)
+                request.steering.attach(stdin_queue, _user_line)
             events: list[dict] = []
             seen = {"session_id": request.resume}
 
@@ -102,6 +115,8 @@ class ClaudeCodeRuntime(Runtime):
                     seen["session_id"] = event["session_id"]
                 if event.get("type") == "result":
                     events.append(event)
+                    if request.steering:  # 结果出来就不再接收插话，关 stdin 让进程退出
+                        request.steering.close()
                 if request.progress and event.get("type") == "assistant":
                     for block in (event.get("message") or {}).get("content") or []:
                         if block.get("type") == "tool_use":
@@ -110,10 +125,13 @@ class ClaudeCodeRuntime(Runtime):
                             request.progress("回复中")
 
             try:
-                proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=env, cancel=request.cancel,
-                                         on_line=on_line, idle_timeout=request.idle_timeout)
+                proc = self.platform.run(command, input=prompt, cwd=request.cwd, env=env, cancel=request.cancel,
+                                         on_line=on_line, idle_timeout=request.idle_timeout, stdin_queue=stdin_queue)
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError_(f"Claude Code 连续 {int(request.idle_timeout)} 秒没有任何输出，判定卡住已结束") from exc
+            finally:
+                if request.steering:
+                    request.steering.close()
         if not events:
             detail = (proc.stderr or proc.stdout).strip()[-500:]
             raise RuntimeError_(f"Claude Code 没有返回结果（退出码 {proc.returncode}）：{detail}")
@@ -126,5 +144,7 @@ class ClaudeCodeRuntime(Runtime):
         usage = {key: value for key, value in (payload.get("usage") or {}).items() if key in USAGE_KEYS}
         # total_cost_usd 在 --resume 的会话里是累计值（实测逐轮递增），不能当本轮费用，只记 token 与本轮调用次数。
         usage["num_turns"] = payload.get("num_turns")
-        return RunResult(text=str(payload.get("result") or ""), thread_id=payload.get("session_id"),
+        # 插话刚好赶在结果之后写入时会多跑一轮、多一个结果，几段回复都要交回去。
+        text = "\n\n".join(str(event.get("result") or "") for event in events if not event.get("is_error")).strip()
+        return RunResult(text=text, thread_id=payload.get("session_id"),
                          usage={key: value for key, value in usage.items() if value is not None})
