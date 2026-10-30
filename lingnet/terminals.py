@@ -16,6 +16,8 @@ import html
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -26,8 +28,10 @@ from lingnet.chat.base import iso_ms, merge_thinking
 from lingnet.errors import LingnetError
 
 CLAUDE_DIR = Path.home() / ".claude"
-#: 首次打开一个会话时给出的最近条目数（更早的不在镜像里翻）
-TAIL_ITEMS = 300
+#: 历史一页至少这么多条，并退到那一轮你发的消息为止（一轮不拆开）；一轮特别长时最多凑到 4 倍就停
+PAGE_ITEMS = 120
+#: 往前读会话记录的块大小
+CHUNK = 1 << 20
 #: 终端画面只回最后这么多行
 SCREEN_LINES = 80
 ESC = "\x1b"
@@ -64,15 +68,17 @@ on run argv
   return "missing"
 end run
 """
-# iTerm2 里所有会话按窗口、标签、分屏的顺序
+# iTerm2 里所有会话按窗口、标签、分屏的顺序，带标签标题（与 iTerm2 侧栏显示的一致）。
+# 分隔符先取出来：在 tell iTerm2 里 tab 指的是标签页，不是制表符。
 ORDER_SCRIPT = """
 set out to ""
+set sep to ASCII character 9
 with timeout of 5 seconds
   tell application "iTerm2"
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
-          set out to out & (unique id of s) & linefeed
+          set out to out & (unique id of s) & sep & (name of s) & linefeed
         end repeat
       end repeat
     end repeat
@@ -80,6 +86,30 @@ with timeout of 5 seconds
 end timeout
 return out
 """
+# 新建会话：在最前面的 iTerm2 窗口里开新标签（没有窗口就开新窗口）执行命令，不把 iTerm2 切到前台。
+NEW_SCRIPT = """
+on run argv
+  with timeout of 8 seconds
+    tell application "iTerm2"
+      if (count of windows) is 0 then
+        set s to current session of (create window with default profile)
+      else
+        tell current window to set s to current session of (create tab with default profile)
+      end if
+      tell s to write text (item 1 of argv)
+      return unique id of s
+    end tell
+  end timeout
+end run
+"""
+
+
+def _tab_title(name: str) -> str:
+    """iTerm2 标签标题「✳ hf 采集 (claude)」去掉前面的状态符号和末尾的「(claude)」。"""
+    name = re.sub(r"\s*\(claude\)\s*$", "", name.strip())
+    return re.sub(r"^[^\w\s]+\s+", "", name).strip()
+
+
 ORDER_TTL = 5.0
 
 
@@ -159,6 +189,53 @@ def _record_items(record: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _line_end(path: Path, size: int) -> int:
+    """文件里最后一个完整行的结尾（最后一行可能还没写完）。"""
+    pos = size
+    with path.open("rb") as file:
+        while pos > 0:
+            step = min(CHUNK, pos)
+            pos -= step
+            file.seek(pos)
+            cut = file.read(step).rfind(b"\n")
+            if cut >= 0:
+                return pos + cut + 1
+    return 0
+
+
+def _page(path: Path, end: int) -> tuple[int, list[dict[str, Any]]]:
+    """从 end 往前按整行读，凑够 PAGE_ITEMS 条并退到一轮的开头（你发的消息），返回（起点偏移, 条目）。"""
+    lines: list[tuple[int, list[dict[str, Any]]]] = []  # (行起点, 这一行的条目)，从旧到新
+    pos, rest = end, b""
+    with path.open("rb") as file:
+        while pos > 0:
+            step = min(CHUNK, pos)
+            pos -= step
+            file.seek(pos)
+            rest = file.read(step) + rest
+            cut = rest.find(b"\n") + 1 if pos > 0 else 0  # 块头可能是半行，留给下一块
+            if pos > 0 and not cut:
+                continue
+            chunk, offset = [], pos + cut
+            for raw in rest[cut:].splitlines(keepends=True):
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    record = None
+                chunk.append((offset, _record_items(record) if isinstance(record, dict) else []))
+                offset += len(raw)
+            rest = rest[:cut]
+            lines = chunk + lines
+            count = 0
+            for index in range(len(lines) - 1, -1, -1):
+                found = lines[index][1]
+                count += len(found)
+                if count >= PAGE_ITEMS * 4 or count >= PAGE_ITEMS and found and found[0]["kind"] == "user":
+                    lines = lines[index:]
+                    return lines[0][0], merge_thinking([item for _, found in lines for item in found])
+    return 0, merge_thinking([item for _, found in lines for item in found])
+
+
 def paste(text: str) -> str:
     return f"{ESC}[200~{text}{ESC}[201~"
 
@@ -175,7 +252,7 @@ class Terminals:
         self.claude_dir = claude_dir
         self.platform = platform or sys.platform
         self._paths: dict[str, Path] = {}
-        self._order: tuple[float, list[str]] = (0.0, [])
+        self._order: tuple[float, list[tuple[str, str]]] = (0.0, [])
 
     def available(self) -> bool:
         return self.platform in ("darwin", "win32") and (self.claude_dir / "sessions").is_dir()
@@ -183,7 +260,8 @@ class Terminals:
     # ---------- 会话 ----------
 
     def list(self) -> list[dict[str, Any]]:
-        """control：iterm / console 可操作，空为只能查看。"""
+        """control：iterm / console 可操作，空为只能查看。background：不在终端里（程序拉起的、标签已关掉的），排在最后。
+        名字优先用终端标签标题，与 iTerm2 侧栏一致。"""
         items = []
         for file in (self.claude_dir / "sessions").glob("*.json") if self.available() else []:
             try:
@@ -198,26 +276,34 @@ class Terminals:
                 "cwd": data.get("cwd") or "", "status": data.get("status") or "", "waiting_for": data.get("waitingFor") or "",
                 "updated_at": data.get("statusUpdatedAt") or data.get("updatedAt") or data.get("startedAt") or 0,
                 "started_at": data.get("startedAt") or 0, "version": data.get("version") or "",
-                "entrypoint": data.get("entrypoint") or "", "iterm": "", "control": "",
+                "entrypoint": data.get("entrypoint") or "", "iterm": "", "control": "", "background": False,
             })
         if self.platform == "darwin":
             iterm = _iterm_sessions([item["pid"] for item in items])
+            tabs = self._iterm_order()
+            order = {uuid: index for index, (uuid, _) in enumerate(tabs)}
+            titles = dict(tabs)
             for item in items:
-                item["iterm"] = iterm.get(item["pid"], "")
-                item["control"] = "iterm" if item["iterm"] else ""
-            order = {uuid: index for index, uuid in enumerate(self._iterm_order())}
+                uuid = iterm.get(item["pid"], "")
+                live = uuid in order  # 进程还在但标签已关掉的，不算在终端里
+                item.update(iterm=uuid if live else "", control="iterm" if live else "", background=not live)
+                item["name"] = _tab_title(titles.get(uuid, "")) or item["name"]
             return sorted(items, key=lambda item: (order.get(item["iterm"], len(order)), item["started_at"]))
         for item in items:
             item["control"] = "console" if item["entrypoint"] == "cli" else ""
-        return sorted(items, key=lambda item: item["started_at"])
+            item["background"] = not item["control"]
+        return sorted(items, key=lambda item: (item["background"], item["started_at"]))
 
-    def _iterm_order(self) -> list[str]:
+    def _iterm_order(self) -> list[tuple[str, str]]:
+        """iTerm2 各会话（id, 标签标题），按窗口、标签顺序；短暂缓存，读不到时沿用上次的。"""
         cached_at, order = self._order
         if time.monotonic() - cached_at < ORDER_TTL:
             return order
         try:
             proc = subprocess.run(["osascript", "-"], input=ORDER_SCRIPT, capture_output=True, text=True, timeout=10)
-            order = [line.strip() for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else order
+            if proc.returncode == 0:
+                order = [(line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line.strip()]
+                order = [(uuid.strip(), title) for uuid, title in order]
         except (OSError, subprocess.TimeoutExpired):
             pass
         self._order = (time.monotonic(), order)
@@ -240,13 +326,36 @@ class Terminals:
             self._paths[session_id] = path
         return path
 
+    def create(self, cwd: str, name: str = "") -> None:
+        """在终端里新开一个 Claude Code 会话：macOS 是 iTerm2 新标签，Windows 是新控制台窗口。
+        新会话几秒后出现在 list() 里（Claude Code 启动后自己登记）。"""
+        folder = Path(cwd).expanduser()
+        if not folder.is_dir():
+            raise LingnetError(f"目录不存在：{cwd}")
+        args = ["claude", *(["-n", name.strip()] if name.strip() else [])]
+        if self.platform == "darwin":
+            command = f"cd {shlex.quote(str(folder))} && {shlex.join(args)}"
+            self._osascript(NEW_SCRIPT, [command])
+        elif self.platform == "win32":
+            exe = shutil.which("claude")
+            if not exe:
+                raise LingnetError("这台机器上找不到 claude 命令")
+            subprocess.Popen([exe, *args[1:]], cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        else:
+            raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
+
     # ---------- 内容 ----------
 
-    def items(self, session_id: str, after: int | None = None) -> dict[str, Any]:
-        """after 为空：最近 TAIL_ITEMS 条；否则只读这个字节偏移之后新写入的完整行。返回新的偏移，下次接着读。"""
+    def items(self, session_id: str, after: int | None = None, before: int | None = None) -> dict[str, Any]:
+        """after：只读这个字节偏移之后新写入的完整行，offset 是下次接着读的位置。
+        都不传：最近一页；before：这个偏移之前的一页（往上翻时惰性加载）。start 是这页的起点，为 0 表示到头了。"""
         path = self.transcript(session_id)
         size = path.stat().st_size
-        start = 0 if after is None or after > size else after
+        if after is None:
+            end = _line_end(path, size) if before is None else min(before, size)
+            start, items = _page(path, end)
+            return {"items": items, "offset": end, "start": start, "size": size}
+        start = 0 if after > size else after
         with path.open("rb") as file:
             file.seek(start)
             data = file.read(size - start)
@@ -259,8 +368,6 @@ class Terminals:
                 continue
             if isinstance(record, dict):
                 items.extend(_record_items(record))
-        if after is None:
-            items = merge_thinking(items)[-TAIL_ITEMS:]
         return {"items": items, "offset": start + end, "size": size}
 
     # ---------- 终端 ----------
@@ -275,9 +382,16 @@ class Terminals:
         raise LingnetError("这个会话不是在终端里开的（如程序调用的），只能查看不能操作")
 
     def _iterm(self, target: str, action: str, parts: list[str], submit: bool) -> str:
+        result = self._osascript(SCRIPT, [target, action, "1" if submit else "0", *parts])
+        if result == "missing":
+            raise LingnetError("iTerm2 里找不到这个会话的窗口")
+        return result
+
+    @staticmethod
+    def _osascript(script: str, argv: list[str]) -> str:
         try:
-            proc = subprocess.run(["osascript", "-", target, action, "1" if submit else "0", *parts], input=SCRIPT,
-                                  capture_output=True, text=True, timeout=15 + len(parts))
+            proc = subprocess.run(["osascript", "-", *argv], input=script, capture_output=True, text=True,
+                                  timeout=15 + len(argv))
         except subprocess.TimeoutExpired as exc:
             raise LingnetError("iTerm2 没有响应：可能有系统弹窗在等确认（自动化 → iTerm），请到 Mac 上处理") from exc
         if proc.returncode != 0:
@@ -287,10 +401,7 @@ class Terminals:
             if "-1712" in detail:
                 raise LingnetError("iTerm2 没有响应：可能有系统弹窗在等确认，请到 Mac 上处理")
             raise LingnetError(f"操作 iTerm2 失败：{detail[-300:]}")
-        result = proc.stdout.rstrip("\n")
-        if result == "missing":
-            raise LingnetError("iTerm2 里找不到这个会话的窗口")
-        return result
+        return proc.stdout.rstrip("\n")
 
     def screen(self, session_id: str) -> dict[str, Any]:
         lines = self._control(session_id, "screen").splitlines()

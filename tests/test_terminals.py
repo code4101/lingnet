@@ -14,7 +14,7 @@ def claude_dir(tmp_path, monkeypatch):
     (tmp_path / "projects" / "-repo").mkdir(parents=True)
     monkeypatch.setattr(module.sys, "platform", "darwin")
     monkeypatch.setattr(module, "_iterm_sessions", lambda pids: {pid: f"UUID-{pid}" for pid in pids})
-    monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [])
+    monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [(f"UUID-{os.getpid()}", ""), (f"UUID-{os.getppid()}", "")])
     return tmp_path
 
 
@@ -77,8 +77,33 @@ def test_order_follows_iterm_tabs_and_windows_console(claude_dir, monkeypatch):
     first, second = os.getpid(), os.getppid()
     register(claude_dir, first, "s-a", startedAt=1)
     register(claude_dir, second, "s-b", startedAt=2, entrypoint="cli")
-    monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [f"UUID-{second}", f"UUID-{first}"])
-    assert [i["session_id"] for i in Terminals(claude_dir, platform="darwin").list()] == ["s-b", "s-a"]
-    # Windows：按开启先后；终端里开的（cli）能操作，程序拉起的只能看
+    monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [(f"UUID-{second}", "◐ 数据平台 (claude)"), (f"UUID-{first}", "")])
+    items = Terminals(claude_dir, platform="darwin").list()
+    assert [(i["session_id"], i["name"], i["background"]) for i in items] == [("s-b", "数据平台", False), ("s-a", "测试", False)]
+    # 标签已关掉（iTerm2 里找不到）的算后台，排最后、不能操作
+    monkeypatch.setattr(Terminals, "_iterm_order", lambda self: [(f"UUID-{first}", "")])
+    items = Terminals(claude_dir, platform="darwin").list()
+    assert [(i["session_id"], i["control"], i["background"]) for i in items] == [("s-a", "iterm", False), ("s-b", "", True)]
+    # Windows：终端里开的（cli）在前、能操作，程序拉起的排后、只能看；各自按开启先后
     items = Terminals(claude_dir, platform="win32").list()
-    assert [(i["session_id"], i["control"]) for i in items] == [("s-a", ""), ("s-b", "console")]
+    assert [(i["session_id"], i["control"]) for i in items] == [("s-b", "console"), ("s-a", "")]
+
+
+def test_items_page_backwards_by_whole_turns(claude_dir, monkeypatch):
+    """首屏只读最近一页，往上翻用 before 取更早的；每页从一轮你发的消息开始，不把一轮拆开。"""
+    monkeypatch.setattr(module, "PAGE_ITEMS", 3)
+    monkeypatch.setattr(module, "CHUNK", 64)  # 小块，覆盖跨块拼行
+    path = claude_dir / "projects" / "-repo" / "s1.jsonl"
+    turns = [[{"type": "user", "message": {"content": f"问{n}"}}]
+             + [{"type": "assistant", "message": {"content": [{"type": "text", "text": f"答{n}-{k}"}]}} for k in range(2)]
+             for n in range(4)]
+    path.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for turn in turns for line in turn) + '{"type": "us')
+    t = Terminals(claude_dir, platform="darwin")
+    page = t.items("s1")
+    assert [i["text"] for i in page["items"]] == ["问3", "答3-0", "答3-1"]
+    assert page["offset"] == path.stat().st_size - len('{"type": "us')
+    seen = [page["items"]]
+    while page["start"]:
+        page = t.items("s1", before=page["start"])
+        seen.insert(0, page["items"])
+    assert [i["text"] for chunk in seen for i in chunk][::3] == ["问0", "问1", "问2", "问3"]
