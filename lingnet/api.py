@@ -112,6 +112,16 @@ class Message(BaseModel):
     model: Optional[str] = None
 
 
+class TerminalInput(BaseModel):
+    text: str = ""
+    #: 粘贴后按回车发送；False 只放进输入框
+    submit: bool = True
+
+
+class TerminalKey(BaseModel):
+    key: str
+
+
 class Attachment(BaseModel):
     path: str
     name: str = ""
@@ -529,6 +539,32 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             return backend(ai).get_run(run_id)
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    # ---------- 终端镜像：本机 iTerm2 里运行的 Claude Code 会话 ----------
+
+    terminals = node.terminals
+
+    @router.get("/terminals")
+    def list_terminals():
+        return {"available": terminals.available(), "items": terminals.list()}
+
+    @router.get("/terminals/{session_id}/items")
+    def terminal_items(session_id: str, after: Optional[int] = Query(None, ge=0)):
+        return _call(terminals.items, session_id, after)
+
+    @router.get("/terminals/{session_id}/screen")
+    def terminal_screen(session_id: str):
+        return _call(terminals.screen, session_id)
+
+    @router.post("/terminals/{session_id}/input")
+    def terminal_input(session_id: str, payload: TerminalInput):
+        _call(terminals.send, session_id, payload.text, payload.submit)
+        return {"ok": True}
+
+    @router.post("/terminals/{session_id}/key")
+    def terminal_key(session_id: str, payload: TerminalKey):
+        _call(terminals.key, session_id, payload.key)
+        return {"ok": True}
 
     @router.get("/chat")
     def chat_backends():

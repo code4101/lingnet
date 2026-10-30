@@ -16,6 +16,7 @@
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
 本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
+终端镜像          lingnet/terminals.py  本机 iTerm2 里运行的 Claude Code：会话登记 + jsonl 结构化显示，AppleScript 读画面、粘贴输入、按键（仅 macOS）
 节点核心          lingnet/node.py       会话·轮次（自带 SQLite）、调用链、通知、系统提示词
 网络层            lingnet/api.py        节点接口（令牌）+ 管理接口（宿主管理员）
                   lingnet/peers.py      联系对端的客户端（兼容 device-agent v1）

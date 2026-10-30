@@ -23,6 +23,7 @@ from lingnet.platform import Cancelled, Platform, current_platform
 from lingnet.roles import ROLES, get_role
 from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
 from lingnet.store import Store
+from lingnet.terminals import Terminals
 
 PROTOCOL_VERSION = "v1"
 LINGNET_VERSION = "0.1"
@@ -66,6 +67,7 @@ class Node:
         self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
+        self.terminals = Terminals()
 
     # ---------- 配置与身份 ----------
 

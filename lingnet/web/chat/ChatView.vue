@@ -13,8 +13,8 @@ import {
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
 import PermissionCard from './PermissionCard.vue'
-import { formatDuration } from './time'
 import ToolGroup from './ToolGroup.vue'
+import { buildBlocks, turnEndKeys, type Block } from './transcript'
 
 /** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
 const props = defineProps<{ info: ChatInfo; backends: ChatInfo[] }>()
@@ -412,64 +412,9 @@ function changeMode(mode: PermissionMode) {
   writeStorage(MODE_KEY, mode)
 }
 
-/** 一轮的最终回复：其后（跳过结果行和报错）是下一条提问或列表末尾，悬停显示完成时间。 */
-const turnEnds = computed(() => {
-  const ends = new Set<string>()
-  let closed = !running.value
-  for (let i = items.value.length - 1; i >= 0; i--) {
-    const entry = items.value[i]!
-    if (entry.kind === 'user' || entry.kind === 'image') closed = true
-    else if (entry.kind === 'text' && closed) { ends.add(entry.key); closed = false }
-    else if (entry.kind !== 'result' && entry.kind !== 'error') closed = false
-  }
-  return ends
-})
-
-// ---------- 一轮结束后把过程折叠成「用时 …」一行，与 Codex 一致；进行中的一轮全部展开 ----------
-
-type RunStep = Extract<DisplayItem, { kind: 'tool' | 'thinking' }>
-type Step = { key: string; item: DisplayItem } | { key: string; steps: RunStep[] }
-type Block = { key: string; item: DisplayItem } | { key: string; steps: Step[]; label: string }
-
-/** 过程里连续的工具调用合成一行；Claude 每次调用工具前都会先思考，其间的思考一并收进去。 */
-function toSteps(list: DisplayItem[]): Step[] {
-  const steps: Step[] = []
-  let run: RunStep[] = []
-  const flush = () => {
-    if (run.filter(item => item.kind === 'tool').length > 1) steps.push({ key: `g${run[0]!.key}`, steps: run })
-    else for (const item of run) steps.push({ key: item.key, item })
-    run = []
-  }
-  for (const item of list) {
-    if (item.kind === 'tool' || item.kind === 'thinking') run.push(item)
-    else { flush(); steps.push({ key: item.key, item }) }
-  }
-  flush()
-  return steps
-}
-
-const blocks = computed<Block[]>(() => {
-  const result: Block[] = []
-  let buffer: DisplayItem[] = []
-  let turnStart: number | undefined
-  const flush = () => { for (const item of buffer) result.push({ key: item.key, item }); buffer = [] }
-  for (const item of items.value) {
-    if (item.kind === 'user' || item.kind === 'image') {
-      flush()
-      result.push({ key: item.key, item })
-      if (item.kind === 'user') turnStart = item.ts
-    } else if (item.kind === 'text' && turnEnds.value.has(item.key)) {
-      if (buffer.length) {
-        const label = turnStart && item.ts ? `用时 ${formatDuration(item.ts - turnStart)}` : '处理过程'
-        result.push({ key: `p${buffer[0]!.key}`, steps: toSteps(buffer), label })
-      }
-      buffer = []
-      result.push({ key: item.key, item })
-    } else buffer.push(item)
-  }
-  flush()
-  return result
-})
+/** 一轮的最终回复，悬停显示完成时间；过程折叠规则见 transcript.ts。 */
+const turnEnds = computed(() => turnEndKeys(items.value, running.value))
+const blocks = computed<Block[]>(() => buildBlocks(items.value, turnEnds.value))
 
 const openProcesses = ref(new Set<string>())
 function toggleProcess(key: string) {

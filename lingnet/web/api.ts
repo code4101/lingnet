@@ -91,6 +91,8 @@ export type ChatItem = { ts?: number } & (
   | { kind: 'image'; src: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { kind: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+  // 一行说明（如后台任务通知），不算谁的发言
+  | { kind: 'result'; text: string; error: boolean }
 )
 
 export interface PermissionRequest {
@@ -132,6 +134,14 @@ export interface RunSummary {
 /** 已上传到本节点的附件；图片直接交给 AI，其他文件在消息里给出本机路径。 */
 export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
+
+/** 终端镜像：本机 iTerm2 里运行的 Claude Code 会话。status：busy / idle / waiting（等确认）/ shell。 */
+export interface TerminalSession {
+  pid: number; session_id: string; name: string; cwd: string; status: string; waiting_for: string
+  updated_at: number; started_at: number; version: string; iterm: string
+}
+export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' | 'left' | 'right' | 'ctrl-c' | 'backspace'
+  | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
 
 const ADMIN = '/lingnet/admin'
 
@@ -200,6 +210,15 @@ export function createApi(binding: LingnetHostBinding) {
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     },
+
+    terminals: () => data(http.get<{ available: boolean; items: TerminalSession[] }>(`${ADMIN}/terminals`)),
+    /** 不传 after：最近一批；传上次返回的 offset：只取之后新写入的。 */
+    terminalItems: (id: string, after?: number) =>
+      data(http.get<{ items: ChatItem[]; offset: number }>(`${ADMIN}/terminals/${id}/items`, { params: after === undefined ? {} : { after } })),
+    terminalScreen: (id: string) => data(http.get<{ text: string }>(`${ADMIN}/terminals/${id}/screen`)),
+    terminalInput: (id: string, text: string, submit = true) =>
+      http.post(`${ADMIN}/terminals/${id}/input`, { text, submit }, { timeout: 20_000 }),
+    terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
     chatSessions: (ai: string, offset = 0, limit = 50) =>
