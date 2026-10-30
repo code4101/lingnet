@@ -46,6 +46,8 @@ class TurnRequest(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
     runtime: Optional[str] = None
     model: Optional[str] = None
+    #: 本会话正有一轮在跑时并入那一轮（执行中插话），而不是排队
+    steer: bool = False
 
 
 class SessionCreateRequest(TurnRequest):
@@ -240,7 +242,7 @@ def peer_router(node: Node) -> APIRouter:
     def append_turn(session_id: str, payload: TurnRequest):
         return _call(node.append_turn, session_id, requester=payload.requester.model_dump(),
                      request_type=payload.request_type, instruction=payload.instruction, context=payload.context,
-                     runtime=payload.runtime, model=payload.model)
+                     runtime=payload.runtime, model=payload.model, steer=payload.steer)
 
     @router.get("/turns/{turn_id}")
     async def get_turn(turn_id: str, wait: float = Query(0, ge=0, le=MAX_WAIT_SECONDS)):

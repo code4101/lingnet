@@ -22,6 +22,7 @@ from lingnet.peers import PeerClient, check_peer
 from lingnet.platform import Cancelled, Platform, current_platform
 from lingnet.roles import ROLES, get_role
 from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
+from lingnet.runtime.base import Steering
 from lingnet.store import Store
 from lingnet.terminals import Terminals
 
@@ -41,8 +42,9 @@ MAX_RESUMES = 3
 INTERRUPTED = "灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"
 #: native_reply：回复是对方 AI 的原话（不再要求 JSON 报告）；long_poll：GET /turns/{id}?wait= 结束即返回。
 #: exec_jobs：POST /exec background=true 后台跑命令，GET /exec/{job_id}?wait= 取结果。
+#: steer：追加轮次带 steer=true 时，并入本会话正在执行的一轮（执行中插话）。
 CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_selection", "native_reply", "long_poll",
-                "exec_jobs")
+                "exec_jobs", "steer")
 REQUEST_LABELS = {"diagnose": "排查", "delegate": "委托修改", "repair": "修复"}
 
 
@@ -62,6 +64,10 @@ class Node:
         self._locks_guard = threading.Lock()
         #: 未结束轮次的取消信号；排队等会话锁的轮次也能取消。
         self._cancels: dict[str, threading.Event] = {}
+        #: 执行中插话：会话 → (正在跑的轮次, 插话通道)；正在跑的轮次 → 并入它的轮次
+        self._steering: dict[str, tuple[str, Steering]] = {}
+        self._merged: dict[str, list[str]] = {}
+        self._steer_lock = threading.Lock()
         #: 节点接口的认证失败限流（暴力猜令牌）。
         self.limiter = FailureLimiter()
         self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
@@ -245,7 +251,8 @@ class Node:
 
     def append_turn(self, session_id: str, *, requester: Any, request_type: str, instruction: str,
                     context: dict[str, Any] | None = None, runtime: str | None = None,
-                    model: str | None = None) -> dict[str, Any]:
+                    model: str | None = None, steer: bool = False) -> dict[str, Any]:
+        """steer：本会话正有一轮在跑（且运行时支持）时，把这条直接并入那一轮，不排队。"""
         self._ensure_enabled()
         session = self.store.get_session(session_id)
         if session is None:
@@ -256,8 +263,33 @@ class Node:
         requester = self._normalize_requester(requester)
         if requester["session"] and requester["session"] != session.get("peer_ref"):
             self.store.update_session(session_id, peer_ref=requester["session"])
+        if steer and (merged := self._steer(session, requester, request_type, instruction, context)):
+            return self.serialize_turn(merged)
         return self.serialize_turn(self._create_turn(session, requester, request_type, instruction, context,
                                                      **self.resolve_execution(runtime, model)))
+
+    def _steer(self, session: dict[str, Any], requester: dict[str, Any], request_type: str, instruction: str,
+               context: dict[str, Any] | None) -> dict[str, Any] | None:
+        """写进正在跑的那一轮的输入；这条轮次记录随那一轮一起结束、拿同一份回复。没有在跑的就返回 None。"""
+        if not instruction.strip():
+            raise LingnetError("instruction 不能为空")
+        who = requester.get("display_name") or requester.get("id") or "其他设备"
+        label = REQUEST_LABELS.get(request_type)
+        text = f"{who}{'（' + label + '）' if label else ''}补充（并入正在做的这一轮）：\n\n{instruction}"
+        with self._steer_lock:
+            running = self._steering.get(session["id"])
+            if running is None or not running[1].offer(text):
+                return None
+            main = self.store.get_turn(running[0])
+            turn = self.store.create_turn(session_id=session["id"], requester=requester, instruction=instruction,
+                                          request_type=request_type if request_type in REQUEST_TYPES else "ask",
+                                          context={**(context or {}), "merged_into": running[0]},
+                                          runtime=main["runtime"], model=main["model"])
+            now = time.time()
+            self.store.update_turn(turn["id"], status="running", stage="running", started_at=now, heartbeat_at=now,
+                                   stage_label="已并入正在执行的一轮")
+            self._merged.setdefault(running[0], []).append(turn["id"])
+        return self.store.get_turn(turn["id"])
 
     def _existing_turn(self, context: dict[str, Any] | None) -> dict[str, Any] | None:
         request_id = (context or {}).get(REQUEST_ID_KEY)
@@ -398,6 +430,10 @@ class Node:
                     raise LingnetError(f"运行时 {runtime.id} 不支持节点权限模式 {config['permission_mode']}")
                 threads = session.get("runtime_threads") or {}
                 resume = threads.get(runtime.id)
+                steering = Steering() if runtime.steerable else None
+                if steering:
+                    with self._steer_lock:
+                        self._steering[session["id"]] = (turn_id, steering)
                 now = time.time()
                 self.store.update_turn(turn_id, status="running", stage="calling_ai", started_at=now, heartbeat_at=now,
                                        stage_label=f"{runtime.label} 处理中")
@@ -413,6 +449,7 @@ class Node:
                     mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
                     cancel=cancel,
                     progress=self._progress_reporter(turn_id, runtime.label),
+                    steering=steering,
                 ))
                 if result.thread_id:
                     threads[runtime.id] = result.thread_id
@@ -425,9 +462,22 @@ class Node:
                 self._finish(turn, failed=True, report=failed_report(str(exc)))
             finally:
                 self._cancels.pop(turn_id, None)
+                self._settle_merged(session["id"], turn_id)
         finished = self.get_turn(turn_id)
         self._notify(finished)
         return finished
+
+    def _settle_merged(self, session_id: str, turn_id: str) -> None:
+        """这一轮结束：关掉插话通道，并入它的轮次照它的结果一起结束。"""
+        with self._steer_lock:
+            if self._steering.get(session_id, ("",))[0] == turn_id:
+                self._steering.pop(session_id)[1].close()
+            merged = self._merged.pop(turn_id, [])
+        main = self.store.get_turn(turn_id)
+        for merged_id in merged:
+            self.store.update_turn(merged_id, status=main["status"], stage=main["status"], result_report=main["result_report"],
+                                   error_message=main["error_message"], stage_label=f"随并入的一轮{main['stage_label']}",
+                                   heartbeat_at=main["finished_at"], finished_at=main["finished_at"])
 
     def _progress_reporter(self, turn_id: str, label: str):
         """AI 每做一步就刷新心跳和“正在做什么”；同一句话 10 秒内不重复写库。"""

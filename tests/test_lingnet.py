@@ -741,3 +741,64 @@ def test_claude_code_relay_restarts_then_gives_up(monkeypatch):
     with pytest.raises(RuntimeError_, match="已续流 3 次"):
         runtime.run(RunRequest(prompt="原题", system_prompt="", cwd=Path("."), idle_timeout=60, resume="old"))
     assert calls == [("原题", "old"), *[("继续", "sess-x")] * 3, ("原题", "old"), *[("继续", "sess-x")] * 3]
+
+
+def test_steer_merges_into_running_turn(client, lingnet, monkeypatch):
+    """会话正有一轮在跑时，steer 的新消息写进那一轮的输入，随它一起结束、拿同一份回复；没在跑就照常排队。"""
+    import queue
+    import threading
+    started = threading.Event()
+
+    def fake_run(self, request):
+        q = queue.Queue()
+        request.steering.attach(q, lambda text: text)
+        started.set()
+        extra = q.get(timeout=10)
+        request.steering.close()
+        return RunResult(text=f"做完了，也照补充做了：{extra.splitlines()[-1]}", thread_id="t")
+
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", fake_run)
+    monkeypatch.setattr(lingnet.node, "start_turn",
+                        lambda turn_id: threading.Thread(target=lingnet.node.run_turn, args=(turn_id,), daemon=True).start())
+    lingnet.node.save_config({"enabled": True})
+    created = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request()).json()
+    assert started.wait(10)
+    merged = client.post(f"/api/lingnet/sessions/{created['id']}/turns", headers=bearer(lingnet),
+                         json=request(instruction="顺便看看内存", steer=True)).json()
+    assert merged["status"] == "running" and merged["stage_label"] == "已并入正在执行的一轮"
+    main = client.get(f"/api/lingnet/turns/{created['turns'][0]['id']}?wait=10", headers=bearer(lingnet)).json()
+    assert main["result_report"]["final_message"] == "做完了，也照补充做了：顺便看看内存"
+    after = client.get(f"/api/lingnet/turns/{merged['id']}?wait=10", headers=bearer(lingnet)).json()
+    assert after["status"] == "completed" and after["result_report"] == main["result_report"]
+    # 没有在跑的轮次时 steer 照常起新一轮
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", lambda self, request: RunResult(text="新一轮", thread_id="t"))
+    queued = client.post(f"/api/lingnet/sessions/{created['id']}/turns", headers=bearer(lingnet),
+                         json=request(instruction="再来", steer=True)).json()
+    done = client.get(f"/api/lingnet/turns/{queued['id']}?wait=10", headers=bearer(lingnet)).json()
+    assert done["result_report"]["final_message"] == "新一轮" and "merged_into" not in done["context"]
+
+
+def test_claude_runtime_steering_uses_stream_json_input(lingnet, monkeypatch):
+    import queue
+    from lingnet.runtime import RunRequest
+    from lingnet.runtime.base import Steering
+    from lingnet.runtime.claude_code import ClaudeCodeRuntime as Runtime
+    monkeypatch.undo()
+    seen = {}
+
+    def fake_run(command, *, input, on_line, stdin_queue, **kwargs):
+        seen.update(command=command, input=input)
+        assert steering.offer("补一句")
+        seen["supplement"] = stdin_queue.get_nowait()
+        on_line(json.dumps({"type": "result", "result": "好了", "session_id": "cc-1"}) + "\n")
+        seen["closed"] = stdin_queue.get_nowait() is None and not steering.offer("太晚了")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    platform = QuietPlatform()
+    monkeypatch.setattr(platform, "run", fake_run)
+    steering = Steering()
+    result = Runtime(platform).run(RunRequest(prompt="看磁盘", system_prompt="s", cwd=Path("."), idle_timeout=60,
+                                              steering=steering))
+    assert "--input-format" in seen["command"] and json.loads(seen["input"])["message"]["content"] == "看磁盘"
+    assert json.loads(seen["supplement"])["message"]["content"] == "补一句" and seen["closed"]
+    assert result.text == "好了"

@@ -187,7 +187,9 @@ class Server:
         body = {"requester": {"kind": "device", "id": node["node_id"], "display_name": node["display_name"] or node["node_id"],
                               "session": self.local_ref},
                 "request_type": request_type, "instruction": instruction,
-                "context": {TRACE_KEY: {**self.trace, "hops": int(self.trace.get("hops") or 0) + 1}}}
+                "context": {TRACE_KEY: {**self.trace, "hops": int(self.trace.get("hops") or 0) + 1}},
+                # 对方这个会话正有一轮在跑时，直接插进那一轮（新消息按你的节奏到达，不排队等它做完）
+                "steer": True}
         client = self._client(target)
         body.update({k: v for k, v in {"runtime": runtime, "model": model}.items() if v is not None})
         started = time.monotonic()

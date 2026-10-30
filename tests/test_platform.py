@@ -84,3 +84,20 @@ def test_streaming_run_kills_after_silence():
     with pytest.raises(subprocess.TimeoutExpired):
         GenericPlatform().run([sys.executable, "-c", code], on_line=lambda line: None, idle_timeout=1.5)
     assert time.monotonic() - started < 5
+
+
+def test_streaming_run_keeps_stdin_open_for_queue():
+    """stdin_queue：写完 input 不关 stdin，继续写队列里的行，取到 None 才关（执行中插话）。"""
+    import queue
+    code = "import sys\nfor line in sys.stdin:\n    print('got', line.strip(), flush=True)"
+    q = queue.Queue()
+    lines = []
+
+    def on_line(line):
+        lines.append(line.strip())
+        if line.strip() == "got a":
+            q.put("b\n")
+            q.put(None)
+
+    proc = GenericPlatform().run([sys.executable, "-c", code], input="a\n", on_line=on_line, idle_timeout=10, stdin_queue=q)
+    assert proc.returncode == 0 and lines == ["got a", "got b"]

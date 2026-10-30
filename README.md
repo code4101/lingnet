@@ -153,6 +153,10 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 请求方要求特定格式（如微信中转要 JSON）时由指令自己说明，原样返回。旧节点回的结构化报告（`findings` 等字段）照常解析。
 `manifest.capabilities` 含 `native_reply`、`long_poll`。
 
+**执行中插话**：追加轮次带 `steer: true`（命令行与 MCP `ask_peer` 默认带），本会话正有一轮在跑时，这条直接写进那一轮 AI 的输入
+（Claude Code 以 `--input-format stream-json` 运行、stdin 保持打开，在下一个工具间隙并入本轮），新轮次记录随那一轮一起结束、拿同一份回复；
+没有在跑的轮次或运行时不支持（Codex）时照常排队。
+
 **不截断**：接待方用流式输出跑 AI（Claude Code `stream-json`、Codex `--json`），每个事件都刷新心跳，并把当前一步写进 `stage_label`（如 `Claude Code · Bash：git pull`）；
 一轮没有总时长限制，连续无输出超过 `timeout_seconds`（默认 900，配置页“无输出判卡死”）才结束。
 
