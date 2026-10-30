@@ -14,12 +14,14 @@ const props = defineProps({
   http: { type: [Object, Function] as PropType<HttpClient>, required: true },
   authHeaders: { type: Function as PropType<() => Record<string, string>>, required: true },
   apiRoot: { type: String, default: undefined },
+  // 终端页签标题由宿主按本机绑定的终端版本传入（如 CodeHub Mac 为 iTerm2 版）。
+  terminalLabel: { type: String, default: '终端' },
 })
 provide(API_KEY, createApi(props))
 
 type Tab = 'chat' | 'terminal' | 'collab' | 'messages' | 'node'
 const TABS: { key: Tab; label: string }[] = [
-  { key: 'chat', label: '本机对话' }, { key: 'terminal', label: '终端' }, { key: 'collab', label: '设备协作' },
+  { key: 'chat', label: '本机对话' }, { key: 'terminal', label: props.terminalLabel }, { key: 'collab', label: '设备协作' },
   { key: 'messages', label: '消息与文件' }, { key: 'node', label: '节点与设备' },
 ]
 const TAB_KEY = 'lingnet:tab'
