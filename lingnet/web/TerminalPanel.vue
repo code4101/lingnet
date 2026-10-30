@@ -31,7 +31,6 @@ const narrow = ref(false)
 let media: MediaQueryList | undefined
 const syncNarrow = () => { narrow.value = !!media?.matches }
 const screen = ref('')
-const showScreen = ref(false)
 const scroller = ref<HTMLElement>()
 const screenBox = ref<HTMLElement>()
 let offset: number | undefined
@@ -110,7 +109,7 @@ async function pullItems() {
 
 async function pullScreen() {
   const session = current.value
-  if (!session?.control || !(showScreen.value || waiting.value)) return
+  if (!session?.control || !waiting.value) return
   try { screen.value = (await api.terminalScreen(session.session_id)).text } catch (error) { screen.value = errorMessage(error) }
   // 画面和终端一样停在最底下（输入框、确认选项都在那里）
   await nextTick()
@@ -200,19 +199,43 @@ async function press(key: TerminalKey) {
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
-/** 和终端里一样：回车发送，Shift+回车换行；输入法选字时的回车不算。 */
+/** 和终端里一样：回车发送，Shift+回车换行，输入框空着时 Esc 打断；输入法选字时的按键不算。 */
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.isComposing) return
+  if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     void send()
+  } else if (event.key === 'Escape' && !draft.value && (busy.value || waiting.value)) {
+    event.preventDefault()
+    void press('esc')
   }
 }
 
-const KEY_BUTTONS: { key: TerminalKey; label: string; title: string }[] = [
-  { key: 'esc', label: 'Esc', title: '中断 / 取消' }, { key: '1', label: '1', title: '选第 1 项' }, { key: '2', label: '2', title: '选第 2 项' },
-  { key: '3', label: '3', title: '选第 3 项' }, { key: 'up', label: '↑', title: '上' }, { key: 'down', label: '↓', title: '下' },
-  { key: 'enter', label: '⏎', title: '回车' }, { key: 'shift-tab', label: '⇧Tab', title: '切换权限模式' },
-]
+/** cc 弹出的选项（权限确认、提问）：从终端画面认出最后一组编号选项和上面的问题，弹成卡片；认不出就直接给画面。 */
+const choice = computed(() => {
+  if (!waiting.value || !screen.value) return null
+  const lines = screen.value.split('\n').map(line => line.replace(/^[\s│┃|]+|[\s│┃|]+$/g, ''))
+  const tail = Math.max(0, lines.length - 40)
+  let first = -1
+  for (let i = lines.length - 1; i >= tail; i--) if (/^(❯\s*)?1\.\s+\S/.test(lines[i]!)) { first = i; break }
+  if (first < 0) return null
+  const options: { key: TerminalKey; label: string; selected: boolean }[] = []
+  for (let i = first, n = 1; i < lines.length && n <= 9; i++) {
+    const match = lines[i]!.match(/^(❯\s*)?(\d+)\.\s+(.+)$/)
+    if (match && Number(match[2]) === n) {
+      options.push({ key: String(n) as TerminalKey, label: match[3]!.trim(), selected: !!match[1] })
+      n++
+    }
+  }
+  const question: string[] = []
+  for (let i = first - 1; i >= tail && question.length < 4; i--) {
+    const line = lines[i]!.trim()
+    if (!line) continue
+    if (/^[─━═╌┄╭╮╰╯\-—]+$/.test(line)) break
+    question.unshift(line)
+  }
+  return options.length ? { question: question.join('\n'), options } : null
+})
 
 function ago(ms: number) {
   return ms ? formatStamp(ms) : ''
@@ -278,10 +301,21 @@ onBeforeUnmount(() => {
           </div>
           <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
         </template>
-        <div v-if="busy" class="working"><span class="spinner" />{{ STATUS[current!.status] }}…</div>
+        <div v-if="busy" class="working">
+          <span class="spinner" />{{ STATUS[current!.status] }}…
+          <button v-if="current!.control" class="stop" title="打断（同终端里按 Esc）" @click="press('esc')">停止</button>
+        </div>
       </div>
 
-      <div v-if="current && (showScreen || waiting)" ref="screenBox" class="screen">
+      <div v-if="current && waiting && choice" class="choice">
+        <div v-if="choice.question" class="choice-question">{{ choice.question }}</div>
+        <div class="choice-options">
+          <button v-for="option in choice.options" :key="option.key" class="choice-option" :class="{ selected: option.selected }" @click="press(option.key)">
+            {{ option.label }}
+          </button>
+        </div>
+      </div>
+      <div v-else-if="current && waiting && current.control" ref="screenBox" class="screen">
         <pre>{{ screen || '读取终端画面…' }}</pre>
       </div>
 
@@ -296,10 +330,6 @@ onBeforeUnmount(() => {
           :disabled="!current.control" :placeholder="current.control ? `发给「${current.name || '终端'}」，回车发送，Shift+回车换行，可粘贴图片` : '这个会话不是在终端里开的，只能查看'"
           @keydown="onKey" @paste="onPaste"
         />
-        <div class="keys">
-          <button v-for="b in KEY_BUTTONS" :key="b.key" class="key" :title="b.title" :disabled="!current.control" @click="press(b.key)">{{ b.label }}</button>
-          <button class="key screen-toggle" :class="{ on: showScreen || waiting }" title="显示终端当前画面（等你确认时自动显示）" @click="showScreen = !showScreen; pullScreen()">画面</button>
-        </div>
       </footer>
     </section>
   </div>
@@ -332,11 +362,15 @@ onBeforeUnmount(() => {
 .screen { flex: none; max-height: 40%; max-width: 888px; overflow: auto; margin: 0 16px; border-radius: 8px; background: #1f2329; }
 .screen pre { margin: 0; padding: 10px 12px; color: #e5e6eb; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 .composer { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 16px 14px; max-width: 920px; }
-.keys { display: flex; flex-wrap: wrap; gap: 4px; }
-.key { min-width: 30px; height: 24px; padding: 0 8px; border: 1px solid #dcdfe6; border-radius: 5px; background: #fff; color: #606266; font: 12px ui-monospace, Menlo, monospace; cursor: pointer; }
-.key:hover:not(:disabled) { border-color: #409eff; color: #409eff; }
-.key:disabled { opacity: .4; cursor: not-allowed; }
-.screen-toggle { margin-left: auto; font-family: inherit; }
+.stop { margin-left: 4px; padding: 1px 8px; border: 1px solid #dcdfe6; border-radius: 10px; background: #fff; color: #606266; font-size: 12px; cursor: pointer; }
+.stop:hover { border-color: #f56c6c; color: #f56c6c; }
+.choice { flex: none; max-width: 856px; margin: 0 16px 4px; padding: 12px 16px; border: 1px solid #f3d19e; border-radius: 10px; background: #fdf6ec; }
+.choice-question { margin-bottom: 10px; font-size: 13px; line-height: 1.6; color: #303133; white-space: pre-wrap; }
+.choice-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.choice-option { padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; color: #303133; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.choice-option:hover { border-color: #409eff; color: #409eff; }
+.choice-option.selected { border-color: #409eff; }
+.narrow .choice { margin: 0 12px 4px; }
 .images { display: flex; flex-wrap: wrap; gap: 6px; }
 .image-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 2px; border: 1px solid #dcdfe6; border-radius: 6px; background: #f5f7fa; font-size: 12px; color: #606266; }
 .image-chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
@@ -348,7 +382,6 @@ onBeforeUnmount(() => {
 .narrow .messages { padding: 12px; }
 .narrow .screen { margin: 0 12px; }
 .narrow .composer { padding: 8px 12px 12px; }
-.screen-toggle.on { border-color: #409eff; color: #409eff; background: #ecf5ff; }
 @keyframes spin { to { transform: rotate(360deg) } }
 @keyframes pulse { 50% { opacity: .35 } }
 </style>
