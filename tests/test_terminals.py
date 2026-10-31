@@ -111,3 +111,49 @@ def test_items_page_backwards_by_whole_turns(claude_dir, monkeypatch):
         page = t.items("s1", before=page["start"])
         seen.insert(0, page["items"])
     assert [i["text"] for chunk in seen for i in chunk][::3] == ["问0", "问1", "问2", "问3"]
+
+
+def test_create_returns_at_once_and_reports_progress(claude_dir, monkeypatch):
+    import threading
+
+    from lingnet.terminals import Terminals
+
+    terms = Terminals(claude_dir, platform="darwin")
+    gate, sent = threading.Event(), []
+
+    def slow_open(parts):
+        gate.wait(5)
+        sent.append(parts)
+        return {"pid": 42, "session_id": "s-new"}
+
+    monkeypatch.setattr(terms, "_open_and_send", slow_open)
+    token = terms.create([{"text": "hi"}])["token"]
+    assert terms.creating() == [{"token": token, "started_at": terms.creating()[0]["started_at"], "pid": None,
+                                 "session_id": "", "error": "", "done": False}]
+    gate.set()
+    for _ in range(50):
+        if terms.creating()[0]["done"]:
+            break
+        threading.Event().wait(0.05)
+    entry = terms.creating()[0]
+    assert (entry["pid"], entry["session_id"], entry["error"], sent) == (42, "s-new", "", [[{"text": "hi"}]])
+
+
+def test_create_failure_is_reported_not_raised(claude_dir, monkeypatch):
+    import threading
+
+    from lingnet.errors import LingnetError
+    from lingnet.terminals import Terminals
+
+    terms = Terminals(claude_dir, platform="darwin")
+
+    def fail(parts):
+        raise LingnetError("没有按时启动")
+
+    monkeypatch.setattr(terms, "_open_and_send", fail)
+    terms.create([])
+    for _ in range(50):
+        if terms.creating()[0]["done"]:
+            break
+        threading.Event().wait(0.05)
+    assert terms.creating()[0]["error"] == "没有按时启动"

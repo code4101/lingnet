@@ -136,6 +136,11 @@ export interface Attachment { path: string; name: string; size: number; media_ty
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
 
 /** 终端镜像：本机 iTerm2 里运行的 Claude Code 会话。status：busy / idle / waiting（等确认）/ shell。 */
+/** 后台新建中的终端会话：done 后 pid/session_id 有值，或 error 说明失败原因。 */
+export interface TerminalCreating {
+  token: string; started_at: number; pid: number | null; session_id: string; error: string; done: boolean
+}
+
 export interface TerminalSession {
   pid: number; session_id: string; name: string; cwd: string; status: string; waiting_for: string
   updated_at: number; started_at: number; version: string; iterm: string
@@ -217,9 +222,10 @@ export function createApi(binding: LingnetHostBinding) {
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     },
 
-    terminals: () => data(http.get<{ available: boolean; items: TerminalSession[] }>(`${ADMIN}/terminals`)),
+    terminals: () => data(http.get<{ available: boolean; items: TerminalSession[]; creating?: TerminalCreating[] }>(`${ADMIN}/terminals`)),
     /** 新开一个 Claude Code 会话（macOS 为 iTerm2 按默认配置开的新标签，Windows 为新控制台窗口），启动好后发进第一个问题，返回这个会话。 */
-    terminalCreate: (parts: TerminalPart[]) => data(http.post<TerminalSession>(`${ADMIN}/terminals`, { parts }, { timeout: 60_000 })),
+    /** 立刻返回 token；开终端、等启动、发问题在后台做，进度见 terminals() 的 creating。 */
+    terminalCreate: (parts: TerminalPart[]) => data(http.post<{ token: string }>(`${ADMIN}/terminals`, { parts })),
     /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
     terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>
       data(http.get<{ items: ChatItem[]; offset: number; start?: number }>(`${ADMIN}/terminals/${id}/items`, { params: page })),

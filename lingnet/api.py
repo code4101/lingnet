@@ -555,7 +555,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.get("/terminals")
     def list_terminals():
-        return {"available": terminals.available(), "items": terminals.list()}
+        return {"available": terminals.available(), "items": terminals.list(), "creating": terminals.creating()}
 
     @router.post("/terminals")
     def create_terminal(payload: TerminalCreate):

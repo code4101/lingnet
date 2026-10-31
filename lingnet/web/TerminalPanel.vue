@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import 'x-markdown-vue/style'
 
-import { errorMessage, useApi, type Attachment, type TerminalKey, type TerminalPart, type TerminalSession } from './api'
+import { errorMessage, useApi, type Attachment, type TerminalKey, type TerminalCreating, type TerminalPart, type TerminalSession } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import { formatStamp } from './chat/time'
@@ -26,6 +26,8 @@ const items = ref<DisplayItem[]>([])
 const loading = ref(false)
 const draft = ref('')
 const sending = ref(false)
+/** 新会话的第一个问题已发出、后台还在开终端：先把问题显示出来，开好后自动切过去。 */
+const creating = ref<{ token: string; text: string; ts: number } | null>(null)
 /** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
 const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
 const uploading = ref(false)
@@ -54,7 +56,7 @@ function writeStorage(key: string, value: string) {
 
 const placeholder = computed(() => {
   const session = current.value
-  if (!session) return sending.value ? '正在新开终端…' : '新会话：输入第一个问题，回车后新开终端并发送'
+  if (!session) return creating.value ? '正在新开终端…' : '新会话：输入第一个问题，回车后新开终端并发送'
   return session.control ? `发给「${session.name || '终端'}」，回车发送，Shift+回车换行，可粘贴图片` : '这个会话不在终端里，只能查看'
 })
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令' }
@@ -83,9 +85,25 @@ async function refreshList() {
   try {
     const result = await api.terminals()
     available.value = result.available
+    if (creating.value?.token) settleCreating(result.creating ?? [])
     sessions.value = result.items
     if (!current.value && !composingNew.value && sessions.value.length) select(sessions.value[0]!.pid)
   } catch (error) { console.warn(errorMessage(error)) }
+}
+
+function settleCreating(list: TerminalCreating[]) {
+  const pending = creating.value!
+  const entry = list.find(e => e.token === pending.token)
+  if (!entry) { creating.value = null; return }
+  if (!entry.done) return
+  creating.value = null
+  if (entry.error) {
+    ElMessage.error(entry.error)
+    if (!draft.value) draft.value = pending.text
+  } else if (entry.pid && composingNew.value) {
+    select(entry.pid)
+    void pullItems()
+  }
 }
 
 function select(next: number) {
@@ -189,19 +207,31 @@ function toParts(text: string): TerminalPart[] {
 async function send() {
   const session = current.value
   const text = draft.value.trim()
-  if ((!session && !composingNew.value) || !text || sending.value || uploading.value) return
+  if ((!session && !composingNew.value) || !text || sending.value || uploading.value || (!session && creating.value)) return
+  const parts = toParts(text)
+  // 先清空输入框，像终端里回车一样立刻发出去；失败再把原文放回来。
+  draft.value = ''
+  clearImages()
+  if (!session) {
+    creating.value = { token: '', text, ts: Date.now() }
+    try {
+      creating.value.token = (await api.terminalCreate(parts)).token
+      void refreshList()
+    } catch (error) {
+      creating.value = null
+      if (!draft.value) draft.value = text
+      ElMessage.error(errorMessage(error))
+    }
+    return
+  }
   sending.value = true
   try {
-    if (session) await api.terminalInput(session.session_id, toParts(text))
-    else {
-      const created = await api.terminalCreate(toParts(text))
-      await refreshList()
-      select(created.pid)
-    }
-    draft.value = ''
-    clearImages()
+    await api.terminalInput(session.session_id, parts)
     setTimeout(() => { void refreshList(); void pullItems() }, 800)
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally { sending.value = false }
+  } catch (error) {
+    if (!draft.value) draft.value = text
+    ElMessage.error(errorMessage(error))
+  } finally { sending.value = false }
 }
 
 function clearImages() {
@@ -309,6 +339,7 @@ onMounted(async () => {
   await pullItems()
   timers = [
     window.setInterval(refreshList, 3000),
+    window.setInterval(() => { if (creating.value?.token) void refreshList() }, 1000),
     window.setInterval(pullItems, 1500),
     window.setInterval(pullScreen, 2000),
   ]
@@ -373,6 +404,10 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
+        </template>
+        <template v-if="composingNew && creating">
+          <MessageItem :item="{ key: 'creating', kind: 'user', text: creating.text, ts: creating.ts }" />
+          <div class="working"><span class="spinner" />正在新开终端，启动后自动发送…</div>
         </template>
         <div v-if="busy" class="working">
           <span class="spinner" />{{ STATUS[current!.status] }}…

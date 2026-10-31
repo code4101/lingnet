@@ -19,7 +19,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +100,8 @@ end timeout
 """
 #: 新会话等 Claude Code 启动登记的最长时间（秒）
 NEW_WAIT = 40
+#: 新建结束（成功或失败）后结果保留这么久（秒），供页面取走
+CREATING_KEEP = 120
 
 def _tab_title(name: str) -> str:
     """iTerm2 标签标题「✳ hf 采集 (claude)」去掉前面的状态符号和末尾的「(claude)」。"""
@@ -250,6 +254,8 @@ class Terminals:
         self.platform = platform or sys.platform
         self._paths: dict[str, Path] = {}
         self._order: tuple[float, list[tuple[str, str]]] = (0.0, [])
+        #: 后台正在新建的会话：token → {pid, session_id, error, done}
+        self._creating: dict[str, dict[str, Any]] = {}
 
     def available(self) -> bool:
         return self.platform in ("darwin", "win32") and (self.claude_dir / "sessions").is_dir()
@@ -327,12 +333,45 @@ class Terminals:
 
     def create(self, parts: list[dict[str, str]]) -> dict[str, Any]:
         """新开一个 Claude Code 会话并把第一个问题发进去：macOS 是 iTerm2 按默认配置开的新标签，
-        Windows 是在最近交互会话的目录开新控制台窗口。等它启动登记好再发，返回这个会话。"""
+        Windows 是在最近交互会话的目录开新控制台窗口。开标签、等启动登记、发问题都在后台做，这里立刻返回
+        {token}；进度在 creating() 里查，成功后带上会话的 pid / session_id，失败带 error。"""
+        if self.platform == "win32":
+            if not shutil.which("claude"):
+                raise LingnetError("这台机器上找不到 claude 命令")
+        elif self.platform != "darwin":
+            raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
+        self._prune_creating()
+        token = uuid.uuid4().hex[:12]
+        entry = {"token": token, "started_at": int(time.time() * 1000), "pid": None, "session_id": "", "error": "",
+                 "done": False}
+        self._creating[token] = entry
+        threading.Thread(target=self._create, args=(entry, parts), daemon=True, name="lingnet-new-terminal").start()
+        return {"token": token}
+
+    def creating(self) -> list[dict[str, Any]]:
+        self._prune_creating()
+        return [dict(entry) for entry in self._creating.values()]
+
+    def _prune_creating(self) -> None:
+        cutoff = time.time() * 1000 - CREATING_KEEP * 1000
+        for token in [t for t, e in self._creating.items() if e["done"] and e["started_at"] < cutoff]:
+            self._creating.pop(token, None)
+
+    def _create(self, entry: dict[str, Any], parts: list[dict[str, str]]) -> None:
+        try:
+            found = self._open_and_send(parts)
+            entry.update(pid=found["pid"], session_id=found["session_id"])
+        except Exception as exc:  # noqa: BLE001 - 后台线程的错误交给页面显示
+            entry["error"] = str(exc) or type(exc).__name__
+        finally:
+            entry["done"] = True
+
+    def _open_and_send(self, parts: list[dict[str, str]]) -> dict[str, Any]:
         known = {item["pid"] for item in self.list()}
         if self.platform == "darwin":
-            uuid = self._osascript(NEW_SCRIPT, [])
-            match = lambda item: item["iterm"] == uuid
-        elif self.platform == "win32":
+            uuid_ = self._osascript(NEW_SCRIPT, [])
+            match = lambda item: item["iterm"] == uuid_
+        else:
             exe = shutil.which("claude")
             if not exe:
                 raise LingnetError("这台机器上找不到 claude 命令")
@@ -341,8 +380,6 @@ class Terminals:
             folder = Path(recent["cwd"]) if recent and Path(recent["cwd"]).is_dir() else Path.home()
             subprocess.Popen([exe], cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             match = lambda item: item["pid"] not in known and item["control"] == "console"
-        else:
-            raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
         deadline = time.monotonic() + NEW_WAIT
         while time.monotonic() < deadline:
             time.sleep(1)
