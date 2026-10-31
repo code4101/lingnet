@@ -34,7 +34,7 @@ const dirty = computed(() => !!view.value && Object.entries(form).some(([key, va
 
 function fill(next: NodeView) {
   view.value = next
-  const { node_id: _id, token: _token, enabled: _enabled, ...editable } = next.config
+  const { node_id: _id, token: _token, enabled: _enabled, terminal_mode: _terminalMode, ...editable } = next.config
   Object.assign(form, editable)
 }
 

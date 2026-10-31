@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { provide, ref, type PropType } from 'vue'
+import { computed, onMounted, provide, ref, type PropType } from 'vue'
 
 import { API_KEY, createApi, type HttpClient } from './api'
 import ChatHub from './chat/ChatHub.vue'
@@ -18,13 +18,21 @@ const props = defineProps({
   // 终端页签标题由宿主按本机绑定的终端版本传入（如 CodeHub Mac 为 iTerm2 版）。
   terminalLabel: { type: String, default: '终端' },
 })
-provide(API_KEY, createApi(props))
+const api = createApi(props)
+provide(API_KEY, api)
+const terminalLabel = ref('终端（加载中）')
+onMounted(async () => {
+  try {
+    const node = await api.getNode()
+    terminalLabel.value = `终端（${node.config.terminal_mode === 'iterm2' ? 'iTerm2版' : '普通版'}）`
+  } catch (error) { console.warn('读取设备终端版本失败', error) }
+})
 
 type Tab = 'chat' | 'terminal' | 'skills' | 'collab' | 'messages' | 'node'
-const TABS: { key: Tab; label: string }[] = [
-  { key: 'chat', label: '本机对话' }, { key: 'terminal', label: props.terminalLabel }, { key: 'skills', label: '技能' }, { key: 'collab', label: '设备协作' },
+const TABS = computed<{ key: Tab; label: string }[]>(() => [
+  { key: 'chat', label: '本机对话' }, { key: 'terminal', label: terminalLabel.value }, { key: 'skills', label: '技能' }, { key: 'collab', label: '设备协作' },
   { key: 'messages', label: '消息与文件' }, { key: 'node', label: '节点与设备' },
-]
+])
 const TAB_KEY = 'lingnet:tab'
 function readTab(): Tab {
   try { return (localStorage.getItem(TAB_KEY) as Tab) || 'chat' } catch { return 'chat' }

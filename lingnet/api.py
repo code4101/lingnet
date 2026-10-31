@@ -10,7 +10,7 @@ import asyncio
 import json
 import shutil
 import time
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -67,6 +67,7 @@ class NodeUpdate(BaseModel):
     model: Optional[str] = None
     permission_mode: Optional[str] = None
     cwd: Optional[str] = None
+    terminal_mode: Optional[Literal['local', 'iterm2']] = None
     timeout_seconds: Optional[int] = None
     notify: Optional[bool] = None
     inbox_dir: Optional[str] = None
@@ -115,6 +116,7 @@ class Message(BaseModel):
 
 
 class TerminalInput(BaseModel):
+    request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     #: 按顺序粘贴：{"text": 文字} 或 {"path": 图片文件路径}（Claude Code 转成 [Image #N]）
     parts: list[dict[str, str]] = Field(default_factory=list)
     text: str = ""
@@ -137,9 +139,59 @@ class TerminalKey(BaseModel):
     key: str
 
 
+class TerminalRename(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
 class TerminalCreate(BaseModel):
+    request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     #: 第一个问题，格式同 TerminalInput.parts
     parts: list[dict[str, str]] = Field(default_factory=list)
+
+
+class TerminalSessionBase(BaseModel):
+    pid: int
+    session_id: str
+    name: str
+    cwd: str
+    status: str
+    waiting_for: str
+    updated_at: int
+    started_at: int
+    version: str
+    entrypoint: str
+    background: bool
+    history: bool = False
+    manual: bool = False
+
+
+class LocalTerminalSession(TerminalSessionBase):
+    backend: Literal['local']
+    control: Literal['', 'console', 'pty']
+    iterm: Literal[''] = ''
+
+
+class ITerm2TerminalSession(TerminalSessionBase):
+    backend: Literal['iterm2']
+    control: Literal['', 'iterm']
+    iterm: str
+
+
+TerminalSession = Annotated[Union[LocalTerminalSession, ITerm2TerminalSession], Field(discriminator='backend')]
+
+
+class TerminalBackendInfo(BaseModel):
+    kind: Literal['local', 'iterm2']
+    label: str
+    available: bool
+    supported: bool
+    modes: list[Literal['local', 'iterm2']]
+
+
+class TerminalList(BaseModel):
+    available: bool
+    backend: TerminalBackendInfo
+    items: list[TerminalSession]
 
 
 class Attachment(BaseModel):
@@ -560,7 +612,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
-    # ---------- 终端镜像：本机 iTerm2 里运行的 Claude Code 会话 ----------
+    # ---------- CC 终端：普通版 / iTerm2 联动版 ----------
 
     skills = node.skills
 
@@ -586,13 +638,22 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     terminals = node.terminals
 
-    @router.get("/terminals")
+    @router.get("/terminals", response_model=TerminalList)
     def list_terminals():
-        return {"available": terminals.available(), "items": terminals.list(), "creating": terminals.creating()}
+        return {"available": terminals.available(), "backend": terminals.describe(), "items": terminals.list(include_closed=True)}
 
-    @router.post("/terminals")
+    @router.post("/terminals", response_model=TerminalSession)
     def create_terminal(payload: TerminalCreate):
-        return _call(terminals.create, payload.parts)
+        return _call(terminals.create, payload.parts, payload.request_id)
+
+    @router.post("/terminals/{session_id}/rename")
+    def rename_terminal(session_id: str, payload: TerminalRename):
+        return _call(terminals.rename, session_id, payload.name)
+
+    @router.delete("/terminals/{session_id}")
+    def delete_terminal(session_id: str):
+        _call(terminals.delete, session_id)
+        return {"ok": True}
 
     @router.get("/terminals/{session_id}/items")
     def terminal_items(session_id: str, after: Optional[int] = Query(None, ge=0), before: Optional[int] = Query(None, ge=0)):
@@ -604,7 +665,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.post("/terminals/{session_id}/input")
     def terminal_input(session_id: str, payload: TerminalInput):
-        _call(terminals.send, session_id, payload.parts or ([{"text": payload.text}] if payload.text else []), payload.submit)
+        _call(terminals.send, session_id, payload.parts or ([{"text": payload.text}] if payload.text else []), payload.submit, payload.request_id)
         return {"ok": True}
 
     @router.post("/terminals/{session_id}/key")

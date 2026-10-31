@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS terminal_deleted (
+    session_id TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS terminal_requests (
+    request_id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT 'null'
+);
+-- 灵网终端显示名按 CC 会话 id 保存；不改写 CC 自己管理的登记和记录文件。
+CREATE TABLE IF NOT EXISTS terminal_names (
+    session_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS terminal_sessions (
+    session_id TEXT PRIMARY KEY,
+    snapshot TEXT NOT NULL,
+    manual INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     peer_node_id TEXT NOT NULL DEFAULT '',
@@ -109,15 +130,53 @@ def busy_in(directory: Path) -> int:
     return turns + messages
 
 
+def pid_alive(pid: int) -> bool:
+    """进程是否还在（不区分是否同一程序；pid 复用的极小概率按"还活着"处理，宁可不抢）。"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # 拒绝访问：进程在，只是不让查
+        try:
+            code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+            return not ok or code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def owner_alive(owner: str) -> bool:
+    """owner 形如 "pid:随机串"；空（升级前的旧记录）视为无主。"""
+    pid = owner.split(":", 1)[0]
+    return pid.isdigit() and pid_alive(int(pid))
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        #: 本 Store 实例（≈ 本进程里的这个灵网）的执行者标识：轮次和传输由谁执行就记谁，
+        #: 别的进程（如测试、脚本导入宿主应用）启动时据此不去抢活着的执行者手里的活。
+        self.owner = f"{os.getpid()}:{uuid.uuid4().hex[:12]}"
         with self._connect() as db:
             db.executescript(SCHEMA)
             # Keep old receipts readable; never guess the provider of an old thread.
             for table, fields in {
+                "terminal_sessions": {"manual": "INTEGER NOT NULL DEFAULT 0"},
                 "sessions": {"runtime_threads": "TEXT NOT NULL DEFAULT '{}'", "peer_ref": "TEXT NOT NULL DEFAULT ''"},
-                "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''"},
+                "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''",
+                          "owner": "TEXT NOT NULL DEFAULT ''"},
+                "messages": {"owner": "TEXT NOT NULL DEFAULT ''"},
             }.items():
                 existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                 for name, declaration in fields.items():
@@ -153,6 +212,66 @@ class Store:
 
     # ---------- 会话 ----------
 
+    def terminal_names(self) -> dict[str, str]:
+        return {row['session_id']: row['name'] for row in self._all('SELECT session_id, name FROM terminal_names')}
+
+    def remember_terminals(self, items: list[dict[str, Any]]) -> None:
+        """记录交互终端入口；CC 进程退出或登记被清理后仍可找回历史。"""
+        with self._connect() as conn:
+            conn.executemany('INSERT INTO terminal_sessions(session_id, snapshot, manual) SELECT ?, ?, ? '
+                             'WHERE NOT EXISTS(SELECT 1 FROM terminal_deleted WHERE session_id=?) '
+                             'ON CONFLICT(session_id) DO UPDATE SET snapshot=excluded.snapshot, '
+                             'manual=MAX(terminal_sessions.manual, excluded.manual) '
+                             'WHERE snapshot != excluded.snapshot OR terminal_sessions.manual < excluded.manual',
+                             [(item['session_id'], json.dumps(item, ensure_ascii=False), int(bool(item.get('manual'))), item['session_id'])
+                              for item in items if item['session_id']])
+
+    def terminal_sessions(self) -> list[dict[str, Any]]:
+        return [json.loads(row['snapshot']) for row in self._all('SELECT snapshot FROM terminal_sessions')]
+
+    def remember_manual_terminal(self, item: dict[str, Any]) -> None:
+        """用户新建入口先于启动落盘；人工会话没有过期/自动清理策略。
+
+        后续进程扫描只更新 snapshot，不能覆盖 manual 标记或删除这一行。
+        """
+        with self._connect() as conn:
+            conn.execute('INSERT INTO terminal_sessions(session_id, snapshot, manual) VALUES (?, ?, 1) '
+                         'ON CONFLICT(session_id) DO UPDATE SET snapshot=excluded.snapshot, manual=1',
+                         (item['session_id'], json.dumps(item, ensure_ascii=False)))
+
+    def manual_terminal_ids(self) -> set[str]:
+        return {row['session_id'] for row in self._all('SELECT session_id FROM terminal_sessions WHERE manual=1')}
+
+    def deleted_terminal_ids(self) -> set[str]:
+        return {row['session_id'] for row in self._all('SELECT session_id FROM terminal_deleted')}
+
+    def delete_terminal_entry(self, session_id: str) -> None:
+        """用户显式移除列表入口，保留 CC 进程和原始记录；墓碑阻止扫描重新添加。"""
+        with self._connect() as conn:
+            conn.execute('INSERT OR IGNORE INTO terminal_deleted(session_id) VALUES (?)', (session_id,))
+            conn.execute('DELETE FROM terminal_sessions WHERE session_id=?', (session_id,))
+            conn.execute('DELETE FROM terminal_names WHERE session_id=?', (session_id,))
+
+    def claim_terminal_request(self, request_id: str, fingerprint: str) -> dict[str, Any]:
+        """原子认领一次提交；先落盘再写终端，重启/超时不能重放不确定的按键。"""
+        with self._connect() as conn:
+            inserted = conn.execute('INSERT INTO terminal_requests(request_id, fingerprint, status) VALUES (?, ?, ?) '
+                                    'ON CONFLICT(request_id) DO NOTHING', (request_id, fingerprint, 'pending')).rowcount
+            row = dict(conn.execute('SELECT * FROM terminal_requests WHERE request_id=?', (request_id,)).fetchone())
+        if row['fingerprint'] != fingerprint:
+            raise ValueError('同一提交编号不能对应不同消息')
+        return {**row, 'status': 'new' if inserted else row['status'], 'result': json.loads(row['result'])}
+
+    def finish_terminal_request(self, request_id: str, status: str, result: Any = None) -> None:
+        with self._connect() as conn:
+            conn.execute('UPDATE terminal_requests SET status=?, result=? WHERE request_id=?',
+                         (status, json.dumps(result, ensure_ascii=False), request_id))
+
+    def rename_terminal(self, session_id: str, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute('INSERT INTO terminal_names(session_id, name) VALUES (?, ?) '
+                         'ON CONFLICT(session_id) DO UPDATE SET name=excluded.name', (session_id, name))
+
     def create_session(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
         row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, **fields}
@@ -172,7 +291,7 @@ class Store:
 
     def create_turn(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
-        row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, **fields}
+        row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "owner": self.owner, **fields}
         self._insert("turns", row)
         return self.get_turn(row["id"])
 
@@ -191,6 +310,14 @@ class Store:
 
     def unfinished_turns(self) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM turns WHERE status IN ('pending', 'running')")
+
+    def claim_turn(self, turn_id: str, expected_owner: str, **fields: Any) -> bool:
+        """原子认领未结束的轮次：只有 owner 仍是读到时的那个才改成本实例，多个进程同时续跑只有一个成功。"""
+        fields = _encode({"updated_at": time.time(), **fields, "owner": self.owner})
+        with self._connect() as db:
+            return db.execute(f"UPDATE turns SET {', '.join(f'{k} = ?' for k in fields)} "
+                              "WHERE id = ? AND owner = ? AND status IN ('pending', 'running')",
+                              (*fields.values(), turn_id, expected_owner)).rowcount == 1
 
     # ---------- 发出去的会话 ----------
 
@@ -212,7 +339,7 @@ class Store:
 
     def create_message(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
-        row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, **fields}
+        row = {"id": uuid.uuid4().hex, "created_at": now, "updated_at": now, "owner": self.owner, **fields}
         self._insert("messages", row)
         return self.get_message(row["id"])
 
@@ -244,6 +371,14 @@ class Store:
         with self._connect() as db:
             db.execute("UPDATE messages SET read_at = ? WHERE peer_key = ? AND direction = 'in' AND read_at IS NULL",
                        (time.time(), peer_key))
+
+    def claim_message(self, message_id: str, expected_owner: str, **fields: Any) -> bool:
+        """同 claim_turn：只收尾无主的传输，且只收尾一次。"""
+        fields = _encode({"updated_at": time.time(), **fields, "owner": self.owner})
+        with self._connect() as db:
+            return db.execute(f"UPDATE messages SET {', '.join(f'{k} = ?' for k in fields)} "
+                              f"WHERE id = ? AND owner = ? AND status IN {ACTIVE_MESSAGE_STATUSES}",
+                              (*fields.values(), message_id, expected_owner)).rowcount == 1
 
     def active_messages(self) -> list[dict[str, Any]]:
         return self._all(f"SELECT * FROM messages WHERE status IN {ACTIVE_MESSAGE_STATUSES}")

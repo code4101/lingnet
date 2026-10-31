@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import zipfile
 
@@ -163,6 +164,12 @@ def test_speedtest_and_reconcile(pair):
     assert nodes["a"].reconcile() == 1
     assert nodes["a"].messenger.get(stuck["id"])["status"] == "failed"
     assert nodes["a"].messenger.cancel(stuck["id"])["status"] == "failed"
+    # 别的进程里活着的灵网正在传的不动；它退出后才收尾
+    live = nodes["a"].store.create_message(peer_key="x", direction="out", kind="file", status="sending")
+    nodes["a"].store.update_message(live["id"], owner=f"{os.getpid()}:other")
+    assert nodes["a"].reconcile() == 0 and nodes["a"].messenger.get(live["id"])["status"] == "sending"
+    nodes["a"].store.update_message(live["id"], owner="999999999:gone")
+    assert nodes["a"].reconcile() == 1 and nodes["a"].messenger.get(live["id"])["status"] == "failed"
 
 
 def test_manifest_capabilities_and_peer_auth(pair):

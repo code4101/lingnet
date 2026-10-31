@@ -1,6 +1,7 @@
 import json
 import sys
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -468,6 +469,44 @@ def test_restart_resumes_interrupted_turn_then_gives_up(lingnet, runs):
     node.store.update_turn(turn["id"], status="running", context={RESUMES_KEY: MAX_RESUMES})
     lingnet.startup()
     assert node.get_turn(turn["id"])["status"] == "failed" and len(runs) == 2
+
+
+def test_restart_does_not_steal_live_owners_turn_and_claims_orphan_once(tmp_path, lingnet, runs):
+    """同一数据目录里另起一个灵网（如脚本/测试导入了宿主应用）：活着的执行者手里的轮次不能被续跑；
+    执行者进程不在了，多个同时启动的实例也只有一个认领续跑。"""
+    from lingnet.node import RESUMES_KEY
+    node = lingnet.node
+    node.save_config({"enabled": True})
+    turn = node.create_session(requester=request()["requester"], request_type="delegate", instruction="干活",
+                               context={}, title="")["turns"][0]
+    node.store.update_turn(turn["id"], status="running", stage="calling_ai")
+    node._cancels[turn["id"]] = threading.Event()  # 本实例的线程还在跑它
+
+    others = [Lingnet(FakeHost(tmp_path), QuietPlatform()) for _ in range(3)]
+    for other in others:
+        monkey_sync(other)
+        assert other.startup() == 0
+    assert node.get_turn(turn["id"])["status"] == "running" and len(runs) == 1
+
+    # 原执行者进程没了（pid 不存在）：三个实例并发启动，只续跑一次
+    node.store.update_turn(turn["id"], owner="999999999:gone")
+    barrier = threading.Barrier(len(others))
+
+    def boot(instance):
+        barrier.wait()
+        instance.startup()
+
+    threads = [threading.Thread(target=boot, args=(other,)) for other in others]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    resumed = node.get_turn(turn["id"])
+    assert resumed["status"] == "completed" and resumed["context"][RESUMES_KEY] == 1 and len(runs) == 2
+
+
+def monkey_sync(instance):
+    instance.node.start_turn = instance.node.run_turn
 
 
 def test_request_id_makes_turn_creation_idempotent(client, lingnet, runs):

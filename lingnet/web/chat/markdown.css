@@ -1,0 +1,18 @@
+/* 行内代码参与正文的行内排版。组件默认 inline-block + sub 会下沉并撑高所在行；
+   这里只修正 inline-code，不影响独立代码块的布局和高亮。 */
+.lingnet-markdown.x-md-renderer .x-md-inline-code {
+  display: inline;
+  vertical-align: baseline;
+  overflow: visible;
+  font-size: inherit;
+  line-height: inherit;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.lingnet-markdown.x-md-renderer .x-md-inline-code code {
+  font-size: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  padding: 0 .3em;
+}

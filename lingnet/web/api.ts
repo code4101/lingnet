@@ -24,6 +24,7 @@ export interface NodeConfig {
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
   inbox_dir: string; share_files: boolean; remote_control: boolean
+  terminal_mode: TerminalKind
 }
 /** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
 export interface NodeExport { lingnet: number; node_id: string; name: string; host: string; url: string; token: string }
@@ -135,20 +136,25 @@ export interface RunSummary {
 export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
 
-/** 终端镜像：本机 iTerm2 里运行的 Claude Code 会话。status：busy / idle / waiting（等确认）/ shell。 */
-/** 后台新建中的终端会话：done 后 pid/session_id 有值，或 error 说明失败原因。 */
-export interface TerminalCreating {
-  token: string; started_at: number; pid: number | null; session_id: string; error: string; done: boolean
+export type TerminalKind = 'local' | 'iterm2'
+export interface TerminalBackendInfo {
+  kind: TerminalKind; label: string; available: boolean; supported: boolean; modes: TerminalKind[]
 }
-
-export interface TerminalSession {
+/** 公共会话内容；交互传输由版本判别字段 backend 限定。 */
+interface TerminalSessionBase {
   pid: number; session_id: string; name: string; cwd: string; status: string; waiting_for: string
-  updated_at: number; started_at: number; version: string; iterm: string
-  /** iterm / console：能读画面、输入；空：程序拉起的会话，只能查看。 */
-  control: '' | 'iterm' | 'console'; entrypoint: string
+  updated_at: number; started_at: number; version: string; entrypoint: string
   /** 不在终端里（程序拉起的、标签已关掉的），列表里收进「后台」。 */
   background: boolean
+  /** 进程已退出，记录仍保留。 */
+  history?: boolean
+  /** 用户在普通版新建，入口持久保留，不随进程退出移除。 */
+  manual?: boolean
 }
+export type TerminalSession = TerminalSessionBase & (
+  | { backend: 'local'; control: '' | 'console' | 'pty'; iterm: '' }
+  | { backend: 'iterm2'; control: '' | 'iterm'; iterm: string }
+)
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
 export type TerminalPart = { text: string } | { path: string }
 export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' | 'left' | 'right' | 'ctrl-c' | 'backspace'
@@ -234,16 +240,17 @@ export function createApi(binding: LingnetHostBinding) {
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     },
 
-    terminals: () => data(http.get<{ available: boolean; items: TerminalSession[]; creating?: TerminalCreating[] }>(`${ADMIN}/terminals`)),
-    /** 新开一个 Claude Code 会话（macOS 为 iTerm2 按默认配置开的新标签，Windows 为新控制台窗口），启动好后发进第一个问题，返回这个会话。 */
-    /** 立刻返回 token；开终端、等启动、发问题在后台做，进度见 terminals() 的 creating。 */
-    terminalCreate: (parts: TerminalPart[]) => data(http.post<{ token: string }>(`${ADMIN}/terminals`, { parts })),
+    terminals: () => data(http.get<{ available: boolean; backend: TerminalBackendInfo; items: TerminalSession[] }>(`${ADMIN}/terminals`)),
+    /** 按节点显式选择的版本新建：普通版直接启动 CC；iTerm2 版联动其默认 Profile。 */
+    terminalCreate: (parts: TerminalPart[], requestId?: string) => data(http.post<TerminalSession>(`${ADMIN}/terminals`, { parts, request_id: requestId }, { timeout: 60_000 })),
+    terminalRename: (id: string, name: string) => data(http.post<{ session_id: string; name: string }>(`${ADMIN}/terminals/${id}/rename`, { name })),
+    terminalDelete: (id: string) => http.delete(`${ADMIN}/terminals/${id}`),
     /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
     terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>
       data(http.get<{ items: ChatItem[]; offset: number; start?: number }>(`${ADMIN}/terminals/${id}/items`, { params: page })),
     terminalScreen: (id: string) => data(http.get<{ text: string }>(`${ADMIN}/terminals/${id}/screen`)),
-    terminalInput: (id: string, parts: TerminalPart[], submit = true) =>
-      http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit }, { timeout: 60_000 }),
+    terminalInput: (id: string, parts: TerminalPart[], submit = true, requestId?: string) =>
+      http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit, request_id: requestId }, { timeout: 60_000 }),
     terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
 
     skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),
