@@ -5,12 +5,18 @@ import { MarkdownRenderer } from 'x-markdown-vue'
 import './markdown.css'
 
 import type { DisplayItem } from './display'
+import FeedbackBar from './FeedbackBar.vue'
+import { useFeedback } from './feedback'
 import ThinkingBlock from './ThinkingBlock.vue'
 import { formatStamp } from './time'
 import ToolCard from './ToolCard.vue'
 
 /** 一条消息；turnEnd 表示一轮的最终回复，悬停显示完成时间。 */
 const props = defineProps<{ item: DisplayItem; turnEnd?: boolean; running?: boolean }>()
+
+/** 有消息 id、外层提供了反馈上下文时，用户消息和一轮的最终回复下可以点赞点踩。 */
+const feedback = useFeedback()
+const mid = computed(() => feedback && (props.item.kind === 'user' || props.item.kind === 'text') ? props.item.mid : undefined)
 
 const meta = computed(() => {
   const item = props.item
@@ -24,7 +30,10 @@ const meta = computed(() => {
     <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
       <template #content><div class="user-text">{{ item.text }}</div></template>
     </Bubble>
-    <div class="meta">{{ meta }}</div>
+    <div class="foot end">
+      <FeedbackBar v-if="mid" :mid="mid" align="end" />
+      <span class="meta">{{ meta }}</span>
+    </div>
   </div>
   <el-image
     v-else-if="item.kind === 'image'" :src="item.src" :preview-src-list="[item.src]" fit="contain"
@@ -32,7 +41,10 @@ const meta = computed(() => {
   />
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
     <MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" />
-    <div v-if="turnEnd" class="meta">{{ meta }}</div>
+    <div v-if="turnEnd" class="foot">
+      <FeedbackBar v-if="mid" :mid="mid" />
+      <span class="meta">{{ meta }}</span>
+    </div>
   </div>
   <ThinkingBlock
     v-else-if="item.kind === 'thinking'" :text="item.text" :live="item.live" :started-at="item.startedAt"
@@ -50,10 +62,13 @@ const meta = computed(() => {
 .assistant :deep(.x-md-renderer) { padding: 0 !important; }
 .assistant :deep(.x-md-core > :first-child) { margin-top: 0; }
 .assistant :deep(.x-md-core > :last-child) { margin-bottom: 0; }
-/* 悬停显示时间：给发送的消息和一轮的最终回复留一行，平时透明。 */
-.msg .meta { height: 16px; margin-top: 2px; font-size: 11px; line-height: 16px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
-.msg:hover .meta { opacity: 1; }
-.user-msg .meta { text-align: right; }
+/* 悬停显示时间和点赞点踩：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在点评的一直显示。 */
+.foot { display: flex; align-items: flex-start; gap: 8px; min-height: 22px; margin-top: 2px; }
+.foot.end { flex-direction: row-reverse; }
+.meta { flex: none; font-size: 11px; line-height: 22px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
+.foot > .feedback { min-width: 0; opacity: 0; transition: opacity .15s; }
+.foot > .feedback.end { flex: 0 1 auto; }
+.msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback:has(.editor) { opacity: 1; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 </style>

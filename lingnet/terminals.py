@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from lingnet.chat.base import iso_ms, merge_thinking
+from lingnet.chat.base import iso_ms, merge_thinking, message_id
 from lingnet.errors import LingnetError
 from lingnet.store import Store
 from lingnet.terminal_backends import create_backend, TerminalBackend
@@ -77,8 +77,9 @@ def _notice(text: str) -> dict[str, Any] | None:
     return {"kind": "result", "text": f"后台任务{TASK_STATUS.get(status, status)}：{summary}", "error": status == "failed"}
 
 
-def _record_items(record: dict[str, Any]) -> list[dict[str, Any]]:
-    """会话记录的一行 → 消息条目（与本机对话同一结构）；子 agent、系统注入、元信息不显示。"""
+def _record_items(record: dict[str, Any], notices: bool = True) -> list[dict[str, Any]]:
+    """会话记录的一行 → 消息条目（与本机对话同一结构）；子 agent、系统注入、元信息不显示。
+    notices：把后台任务通知等转成一行说明（终端里这样显示；本机对话照原样显示为用户消息）。"""
     from lingnet.chat.claude_code import _dict_block_item, _visible
 
     if record.get("type") not in ("user", "assistant") or record.get("isSidechain") or record.get("isMeta"):
@@ -86,13 +87,15 @@ def _record_items(record: dict[str, Any]) -> list[dict[str, Any]]:
     content = (record.get("message") or {}).get("content")
     ts = iso_ms(record.get("timestamp"))
     items = []
-    for block in content if isinstance(content, list) else [content]:
+    for index, block in enumerate(content if isinstance(content, list) else [content]):
         item = _dict_block_item(record["type"], block)
-        if item and item["kind"] == "user":
+        if notices and item and item["kind"] == "user":
             item = _notice(item["text"]) or item
         if item and _visible(item):
             if ts:
                 item["ts"] = ts
+            if item["kind"] in ("user", "text") and (mid := message_id(record.get("uuid"), index)):
+                item["mid"] = mid
             items.append(item)
     return items
 

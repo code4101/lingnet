@@ -85,9 +85,10 @@ export interface SpeedTest {
 export type PermissionMode = string
 
 /** ts：消息时间（毫秒，历史记录读不到时缺省）；duration_ms：思考用时，从上一条消息算到思考结束。 */
+/** mid：历史条目的消息 id（取自 AI 自己的会话记录，刷新、分页后不变），人工反馈按它关联；实时条目没有。 */
 export type ChatItem = { ts?: number } & (
-  | { kind: 'user'; text: string }
-  | { kind: 'text'; text: string }
+  | { kind: 'user'; text: string; mid?: string }
+  | { kind: 'text'; text: string; mid?: string }
   | { kind: 'thinking'; text: string; duration_ms?: number }
   | { kind: 'image'; src: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
@@ -189,6 +190,22 @@ export interface MemoryView {
 export interface MemoryFile { text: string; mtime: number; editable: boolean }
 export interface SkillFile { name: string; text: string; mtime: number; editable: boolean }
 
+// ---------- 人工反馈 ----------
+
+export type FeedbackAi = 'claude-code' | 'codex'
+export type Rating = 'up' | 'down' | ''
+export interface FeedbackCategory { key: string; label: string; description: string; archived: boolean; count: number }
+export interface FeedbackSnapshot {
+  role: 'assistant' | 'user'; text: string; ts?: number | null; prompt?: string; answer?: string; tools?: string[]; cwd?: string
+}
+export interface FeedbackRecord {
+  id: string; ai: FeedbackAi; session_id: string; message_id: string; role: 'assistant' | 'user'; rating: Rating
+  categories: string[]; comment: string; expected: string; snapshot: FeedbackSnapshot; derived: string[]
+  created_at: number; updated_at: number
+}
+export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string }
+export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string }
+
 export function createApi(binding: LingnetHostBinding) {
   const { http } = binding
   const data = <T>(promise: Promise<{ data: T }>) => promise.then(r => r.data)
@@ -280,6 +297,27 @@ export function createApi(binding: LingnetHostBinding) {
     /** mtime 为打开时的修改时间，期间被别处改过会被拒绝。 */
     saveSkillFile: (id: string, name: string, text: string, mtime: number) =>
       data(http.put<SkillFile>(`${ADMIN}/skills/${id}/file`, { name, text, mtime })),
+
+    feedbackCategories: () => data(http.get<FeedbackCategory[]>(`${ADMIN}/feedback/categories`)),
+    addFeedbackCategory: (label: string) => data(http.post<FeedbackCategory>(`${ADMIN}/feedback/categories`, { label })),
+    updateFeedbackCategory: (key: string, changes: Partial<Pick<FeedbackCategory, 'label' | 'description' | 'archived'>>) =>
+      data(http.put<FeedbackCategory>(`${ADMIN}/feedback/categories/${key}`, changes)),
+    feedbackList: (filters: FeedbackFilters = {}, limit = 100, offset = 0) =>
+      data(http.get<{ total: number; items: FeedbackRecord[] }>(`${ADMIN}/feedback`, { params: { ...filters, limit, offset } })),
+    /** 同一条消息重复保存是更新；评价清空且没有文字时删除，返回 null。 */
+    saveFeedback: (ai: FeedbackAi, sessionId: string, messageId: string, input: FeedbackInput) =>
+      data(http.post<{ item: FeedbackRecord | null }>(`${ADMIN}/feedback`, { ai, session_id: sessionId, message_id: messageId, ...input }))
+        .then(r => r.item),
+    deleteFeedback: (id: string) => http.delete(`${ADMIN}/feedback/${id}`),
+    async exportFeedback(filters: FeedbackFilters = {}) {
+      const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as [string, string][]).toString()
+      const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/feedback/export${query ? `?${query}` : ''}`, { headers: binding.authHeaders() })
+      if (!response.ok) throw new Error(`导出失败：HTTP ${response.status}`)
+      const url = URL.createObjectURL(await response.blob())
+      const name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') || '')?.[1] || 'lingnet-feedback.jsonl'
+      Object.assign(document.createElement('a'), { href: url, download: name }).click()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    },
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
     chatSessions: (ai: string, offset = 0, limit = 50) =>

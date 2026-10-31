@@ -3,6 +3,9 @@
 python -m lingnet --data-dir <灵网数据目录> serve [--port 8790]           # 前台运行独立服务
 python -m lingnet --data-dir <灵网数据目录> service install|status|restart [--now]|logs|uninstall
 python -m lingnet --data-dir <灵网数据目录> admin-token                  # 本机管理口令（应急页面登录用）
+python -m lingnet --data-dir <灵网数据目录> feedback [--rating down] [--category ui-not-clean] [--ai codex] [--q 词]
+                                                                         # 人工反馈样本，JSONL（Claude Code、Codex 同一格式）
+python -m lingnet --data-dir <灵网数据目录> feedback --categories         # 反馈类别词表
 
 python -m lingnet --data-dir <灵网数据目录> peers
 python -m lingnet --data-dir <灵网数据目录> ask <设备> "指令" [--type ask] [--topic 话题] [--new] [--wait 900] [--json]
@@ -79,6 +82,10 @@ def main() -> None:
     service.add_argument("--port", type=int, default=DEFAULT_PORT)
     service.add_argument("--now", action="store_true", help="restart 时立即重启，不等空闲")
     sub.add_parser("admin-token")
+    feedback = sub.add_parser("feedback")
+    feedback.add_argument("--categories", action="store_true", help="只列类别词表")
+    for name in ("ai", "session-id", "category", "rating", "role", "q"):
+        feedback.add_argument(f"--{name}", default="")
     sub.add_parser("resources").add_argument("peer")
     render = sub.add_parser("render")
     render.add_argument("peer")
@@ -102,6 +109,16 @@ def main() -> None:
         return action(now=args.now) if args.action == "restart" else action()
     if args.command == "admin-token":
         return print(ConfigStore(args.data_dir).admin_token())
+    if args.command == "feedback":
+        from lingnet.feedback import Feedback
+
+        samples = Feedback(Path(args.data_dir) / "feedback.db")
+        if args.categories:
+            return print(json.dumps(samples.categories(), ensure_ascii=False, indent=1))
+        for line in samples.export(ai=args.ai, session_id=args.session_id, category=args.category, rating=args.rating,
+                                   role=args.role, q=args.q):
+            sys.stdout.write(line)
+        return None
 
     store = ConfigStore(args.data_dir)
     if args.command in ("resources", "render", "run"):

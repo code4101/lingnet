@@ -113,6 +113,20 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 - 附件：页面上可直接粘贴、拖入或点“＋”选择图片与文件，先上传到 `<数据目录>/lingnet/uploads/`。图片直接交给 AI（Claude Code 为图片块，Codex 为 `--image`），其他文件在消息末尾列出本机路径由 AI 自行读取；发送时只接受上传目录内的文件。
 - 两种 AI 都挂灵网 MCP 工具并默认放行（Claude Code 用 `--allowedTools mcp__lingnet`，Codex 用 `default_tools_approval_mode = "approve"`）。
 
+## 人工反馈
+
+本机对话（Claude Code、Codex）和 CC 终端里，用户消息与一轮的最终回答下悬停可点赞 / 点踩 / 点评：点踩后就地展开类别与点评框，不填也已保存；
+再点一次已选的评价即取消（没有文字时删除）。「反馈」页签按类别、评价、AI、消息类型检索，可改、删、导出 JSONL；类别右键改名或停用。
+
+- 身份：`(ai, session_id, message_id)`，message_id 取自 AI 自己的会话记录（Claude Code 记录 uuid，Codex item id；同一记录的第 n 块加 `#n`），
+  历史条目以 `mid` 字段带给页面，刷新、分页、流式结束后都不变；实时输出的条目在运行结束后按历史补上 id（正文对不上就不补）。
+- 保存时后端回会话记录核实消息存在，并存证据快照（消息正文、这一轮的提问与最终回答、用到的工具、工作目录），之后修改沿用第一次的快照。
+- 同一条消息只有一条反馈（库内唯一约束 + upsert），重复点赞不产生重复样本。类别是可复用词表，反馈存类别 key，改名不影响已有样本。
+- `derived` 记录由这条反馈派生的规则 / 记忆 / skill 引用，原始反馈不被改写。灵网不会把反馈自动写进提示词、记忆或 skill，也不发给其他设备或模型供应商。
+- 存储：`<数据目录>/feedback.db`。接口只在本机管理路由（宿主管理员）：`GET/POST /admin/feedback`、`GET/DELETE /admin/feedback/{id}`、
+  `GET /admin/feedback/export`、`GET/POST /admin/feedback/categories`、`PUT /admin/feedback/categories/{key}`；节点令牌（其他设备）无权访问。
+  本机 AI 取样本用命令行 `python -m lingnet --data-dir … feedback [--rating down] [--category …]`。
+
 ## 令牌与配对
 
 - 每个节点一个**访问令牌**（`ln_…`，32 字节随机），持有者可以向本机主体发请求。与宿主的登录账号、设备 token 完全分开；泄露时在配置页重新生成，旧令牌立即失效。
@@ -201,6 +215,7 @@ Claude Code 接待时提示词走 stdin，系统提示词与 MCP 配置写成临
 python -m lingnet --data-dir <灵网数据目录> serve [--port 8790] [--no-v1-alias]       # 前台运行独立服务
 python -m lingnet --data-dir … service install|status|restart [--now]|logs|uninstall
 python -m lingnet --data-dir … admin-token
+python -m lingnet --data-dir … feedback [--rating down] [--category 类别key] [--ai codex] [--q 词] | --categories   # 人工反馈样本 JSONL
 python -m lingnet --data-dir <宿主数据目录>/lingnet peers
 python -m lingnet --data-dir … ask <设备> "指令" [--type ask] [--topic 话题] [--new] [--wait 900] [--json]
 python -m lingnet --data-dir … turn <设备> <轮次 ID> [--wait 秒]                     # 接着等没完成的一轮

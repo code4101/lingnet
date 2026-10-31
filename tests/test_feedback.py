@@ -1,0 +1,189 @@
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from lingnet import Lingnet
+from lingnet.chat.codex import rollout_items
+from lingnet.errors import LingnetError
+from lingnet.feedback import Feedback
+from lingnet.terminals import _page
+
+from tests.test_lingnet import ADMIN, FakeHost, QuietPlatform, bearer
+
+CLAUDE_SID = "11111111-2222-3333-4444-555555555555"
+CODEX_SID = "01a1780f-f3d0-7111-80dd-f4aa4f0976d4"
+
+
+def _claude_record(uuid, kind, content, ts="2026-11-01T01:00:00Z"):
+    return {"type": kind, "uuid": uuid, "timestamp": ts, "cwd": "/work/demo",
+            "message": {"role": kind, "content": content}}
+
+
+@pytest.fixture
+def homes(tmp_path):
+    claude = tmp_path / "claude"
+    folder = claude / "projects" / "-work-demo"
+    folder.mkdir(parents=True)
+    records = [
+        _claude_record("u1", "user", "做一个设置页"),
+        _claude_record("a1", "assistant", [{"type": "thinking", "thinking": "想一想"}]),
+        _claude_record("a2", "assistant", [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {}}]),
+        _claude_record("r1", "user", [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]),
+        _claude_record("a3", "assistant", [{"type": "text", "text": "设置页做好了，加了六个按钮。"}]),
+        _claude_record("u2", "user", [{"type": "text", "text": "按钮太多"},
+                                      {"type": "text", "text": "只留保存"}]),
+        _claude_record("a4", "assistant", [{"type": "text", "text": "已精简"}]),
+        _claude_record("n1", "user", "<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>"),
+        _claude_record("a5", "assistant", [{"type": "text", "text": "后台任务完成了"}]),
+    ]
+    (folder / f"{CLAUDE_SID}.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n")
+
+    codex = tmp_path / "codex"
+    day = codex / "sessions" / "2026" / "11" / "01"
+    day.mkdir(parents=True)
+    events = [{"type": "session_meta", "payload": {"cwd": "/work/codex"}}]
+    for item in (
+        {"type": "UserMessage", "id": "cu1", "content": [{"type": "text", "text": "检查代理"}]},
+        {"type": "AgentMessage", "id": "msg_c1", "content": [{"type": "Text", "text": "代理正常"}]},
+    ):
+        events.append({"timestamp": "2026-11-01T02:00:00Z", "type": "event_msg",
+                       "payload": {"type": "item_completed", "item": item}})
+    (day / f"rollout-2026-11-01T10-00-00-{CODEX_SID}.jsonl").write_text(
+        "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n")
+    return claude, codex
+
+
+@pytest.fixture
+def store(tmp_path, homes):
+    return Feedback(tmp_path / "feedback.db", claude_dir=homes[0], codex_home=homes[1])
+
+
+def test_message_ids_come_from_records_not_positions(homes):
+    claude, codex = homes
+    path = claude / "projects" / "-work-demo" / f"{CLAUDE_SID}.jsonl"
+    _, items = _page(path, path.stat().st_size)
+    mids = [(i["kind"], i.get("mid")) for i in items if i["kind"] in ("user", "text")]
+    # 终端里后台任务通知是一行说明，不带 id；本机对话里它是用户消息，也能评价
+    assert mids == [("user", "u1"), ("text", "a3"), ("user", "u2"), ("user", "u2#1"), ("text", "a4"), ("text", "a5")]
+    # 工具、思考不带 mid
+    assert all("mid" not in i for i in items if i["kind"] in ("tool", "thinking", "tool_result"))
+    codex_items = rollout_items(next((codex / "sessions").glob("**/*.jsonl")))
+    assert [(i["kind"], i["mid"]) for i in codex_items] == [("user", "cu1"), ("text", "msg_c1")]
+
+
+def test_downvote_with_context_then_edit_is_idempotent(store):
+    saved = store.save("claude-code", CLAUDE_SID, "a3", "down")
+    snap = saved["snapshot"]
+    assert saved["role"] == "assistant" and snap["text"].startswith("设置页做好了")
+    assert snap["prompt"] == "做一个设置页" and snap["prompt_mid"] == "u1" and snap["tools"] == ["Edit"]
+    assert snap["cwd"] == "/work/demo"
+    # 补类别、点评、期望：还是同一条
+    again = store.save("claude-code", CLAUDE_SID, "a3", "down", ["ui-not-clean", "ui-not-clean"],
+                       "按钮太多", "只留一个保存按钮")
+    assert again["id"] == saved["id"] and again["categories"] == ["ui-not-clean"]
+    assert again["created_at"] == saved["created_at"] and again["snapshot"] == snap
+    # 重复点赞不产生重复样本
+    for _ in range(3):
+        store.save("claude-code", CLAUDE_SID, "a3", "up", ["ui-not-clean"], "按钮太多")
+    assert store.query()["total"] == 1
+    assert store.get_for("claude-code", CLAUDE_SID, "a3")["rating"] == "up"
+    # 清空评价且无文字 → 删除
+    assert store.save("claude-code", CLAUDE_SID, "a3", "") is None
+    assert store.query()["total"] == 0
+
+
+def test_user_message_feedback_carries_answer(store):
+    saved = store.save("claude-code", CLAUDE_SID, "u2#1", "down", comment="我的要求说得不清楚")
+    assert saved["role"] == "user" and saved["snapshot"]["text"] == "只留保存"
+    assert saved["snapshot"]["answer"] == "已精简" and saved["snapshot"]["prompt"] == "按钮太多\n\n只留保存"
+    first = store.save("claude-code", CLAUDE_SID, "u2", "up")
+    assert first["snapshot"]["answer"] == "已精简"
+
+
+def test_notification_shown_as_user_message_can_be_rated(store):
+    saved = store.save("claude-code", CLAUDE_SID, "n1", "up")
+    assert saved["role"] == "user" and saved["snapshot"]["answer"] == "后台任务完成了"
+
+
+def test_codex_messages(store):
+    saved = store.save("codex", CODEX_SID, "msg_c1", "down", ["unverified"])
+    assert saved["snapshot"]["prompt"] == "检查代理" and saved["snapshot"]["cwd"] == "/work/codex"
+    assert store.query(ai="codex", category="unverified")["total"] == 1
+    assert store.query(ai="claude-code")["total"] == 0
+
+
+def test_rejects_unknown_messages_categories_and_ids(store):
+    with pytest.raises(LookupError):
+        store.save("claude-code", CLAUDE_SID, "nope", "down")
+    with pytest.raises(LingnetError):
+        store.save("claude-code", CLAUDE_SID, "a3", "down", ["no-such-category"])
+    with pytest.raises(LingnetError):
+        store.save("claude-code", "../etc", "a3", "down")
+    with pytest.raises(LingnetError):
+        store.save("claude-code", "*", "a3", "down")
+    with pytest.raises(LingnetError):
+        store.save("gemini", CLAUDE_SID, "a3", "down")
+    assert store.query()["total"] == 0
+
+
+def test_categories_are_reusable_vocabulary(store):
+    keys = {c["key"] for c in store.categories()}
+    assert "ui-not-clean" in keys
+    custom = store.add_category("命名不清楚")
+    assert store.add_category("命名不清楚")["key"] == custom["key"]  # 同名复用
+    store.save("codex", CODEX_SID, "msg_c1", "down", [custom["key"]])
+    renamed = store.update_category(custom["key"], label="命名含糊")
+    assert renamed["count"] == 1
+    store.update_category(custom["key"], archived=True)
+    assert custom["key"] not in {c["key"] for c in store.categories(include_archived=False)}
+    with pytest.raises(LingnetError):
+        store.update_category(custom["key"], label="前端设计不够简洁优雅")
+    lines = [json.loads(line) for line in store.export(category=custom["key"])]
+    assert lines[0]["category_labels"] == ["命名含糊"] and lines[0]["snapshot"]["text"] == "代理正常"
+
+
+def test_snapshot_survives_deleted_session(store, homes):
+    store.save("claude-code", CLAUDE_SID, "a3", "down")
+    next((homes[0] / "projects").glob(f"*/{CLAUDE_SID}.jsonl")).unlink()
+    updated = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="仍可修改")
+    assert updated["comment"] == "仍可修改" and updated["snapshot"]["prompt"] == "做一个设置页"
+
+
+def test_derived_refs_keep_raw_feedback(store):
+    saved = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="原话")
+    linked = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="原话", derived=["memory:ui.md", "memory:ui.md"])
+    assert linked["derived"] == ["memory:ui.md"] and linked["id"] == saved["id"]
+    # 不传 derived 不会清掉已有引用
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", comment="原话")["derived"] == ["memory:ui.md"]
+
+
+def test_feedback_api_is_admin_only(tmp_path, homes):
+    instance = Lingnet(FakeHost(tmp_path / "data"), QuietPlatform())
+    instance.node.feedback.claude_dir, instance.node.feedback.codex_home = homes
+    app = FastAPI()
+    for router in instance.routers():
+        app.include_router(router)
+    client = TestClient(app)
+    base = "/api/lingnet/admin/feedback"
+    body = {"ai": "claude-code", "session_id": CLAUDE_SID, "message_id": "a3", "rating": "down"}
+    assert client.post(base, json=body).status_code == 403
+    assert client.get(base, headers=bearer(instance)).status_code == 403  # 设备令牌不能读人工反馈
+    assert client.get("/api/lingnet/feedback", headers=bearer(instance)).status_code == 404
+    item = client.post(base, headers=ADMIN, json=body).json()["item"]
+    item2 = client.post(base, headers=ADMIN, json={**body, "categories": ["verbose"], "comment": "太长"}).json()["item"]
+    assert item2["id"] == item["id"]
+    assert client.post(base, headers=ADMIN, json={**body, "message_id": "zzz"}).status_code == 404
+    assert client.post(base, headers=ADMIN, json={**body, "categories": ["nope"]}).status_code == 400
+    listed = client.get(base, headers=ADMIN, params={"category": "verbose"}).json()
+    assert listed["total"] == 1 and listed["items"][0]["comment"] == "太长"
+    assert client.get(base, headers=ADMIN, params={"session_id": CLAUDE_SID, "ai": "codex"}).json()["total"] == 0
+    exported = client.get(f"{base}/export", headers=ADMIN)
+    assert exported.headers["content-type"].startswith("application/x-ndjson")
+    assert json.loads(exported.text.splitlines()[0])["category_labels"] == ["啰嗦或无效文字"]
+    created = client.post(f"{base}/categories", headers=ADMIN, json={"label": "没写测试"}).json()
+    assert any(c["key"] == created["key"] for c in client.get(f"{base}/categories", headers=ADMIN).json())
+    assert client.delete(f"{base}/{item['id']}", headers=ADMIN).status_code == 200
+    assert client.get(f"{base}/{item['id']}", headers=ADMIN).status_code == 404

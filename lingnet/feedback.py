@@ -1,0 +1,347 @@
+"""人工反馈：对本机对话、终端里的具体消息点赞 / 点踩，补问题类别、点评和期望做法，形成结构化学习样本。
+
+- 消息身份：(ai, session_id, message_id)。message_id 取自 AI 自己会话记录里的消息 id（Claude Code 记录 uuid、
+  Codex item id，见 chat/base.py 的 message_id），与页面上的显示顺序、分页无关；保存时回到会话记录里核实消息存在，
+  并把这条消息与这一轮的提问 / 回答正文存成证据快照（之后会话被删、被压缩，样本仍完整）。
+- 一条消息只有一条反馈：重复点赞、改点评都是更新同一条，不会产生重复样本；评价清空且没有任何文字时删除。
+- 类别是可复用的词表（feedback_categories），反馈里存类别 key；改类别名不影响已有反馈，停用的类别不再出现在选单里。
+- derived：由这条反馈派生出的规则 / 记忆 / skill 的引用（如 memory:frontend-check-layout.md），人工或后续归纳写入，
+  原始反馈本身不被改写，两者可以互相追溯。本模块不把反馈自动写进任何提示词、记忆或 skill，也不发给模型供应商。
+- 存在灵网数据目录的 feedback.db（独立于宿主数据库与会话库），导出为 JSONL，Claude Code 与 Codex 共用同一格式。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from lingnet.errors import LingnetError
+
+AIS = ("claude-code", "codex")
+RATINGS = ("up", "down", "")
+ROLES = {"text": "assistant", "user": "user"}
+#: 证据快照里每段正文最多保留的字数。
+SNAPSHOT_CHARS = 20000
+TEXT_LIMIT = 10000
+DEFAULT_CATEGORIES = [
+    ("ui-not-clean", "前端设计不够简洁优雅", "界面堆砌、留白不当、控件多余、版式难看"),
+    ("not-finished", "没做完就停", "留尾巴、把该自己做的事交还给人、以“要我做吗”收尾"),
+    ("unverified", "没核实就下结论", "没跑测试、没看真实状态就说完成或下判断"),
+    ("off-target", "没理解需求", "答非所问、偏离原意、把转述当成要求"),
+    ("scope-creep", "擅自扩大范围", "做了没要求的功能、改了不该改的地方"),
+    ("verbose", "啰嗦或无效文字", "重复说明、过程叙述、空占位文字"),
+    ("broke-convention", "违反已有约定", "没遵守 AGENTS.md、记忆、skill 里写明的做法"),
+    ("wrong-result", "结果错误", "代码、数据或结论本身不对"),
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS feedback_categories (
+    key TEXT PRIMARY KEY,
+    label TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    sort INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id TEXT PRIMARY KEY,
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    rating TEXT NOT NULL DEFAULT '',
+    categories TEXT NOT NULL DEFAULT '[]',
+    comment TEXT NOT NULL DEFAULT '',
+    expected TEXT NOT NULL DEFAULT '',
+    snapshot TEXT NOT NULL DEFAULT '{}',
+    derived TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (ai, session_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_updated ON feedback(updated_at);
+CREATE INDEX IF NOT EXISTS feedback_session ON feedback(ai, session_id);
+"""
+JSON_FIELDS = ("categories", "snapshot", "derived")
+ID_PATTERN = re.compile(r"[\w-]{1,80}")
+MID_PATTERN = re.compile(r"[\w-]{1,120}(#\d{1,4})?")
+
+
+def _clip(text: str, limit: int = SNAPSHOT_CHARS) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}…（截断，原文 {len(text)} 字）"
+
+
+def _decode(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    for key in JSON_FIELDS:
+        item[key] = json.loads(item[key] or ("{}" if key == "snapshot" else "[]"))
+    return item
+
+
+# ---------- 从会话记录里找消息：与页面看到的历史条目同一套解析 ----------
+
+def claude_items(session_id: str, claude_dir: Path) -> tuple[list[dict[str, Any]], str]:
+    from lingnet.terminals import _record_items
+
+    path = next(iter((claude_dir / "projects").glob(f"*/{session_id}.jsonl")), None)
+    if path is None:
+        raise LookupError("找不到这个 Claude Code 会话的记录")
+    items, cwd = [], ""
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            cwd = cwd or str(record.get("cwd") or "")
+            # 后台任务通知按原样当作用户消息（本机对话这样显示），终端里它是说明行、不带消息 id，不影响按 id 查找。
+            items.extend(_record_items(record, notices=False))
+    return items, cwd
+
+
+def codex_items(session_id: str, codex_home: Path) -> tuple[list[dict[str, Any]], str]:
+    from lingnet.chat.codex import find_rollout, rollout_items
+
+    path = find_rollout(session_id, codex_home)
+    if path is None:
+        raise LookupError("找不到这个 Codex 会话的记录")
+    cwd = ""
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("type") == "session_meta":
+                cwd = str((record.get("payload") or {}).get("cwd") or "")
+                break
+    return rollout_items(path), cwd
+
+
+def message_context(items: list[dict[str, Any]], message_id: str) -> dict[str, Any]:
+    """这条消息与它所在一轮的上下文：这一轮的提问（prompt）和最终回答（answer，评的就是最终回答时不重复存）。"""
+    index = next((i for i, item in enumerate(items) if item.get("mid") == message_id), None)
+    if index is None:
+        raise LookupError("会话里没有这条消息（可能已被删除或还没写入记录）")
+    item = items[index]
+    if item["kind"] not in ROLES:
+        raise LingnetError("只能评价回答或用户消息")
+    # 一轮 = 连续的用户消息（图文混发会拆成几条）+ 之后直到下一条用户消息为止的回答过程。
+    start = index
+    while start > 0 and (items[start]["kind"] != "user" or items[start - 1]["kind"] == "user"):
+        start -= 1
+    if items[start]["kind"] != "user":
+        start = None
+    body = start if start is not None else 0
+    while body < len(items) and items[body]["kind"] == "user":
+        body += 1
+    end = next((i for i in range(max(body, index + 1), len(items)) if items[i]["kind"] == "user"), len(items))
+    snapshot: dict[str, Any] = {"role": ROLES[item["kind"]], "text": _clip(item["text"]), "ts": item.get("ts")}
+    if start is not None:
+        prompt = [items[i] for i in range(start, body)]
+        snapshot["prompt"] = _clip("\n\n".join(p["text"] for p in prompt))
+        snapshot["prompt_mid"] = prompt[0].get("mid", "")
+    answer = next((items[i] for i in range(end - 1, body - 1, -1) if items[i]["kind"] == "text"), None)
+    if answer and answer is not item:
+        snapshot["answer"] = _clip(answer["text"])
+        snapshot["answer_mid"] = answer.get("mid", "")
+    tools = [items[i]["name"] for i in range(body, end) if items[i]["kind"] == "tool"]
+    if tools:
+        snapshot["tools"] = sorted(set(tools))
+    return snapshot
+
+
+class Feedback:
+    def __init__(self, path: Path, claude_dir: Path | None = None, codex_home: Path | None = None,
+                 resolver: Callable[[str, str], tuple[list[dict[str, Any]], str]] | None = None):
+        """resolver(ai, session_id) → (该会话全部消息条目, 工作目录)；默认读本机 Claude Code / Codex 的会话记录。"""
+        self.path = Path(path)
+        self.claude_dir = claude_dir or Path.home() / ".claude"
+        self.codex_home = codex_home or Path.home() / ".codex"
+        self._resolver = resolver
+        self._lock = threading.Lock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.executescript(SCHEMA)
+            now = time.time()
+            db.executemany(
+                "INSERT OR IGNORE INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                [(key, label, desc, i, now, now) for i, (key, label, desc) in enumerate(DEFAULT_CATEGORIES)])
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def resolve(self, ai: str, session_id: str) -> tuple[list[dict[str, Any]], str]:
+        if self._resolver:
+            return self._resolver(ai, session_id)
+        if ai == "claude-code":
+            return claude_items(session_id, self.claude_dir)
+        return codex_items(session_id, self.codex_home)
+
+    # ---------- 类别 ----------
+
+    def categories(self, include_archived: bool = True) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT c.*, (SELECT COUNT(*) FROM feedback f, json_each(f.categories) j WHERE j.value = c.key) AS count"
+                " FROM feedback_categories c" + ("" if include_archived else " WHERE archived = 0")
+                + " ORDER BY archived, sort, created_at").fetchall()
+        return [{**dict(row), "archived": bool(row["archived"])} for row in rows]
+
+    def add_category(self, label: str, description: str = "") -> dict[str, Any]:
+        label = label.strip()
+        if not label or len(label) > 40:
+            raise LingnetError("类别名不能为空，最多 40 字")
+        now = time.time()
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT * FROM feedback_categories WHERE label = ?", (label,)).fetchone()
+            if row:  # 同名类别直接复用（停用的重新启用），不建重复类别
+                db.execute("UPDATE feedback_categories SET archived = 0, updated_at = ? WHERE key = ?", (now, row["key"]))
+                key = row["key"]
+            else:
+                key = f"c-{uuid.uuid4().hex[:8]}"
+                sort = db.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM feedback_categories").fetchone()[0]
+                db.execute("INSERT INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
+                           " VALUES (?, ?, ?, ?, ?, ?)", (key, label, description.strip(), sort, now, now))
+        return next(c for c in self.categories() if c["key"] == key)
+
+    def update_category(self, key: str, label: str | None = None, description: str | None = None,
+                        archived: bool | None = None) -> dict[str, Any]:
+        fields: dict[str, Any] = {}
+        if label is not None:
+            if not label.strip() or len(label.strip()) > 40:
+                raise LingnetError("类别名不能为空，最多 40 字")
+            fields["label"] = label.strip()
+        if description is not None:
+            fields["description"] = description.strip()
+        if archived is not None:
+            fields["archived"] = int(archived)
+        with self._lock, self._connect() as db:
+            if not db.execute("SELECT 1 FROM feedback_categories WHERE key = ?", (key,)).fetchone():
+                raise LookupError("没有这个类别")
+            if fields:
+                try:
+                    db.execute(f"UPDATE feedback_categories SET {', '.join(f'{k} = ?' for k in fields)}, updated_at = ?"
+                               " WHERE key = ?", (*fields.values(), time.time(), key))
+                except sqlite3.IntegrityError as exc:
+                    raise LingnetError("已有同名类别") from exc
+        return next(c for c in self.categories() if c["key"] == key)
+
+    # ---------- 反馈 ----------
+
+    def _check_identity(self, ai: str, session_id: str, message_id: str) -> None:
+        if ai not in AIS:
+            raise LingnetError(f"不支持的 AI：{ai}")
+        if not ID_PATTERN.fullmatch(session_id or ""):
+            raise LingnetError("会话 id 无效")
+        if not MID_PATTERN.fullmatch(message_id or ""):
+            raise LingnetError("消息 id 无效")
+
+    def save(self, ai: str, session_id: str, message_id: str, rating: str = "", categories: list[str] | None = None,
+             comment: str = "", expected: str = "", derived: list[str] | None = None) -> dict[str, Any] | None:
+        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、点评、期望时删除，返回 None。"""
+        self._check_identity(ai, session_id, message_id)
+        if rating not in RATINGS:
+            raise LingnetError("评价只能是 up、down 或空")
+        comment, expected = comment.strip(), expected.strip()
+        if len(comment) > TEXT_LIMIT or len(expected) > TEXT_LIMIT:
+            raise LingnetError(f"点评和期望做法各最多 {TEXT_LIMIT} 字")
+        keys = list(dict.fromkeys(categories or []))
+        empty = not rating and not keys and not comment and not expected
+        existing = self.get_for(ai, session_id, message_id)
+        if empty:
+            if existing:
+                self.delete(existing["id"])
+            return None
+        # 新反馈先回会话记录核实消息、取证据快照；已有的保留第一次的快照（会话可能已变）。
+        snapshot = existing["snapshot"] if existing else None
+        if snapshot is None:
+            items, cwd = self.resolve(ai, session_id)
+            snapshot = {**message_context(items, message_id), "cwd": cwd}
+        now = time.time()
+        with self._lock, self._connect() as db:
+            known = {row[0] for row in db.execute("SELECT key FROM feedback_categories")}
+            unknown = [key for key in keys if key not in known]
+            if unknown:
+                raise LingnetError(f"没有这些类别：{', '.join(unknown)}")
+            values = {"rating": rating, "categories": json.dumps(keys, ensure_ascii=False), "comment": comment,
+                      "expected": expected}
+            if derived is not None:
+                values["derived"] = json.dumps(list(dict.fromkeys(d.strip() for d in derived if d.strip())),
+                                               ensure_ascii=False)
+            db.execute(
+                "INSERT INTO feedback (id, ai, session_id, message_id, role, snapshot, created_at, updated_at,"
+                f" {', '.join(values)}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, {', '.join('?' * len(values))})"
+                " ON CONFLICT (ai, session_id, message_id) DO UPDATE SET"
+                f" {', '.join(f'{k} = excluded.{k}' for k in values)}, updated_at = excluded.updated_at",
+                (uuid.uuid4().hex, ai, session_id, message_id, snapshot["role"],
+                 json.dumps(snapshot, ensure_ascii=False), now, now, *values.values()))
+        return self.get_for(ai, session_id, message_id)
+
+    def get(self, feedback_id: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM feedback WHERE id = ?", (feedback_id,)).fetchone()
+        if not row:
+            raise LookupError("没有这条反馈")
+        return _decode(row)
+
+    def get_for(self, ai: str, session_id: str, message_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM feedback WHERE ai = ? AND session_id = ? AND message_id = ?",
+                             (ai, session_id, message_id)).fetchone()
+        return _decode(row) if row else None
+
+    def delete(self, feedback_id: str) -> None:
+        with self._lock, self._connect() as db:
+            if not db.execute("DELETE FROM feedback WHERE id = ?", (feedback_id,)).rowcount:
+                raise LookupError("没有这条反馈")
+
+    def query(self, ai: str = "", session_id: str = "", category: str = "", rating: str = "", role: str = "",
+              q: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+        where, args = [], []
+        for column, value in (("ai", ai), ("session_id", session_id), ("rating", rating), ("role", role)):
+            if value:
+                where.append(f"{column} = ?")
+                args.append(value)
+        if category:
+            where.append("EXISTS (SELECT 1 FROM json_each(categories) WHERE value = ?)")
+            args.append(category)
+        if q:
+            where.append("(comment LIKE ? OR expected LIKE ? OR snapshot LIKE ?)")
+            args += [f"%{q}%"] * 3
+        clause = f" WHERE {' AND '.join(where)}" if where else ""
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM feedback{clause}", args).fetchone()[0]
+            rows = db.execute(f"SELECT * FROM feedback{clause} ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                              (*args, limit, offset)).fetchall()
+        return {"total": total, "items": [_decode(row) for row in rows]}
+
+    def export(self, **filters: Any) -> Iterator[str]:
+        """JSONL：每行一条样本，类别同时给 key 和名称，Claude Code 与 Codex 同一格式。"""
+        labels = {c["key"]: c["label"] for c in self.categories()}
+        offset = 0
+        while True:
+            page = self.query(**filters, limit=500, offset=offset)
+            for item in page["items"]:
+                item["category_labels"] = [labels.get(key, key) for key in item["categories"]]
+                yield json.dumps(item, ensure_ascii=False) + "\n"
+            offset += len(page["items"])
+            if not page["items"] or offset >= page["total"]:
+                return

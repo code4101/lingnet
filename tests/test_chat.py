@@ -112,9 +112,10 @@ def test_session_items_normalizes_history(lingnet, monkeypatch):
     ]
     monkeypatch.setattr(chat_module, "get_session_messages", lambda session_id, directory: history)
     assert lingnet.chats["claude-code"].session_items("s1") == [
-        {"kind": "user", "text": "你好"},
+        {"kind": "user", "text": "你好", "mid": "u"},
         {"kind": "image", "src": "data:image/png;base64,iVBORw"},
-        {"kind": "text", "text": "要读文件"},
+        # 消息 id 取会话记录的 uuid，同一条记录的第二块起加 #序号
+        {"kind": "text", "text": "要读文件", "mid": "u#1"},
         {"kind": "tool", "id": "t1", "name": "Read", "input": {"file_path": "a"}},
         {"kind": "tool_result", "tool_use_id": "t1", "content": "内容", "is_error": False},
     ]
@@ -184,7 +185,7 @@ def test_session_items_carry_time_and_thinking_duration(lingnet, monkeypatch):
         json.dumps({"uuid": uuid, "timestamp": ts}) for uuid, ts in stamps.items()))
     start = 1792634400000
     assert lingnet.chats["claude-code"].session_items("s1") == [
-        {"kind": "user", "text": "你好", "ts": start},
+        {"kind": "user", "text": "你好", "ts": start, "mid": "a"},
         {"kind": "thinking", "text": "想一想\n\n再想想", "ts": start + 12500, "duration_ms": 12500},
-        {"kind": "text", "text": "好的", "ts": start + 13000},
+        {"kind": "text", "text": "好的", "ts": start + 13000, "mid": "c"},
     ]

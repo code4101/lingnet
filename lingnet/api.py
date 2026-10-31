@@ -128,6 +128,30 @@ class SkillToggle(BaseModel):
     enabled: bool
 
 
+class FeedbackSave(BaseModel):
+    """一条消息的反馈；同一 (ai, session_id, message_id) 重复提交是更新，不新增。"""
+    ai: Literal["claude-code", "codex"]
+    session_id: str = Field(min_length=1, max_length=80)
+    message_id: str = Field(min_length=1, max_length=130)
+    rating: Literal["up", "down", ""] = ""
+    categories: list[str] = Field(default_factory=list, max_length=20)
+    comment: str = ""
+    expected: str = ""
+    #: 派生出的规则 / 记忆 / skill 引用；不传表示不改。
+    derived: Optional[list[str]] = None
+
+
+class CategoryCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=40)
+    description: str = ""
+
+
+class CategoryUpdate(BaseModel):
+    label: Optional[str] = None
+    description: Optional[str] = None
+    archived: Optional[bool] = None
+
+
 class MemoryFile(BaseModel):
     text: str
     mtime: Optional[float] = None
@@ -662,6 +686,51 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.put("/memories/{item_id}/file")
     def write_memory(item_id: str, payload: MemoryFile):
         return _call(memories.write, item_id, payload.text, payload.mtime)
+
+    # ---------- 人工反馈：消息的点赞 / 点踩、问题类别、点评与期望做法（只在本机管理接口，不对其他设备开放） ----------
+
+    feedback = node.feedback
+
+    @router.get("/feedback/categories")
+    def feedback_categories():
+        return feedback.categories()
+
+    @router.post("/feedback/categories")
+    def add_feedback_category(payload: CategoryCreate):
+        return _call(feedback.add_category, payload.label, payload.description)
+
+    @router.put("/feedback/categories/{key}")
+    def update_feedback_category(key: str, payload: CategoryUpdate):
+        return _call(feedback.update_category, key, payload.label, payload.description, payload.archived)
+
+    def feedback_filters(ai: str = "", session_id: str = "", category: str = "", rating: str = "", role: str = "",
+                         q: str = "") -> dict[str, str]:
+        return {"ai": ai, "session_id": session_id, "category": category, "rating": rating, "role": role, "q": q}
+
+    @router.get("/feedback")
+    def list_feedback(filters: dict = Depends(feedback_filters), limit: int = Query(100, ge=1, le=500),
+                      offset: int = Query(0, ge=0)):
+        return feedback.query(**filters, limit=limit, offset=offset)
+
+    @router.get("/feedback/export")
+    def export_feedback(filters: dict = Depends(feedback_filters)):
+        name = f"lingnet-feedback-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+        return StreamingResponse(feedback.export(**filters), media_type="application/x-ndjson",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @router.post("/feedback")
+    def save_feedback(payload: FeedbackSave):
+        return {"item": _call(feedback.save, payload.ai, payload.session_id, payload.message_id, payload.rating,
+                              payload.categories, payload.comment, payload.expected, payload.derived)}
+
+    @router.get("/feedback/{feedback_id}")
+    def get_feedback(feedback_id: str):
+        return _call(feedback.get, feedback_id)
+
+    @router.delete("/feedback/{feedback_id}")
+    def delete_feedback(feedback_id: str):
+        _call(feedback.delete, feedback_id)
+        return {"ok": True}
 
     terminals = node.terminals
 

@@ -7,6 +7,8 @@
 - 条目：user / text / thinking / image / tool / tool_result
 
 事件带 ts（毫秒）；历史条目尽量带 ts，思考条目另带 duration_ms（从上一条消息到思考结束）。
+历史里的 user / text 条目带 mid：取自 AI 自己会话记录的消息 id（Claude Code 的记录 uuid、Codex 的 item id），
+刷新、分页加载、流式结束后重读都不变，人工反馈按它关联消息。实时事件里的条目没有 mid，运行结束后页面按历史补上。
 """
 
 from __future__ import annotations
@@ -275,6 +277,13 @@ def merge_thinking(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if previous and last.get("ts"):
             last["duration_ms"] = max(0, last["ts"] - previous)
     return result
+
+
+def message_id(record_id: Any, index: int = 0) -> str:
+    """消息 id：一条记录里第一块就是记录 id，同一条记录的其余块（如图文混发）加 #序号。"""
+    if not isinstance(record_id, str) or not record_id:
+        return ""
+    return record_id if index == 0 else f"{record_id}#{index}"
 
 
 def iso_ms(value: Any) -> int | None:

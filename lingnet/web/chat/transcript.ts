@@ -74,6 +74,6 @@ export function appendCompleted(items: DisplayItem[], list: ChatItem[], nextKey:
       if (last?.kind === 'thinking') last.text = `${last.text}\n\n${item.text}`
       else items.push({ key: nextKey(), kind: 'thinking', text: item.text })
     } else if (item.kind === 'tool' || item.kind === 'image' || item.kind === 'result') items.push({ key: nextKey(), ...item })
-    else items.push({ key: nextKey(), kind: item.kind, text: item.text, ts: item.ts })
+    else items.push({ key: nextKey(), kind: item.kind, text: item.text, ts: item.ts, mid: item.mid })
   }
 }

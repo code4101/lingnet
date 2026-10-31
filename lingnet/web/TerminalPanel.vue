@@ -9,6 +9,7 @@ import MessageItem from './chat/MessageItem.vue'
 import { formatStamp } from './chat/time'
 import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
+import { provideFeedback } from './chat/feedback'
 import { TerminalSubmission } from './terminalSubmission'
 import { TerminalReadGate } from './terminalReadGate'
 import { TerminalSessionCache } from './terminalSessionCache'
@@ -26,6 +27,8 @@ const sessions = ref<TerminalSession[]>([])
 const removedIds = new Set<string>()
 const pid = ref<number | null>(Number(readStorage(PID_KEY)) || null)
 const current = computed(() => sessions.value.find(s => s.pid === pid.value) ?? null)
+// 终端里的 CC 会话就是 Claude Code 会话记录，消息同样可以点赞点踩。
+provideFeedback('claude-code', computed(() => current.value?.session_id || null))
 /** 来源决定分组，运行状态只决定状态点；人工任务列表始终在前，不随进程退出移组。 */
 const manualTasks = computed(() => sessions.value.filter(s => s.manual))
 const automatedTasks = computed(() => sessions.value.filter(s => !s.manual))

@@ -17,6 +17,7 @@ from lingnet.control import Control
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
+from lingnet.feedback import Feedback
 from lingnet.memories import Memories
 from lingnet.messaging import Messenger
 from lingnet.peers import PeerClient, check_peer
@@ -86,6 +87,7 @@ class Node:
         projects = lambda: [self.config()["cwd"], *(item["cwd"] for item in self.terminals.list())]
         self.skills = Skills(projects=projects)
         self.memories = Memories(projects=projects)
+        self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
 
     # ---------- 配置与身份 ----------
 

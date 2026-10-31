@@ -14,7 +14,9 @@ import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
 import PermissionCard from './PermissionCard.vue'
 import ToolGroup from './ToolGroup.vue'
+import { adoptMessageIds } from './messageIds'
 import { buildBlocks, turnEndKeys, type Block } from './transcript'
+import { provideFeedback } from './feedback'
 
 /** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
 const props = defineProps<{ info: ChatInfo; backends: ChatInfo[] }>()
@@ -37,6 +39,8 @@ function writeStorage(key: string, value: string) {
 
 const sessions = ref<ChatSession[]>([])
 const sessionId = ref<string | null>(readStorage(SESSION_KEY) || null)
+// 本机 Claude Code、Codex 的消息可以点赞点踩（按会话记录里的消息 id 关联）。
+if (ai === 'claude-code' || ai === 'codex') provideFeedback(ai, sessionId)
 const items = ref<DisplayItem[]>([])
 const run = ref<RunSummary | null>(null)
 const permissions = ref<PermissionRequest[]>([])
@@ -97,11 +101,11 @@ function appendItems(list: ChatItem[], at?: number) {
       continue
     }
     if (item.kind === 'tool' || item.kind === 'image') items.value.push({ key: nextKey(), ...item })
-    else if (item.kind === 'user') items.value.push({ key: nextKey(), kind: 'user', text: item.text, ts })
+    else if (item.kind === 'user') items.value.push({ key: nextKey(), kind: 'user', text: item.text, ts, mid: item.mid })
     else if (item.kind === 'text') {
       const live = liveItem('text')
-      if (live) Object.assign(live, { text: item.text, live: false, ts })
-      else items.value.push({ key: nextKey(), kind: 'text', text: item.text, ts })
+      if (live) Object.assign(live, { text: item.text, live: false, ts, mid: item.mid })
+      else items.value.push({ key: nextKey(), kind: 'text', text: item.text, ts, mid: item.mid })
     } else {
       // 一次回复里的多段思考接在同一块里（逐字输出时已经接上，这里收到的是最后一段的完整内容）。
       const live = liveItem('thinking')
@@ -265,10 +269,20 @@ function onEvent(event: RunEvent) {
       settleLive()
       permissions.value = []
       void refreshSessions()
+      void adoptIds(event.session_id || sessionId.value)
       break
   }
   lastActivity = event.ts
   if (follow) void scrollToBottom(true)
+}
+
+/** 运行结束后补上这一轮消息的 id（实时事件里没有），之后才能对它们点赞点踩。 */
+async function adoptIds(id: string | null) {
+  if (!id) return
+  try {
+    const page = await api.chatItems(ai, id)
+    if (sessionId.value === id) adoptMessageIds(items.value, page.items)
+  } catch (error) { console.warn('读取消息 id 失败', error) }
 }
 
 function attach(summary: RunSummary, after: number) {

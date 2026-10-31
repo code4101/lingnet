@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk._internal.sessions import _read_session_file
 
-from .base import ChatBackend, Run, iso_ms, merge_thinking, with_file_note
+from .base import ChatBackend, Run, iso_ms, merge_thinking, message_id, with_file_note
 
 MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5"),
           ("claude-fable-5-1", "Fable 5.1")]
@@ -266,11 +266,13 @@ class ClaudeChat(ChatBackend):
             ts = stamps.get(message.uuid)
             content = (message.message or {}).get("content")
             blocks = content if isinstance(content, list) else [content]
-            for block in blocks:
+            for index, block in enumerate(blocks):
                 item = _dict_block_item(message.type, block)
                 if item and _visible(item):
                     if ts:
                         item["ts"] = ts
+                    if item["kind"] in ("user", "text") and (mid := message_id(message.uuid, index)):
+                        item["mid"] = mid
                     items.append(item)
         return merge_thinking(items)
 

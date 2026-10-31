@@ -10,6 +10,7 @@ import asyncio
 import base64
 import json
 import mimetypes
+import re
 import shlex
 import tomllib
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Any
 
 from lingnet.runtime.codex import codex_command, codex_env
 
-from .base import ChatBackend, ChatError, Run, iso_ms, merge_thinking, with_file_note
+from .base import ChatBackend, ChatError, Run, iso_ms, merge_thinking, message_id, with_file_note
 
 CODEX_HOME = Path.home() / ".codex"
 SHELL_PREFIXES = (["/bin/zsh", "-lc"], ["/bin/bash", "-lc"], ["bash", "-lc"], ["zsh", "-lc"])
@@ -122,6 +123,37 @@ def message_items(item: dict[str, Any]) -> list[dict[str, Any]]:
         text = item.get("text") or "\n\n".join(item.get("summary_text") or [])
         return [{"kind": "thinking", "text": text}] if text.strip() else []
     return []
+
+
+def rollout_items(path: Path) -> list[dict[str, Any]]:
+    """一个会话记录文件（rollout-*.jsonl）的全部消息条目。"""
+    items: list[dict[str, Any]] = []
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            payload = record.get("payload") or {}
+            if record.get("type") != "event_msg" or payload.get("type") != "item_completed":
+                continue
+            item = payload.get("item") or {}
+            call = tool_call(item)
+            parts = [part for part in call if part] if call else message_items(item)
+            ts = iso_ms(record.get("timestamp"))
+            for index, part in enumerate(parts):
+                if ts:
+                    part["ts"] = ts
+                if not call and part["kind"] in ("user", "text") and (mid := message_id(item.get("id"), index)):
+                    part["mid"] = mid
+            items.extend(parts)
+    return merge_thinking(items)
+
+
+def find_rollout(session_id: str, home: Path | None = None) -> Path | None:
+    if not re.fullmatch(r"[\w-]{1,80}", session_id or ""):
+        return None
+    return next(iter(((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}.jsonl")), None)
 
 
 # ---------- 运行 ----------
@@ -296,25 +328,7 @@ class CodexChat(ChatBackend):
         path = self._files().get(session_id)
         if path is None:
             raise FileNotFoundError(session_id)
-        items: list[dict[str, Any]] = []
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                payload = record.get("payload") or {}
-                if record.get("type") != "event_msg" or payload.get("type") != "item_completed":
-                    continue
-                item = payload.get("item") or {}
-                call = tool_call(item)
-                parts = [part for part in call if part] if call else message_items(item)
-                ts = iso_ms(record.get("timestamp"))
-                for part in parts:
-                    if ts:
-                        part["ts"] = ts
-                items.extend(parts)
-        return merge_thinking(items)
+        return rollout_items(path)
 
     def remove_session(self, session_id: str) -> None:
         self.ensure_idle(session_id)
