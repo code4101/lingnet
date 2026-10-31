@@ -156,6 +156,18 @@ export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' 
 
 const ADMIN = '/lingnet/admin'
 
+/** 本机 Claude Code / Codex 的一个 skill；开关写各自原生配置（skillOverrides / [[skills.config]]）。 */
+export interface SkillItem {
+  id: string; agent: 'claude' | 'codex'; source: 'user' | 'project' | 'plugin' | 'system'; source_label: string
+  /** 来源说明：目录、插件名或项目路径 */
+  owner: string; name: string; description: string; path: string
+  /** 软链接时指向的真实目录 */
+  link: string; enabled: boolean
+  /** Claude Code 里设成 name-only / user-invocable-only 的原值 */
+  override: string; editable: boolean
+}
+export interface SkillFile { name: string; text: string; mtime: number; editable: boolean }
+
 export function createApi(binding: LingnetHostBinding) {
   const { http } = binding
   const data = <T>(promise: Promise<{ data: T }>) => promise.then(r => r.data)
@@ -233,6 +245,14 @@ export function createApi(binding: LingnetHostBinding) {
     terminalInput: (id: string, parts: TerminalPart[], submit = true) =>
       http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit }, { timeout: 60_000 }),
     terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
+
+    skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),
+    setSkillEnabled: (id: string, enabled: boolean) => data(http.put<SkillItem>(`${ADMIN}/skills/${id}/enabled`, { enabled })),
+    skillFiles: (id: string) => data(http.get<string[]>(`${ADMIN}/skills/${id}/files`)),
+    skillFile: (id: string, name: string) => data(http.get<SkillFile>(`${ADMIN}/skills/${id}/file`, { params: { name } })),
+    /** mtime 为打开时的修改时间，期间被别处改过会被拒绝。 */
+    saveSkillFile: (id: string, name: string, text: string, mtime: number) =>
+      data(http.put<SkillFile>(`${ADMIN}/skills/${id}/file`, { name, text, mtime })),
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
     chatSessions: (ai: string, offset = 0, limit = 50) =>

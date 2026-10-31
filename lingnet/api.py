@@ -122,6 +122,17 @@ class TerminalInput(BaseModel):
     submit: bool = True
 
 
+class SkillToggle(BaseModel):
+    enabled: bool
+
+
+class SkillFile(BaseModel):
+    name: str
+    text: str
+    #: 打开时的修改时间，期间被别处改过就拒绝覆盖
+    mtime: Optional[float] = None
+
+
 class TerminalKey(BaseModel):
     key: str
 
@@ -550,6 +561,28 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
     # ---------- 终端镜像：本机 iTerm2 里运行的 Claude Code 会话 ----------
+
+    skills = node.skills
+
+    @router.get("/skills")
+    def list_skills():
+        return skills.list()
+
+    @router.put("/skills/{skill_id}/enabled")
+    def toggle_skill(skill_id: str, payload: SkillToggle):
+        return _call(skills.set_enabled, skill_id, payload.enabled)
+
+    @router.get("/skills/{skill_id}/files")
+    def skill_files(skill_id: str):
+        return _call(skills.files, skill_id)
+
+    @router.get("/skills/{skill_id}/file")
+    def read_skill_file(skill_id: str, name: str = Query(...)):
+        return _call(skills.read, skill_id, name)
+
+    @router.put("/skills/{skill_id}/file")
+    def write_skill_file(skill_id: str, payload: SkillFile):
+        return _call(skills.write, skill_id, payload.name, payload.text, payload.mtime)
 
     terminals = node.terminals
 

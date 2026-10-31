@@ -24,6 +24,7 @@ from lingnet.roles import ROLES, get_role
 from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
 from lingnet.runtime.base import Steering
 from lingnet.store import Store
+from lingnet.skills import Skills
 from lingnet.terminals import Terminals
 
 PROTOCOL_VERSION = "v1"
@@ -79,6 +80,7 @@ class Node:
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
         self.terminals = Terminals()
+        self.skills = Skills(projects=lambda: [self.config()["cwd"], *(item["cwd"] for item in self.terminals.list())])
 
     # ---------- 配置与身份 ----------
 
