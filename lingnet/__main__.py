@@ -7,6 +7,7 @@ python -m lingnet --data-dir <灵网数据目录> admin-token                  #
 python -m lingnet --data-dir <灵网数据目录> peers
 python -m lingnet --data-dir <灵网数据目录> ask <设备> "指令" [--type ask] [--topic 话题] [--new] [--wait 900] [--json]
 python -m lingnet --data-dir <灵网数据目录> turn <设备> <轮次 ID> [--wait [秒]]
+python -m lingnet --data-dir <灵网数据目录> cancel <设备> <轮次 ID>          # 停掉派错或已过时的一轮
 
 ask 按“本机会话 + 话题”自动接续对方的同一会话（本机会话取 CLAUDE_CODE_SESSION_ID 等，或 LINGNET_LOCAL_REF），
 对方记得前文；并行的另一件事用 --topic 分开，--new 重开。输出首行是会话/轮次/耗时/用量，其后是对方 AI 的原话。
@@ -61,6 +62,9 @@ def main() -> None:
     turn.add_argument("--wait", type=int, nargs="?", const=-1, default=0,
                       help="等到结束（可给最多秒数）；不写只查一次")
     turn.add_argument("--json", action="store_true")
+    cancel = sub.add_parser("cancel")
+    cancel.add_argument("peer")
+    cancel.add_argument("turn_id")
     sub.add_parser("check").add_argument("peer")
     add = sub.add_parser("add-peer")
     add.add_argument("--url", required=True)
@@ -130,6 +134,8 @@ def main() -> None:
             result = server.get_turn(args.peer, args.turn_id, None if args.wait == -1 else args.wait)
             if not args.json:
                 return print(render_turn(result, args.data_dir))
+        elif args.command == "cancel":
+            result = server.cancel_turn(args.peer, args.turn_id)
         else:
             token = os.environ.get(args.token_env, "")
             peer = check_peer(store, store.add_peer(url=args.url, token=token, name=args.name)["id"])
