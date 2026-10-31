@@ -148,6 +148,38 @@ def test_session_turns_resume_runtime_thread(client, lingnet, runs):
     assert lingnet.node.platform.notices[-1] == ("灵网 · 对端", "第2轮")
 
 
+def test_long_context_rotates_to_new_runtime_session(client, lingnet, monkeypatch):
+    """上一轮每步背的上下文超过阈值：这一轮不续旧会话，换新会话并带上最近几轮摘录和旧会话 id。"""
+    calls = []
+
+    def fake_run(self, request):
+        calls.append(request)
+        steps = 10
+        return RunResult(text=f"回复{len(calls)}", thread_id=f"thread-{len(calls)}",
+                         usage={"input_tokens": 10, "cache_read_input_tokens": 300_000 * steps, "num_turns": steps})
+
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", fake_run)
+    lingnet.node.save_config({"enabled": True})
+    created = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request()).json()
+    client.post(f"/api/lingnet/sessions/{created['id']}/turns", headers=bearer(lingnet), json=request(instruction="再看看内存"))
+    assert calls[1].resume is None
+    assert "换了新的 AI 会话" in calls[1].prompt and "thread-1" in calls[1].prompt
+    assert "【请求】看看磁盘空间" in calls[1].prompt and "【回复】回复1" in calls[1].prompt
+    assert calls[1].prompt.rstrip().endswith("再看看内存")
+
+
+def test_stuck_failure_names_last_step(client, lingnet, monkeypatch):
+    def fake_run(self, request):
+        request.progress("Bash：python gui.py")
+        raise RuntimeError("Claude Code 连续 900 秒没有任何输出，判定卡住已结束")
+
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", fake_run)
+    lingnet.node.save_config({"enabled": True})
+    turn = client.post("/api/lingnet/sessions", headers=bearer(lingnet), json=request()).json()["turns"][0]
+    assert turn["status"] == "failed"
+    assert "最后在做：Claude Code · Bash：python gui.py" in turn["error_message"]
+
+
 def test_call_chain_hop_limit(client, lingnet, runs):
     lingnet.node.save_config({"enabled": True})
     deep = request(context={TRACE_KEY: {"trace_id": "t", "hops": MAX_HOPS + 1, "origin": "ln-a"}})

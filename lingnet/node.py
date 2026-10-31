@@ -39,6 +39,11 @@ REQUEST_ID_KEY = "request_id"
 # 灵网重启时进行中的轮次自动续跑的次数（记在 context 里），超过才落成失败
 RESUMES_KEY = "_lingnet_resumes"
 MAX_RESUMES = 3
+#: AI 会话每步平均背的上下文超过这么多 token，下一轮就换新会话接续（附最近几轮摘录和旧会话 id）。
+#: 不换的话同一话题连着聊几十轮，每一步都背几十万上下文，费用大头都在这里。
+ROTATE_CONTEXT = 200_000
+HANDOFF_TURNS = 3
+HANDOFF_CHARS = 1500
 INTERRUPTED = "灵网服务重启，本轮执行中断，请重新发送（同一会话可接续上下文）"
 #: native_reply：回复是对方 AI 的原话（不再要求 JSON 报告）；long_poll：GET /turns/{id}?wait= 结束即返回。
 #: exec_jobs：POST /exec background=true 后台跑命令，GET /exec/{job_id}?wait= 取结果。
@@ -430,6 +435,10 @@ class Node:
                     raise LingnetError(f"运行时 {runtime.id} 不支持节点权限模式 {config['permission_mode']}")
                 threads = session.get("runtime_threads") or {}
                 resume = threads.get(runtime.id)
+                handoff = ""
+                if resume and (size := self._context_size(session["id"], turn_id)) > ROTATE_CONTEXT:
+                    handoff = self._handoff(session["id"], turn_id, resume, size)
+                    resume = None
                 steering = Steering() if runtime.steerable else None
                 if steering:
                     with self._steer_lock:
@@ -439,7 +448,7 @@ class Node:
                                        stage_label=f"{runtime.label} 处理中")
                 trace = turn["context"].get(TRACE_KEY)
                 result = runtime.run(RunRequest(
-                    prompt=self.build_prompt(session, turn, resumed=bool(resume)),
+                    prompt=self.build_prompt(session, turn, resumed=bool(resume), handoff=handoff),
                     system_prompt=self.build_system_prompt(config),
                     cwd=Path(config["cwd"]).expanduser(),
                     idle_timeout=float(config["timeout_seconds"]),
@@ -459,13 +468,35 @@ class Node:
             except Cancelled:
                 self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
             except Exception as exc:  # noqa: BLE001  任何失败都要落成可查询的失败报告
-                self._finish(turn, failed=True, report=failed_report(str(exc)))
+                # 卡住、超时时带上最后在做的一步，请求方才知道卡在哪
+                doing = (self.store.get_turn(turn_id) or {}).get("stage_label") or ""
+                doing = doing if " · " in doing else ""
+                self._finish(turn, failed=True, report=failed_report(f"{exc}（最后在做：{doing}）" if doing else str(exc)))
             finally:
                 self._cancels.pop(turn_id, None)
                 self._settle_merged(session["id"], turn_id)
         finished = self.get_turn(turn_id)
         self._notify(finished)
         return finished
+
+    def _context_size(self, session_id: str, turn_id: str) -> float:
+        """会话上一轮每一步平均背的上下文（token），取自运行时报告的用量；没有用量记 0。"""
+        for turn in reversed(self.store.list_turns(session_id)):
+            usage = (turn.get("result_report") or {}).get("usage") if turn["id"] != turn_id else None
+            if usage:
+                total = sum(usage.get(key) or 0 for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                return total / max(1, usage.get("num_turns") or 1)
+        return 0
+
+    def _handoff(self, session_id: str, turn_id: str, old_thread: str, size: float) -> str:
+        """上下文太长换新 AI 会话时的交接：最近几轮的原话和回复摘录，更早的细节去旧会话记录里查。"""
+        done = [t for t in self.store.list_turns(session_id) if t["id"] != turn_id and t["status"] == "completed"]
+        cut = lambda text, n: text if len(text) <= n else text[:n] + "…"
+        parts = [f"【请求】{cut(t['instruction'], HANDOFF_CHARS)}\n【回复】{cut((t.get('result_report') or {}).get('final_message') or '', HANDOFF_CHARS)}"
+                 for t in done[-HANDOFF_TURNS:]]
+        return (f"（这个会话之前的上下文已经很长（每步约 {size / 10000:.0f} 万 token），这一轮换了新的 AI 会话接着做。"
+                f"下面是最近几轮的摘录；更早的细节需要时去查旧会话的记录（运行时会话 id：{old_thread}），不要从头重做。）\n\n"
+                + "\n\n".join(parts))
 
     def _settle_merged(self, session_id: str, turn_id: str) -> None:
         """这一轮结束：关掉插话通道，并入它的轮次照它的结果一起结束。"""
@@ -534,7 +565,7 @@ class Node:
         ])
 
     @staticmethod
-    def build_prompt(session: dict[str, Any], turn: dict[str, Any], *, resumed: bool) -> str:
+    def build_prompt(session: dict[str, Any], turn: dict[str, Any], *, resumed: bool, handoff: str = "") -> str:
         """对方的原话直接作为用户消息；只在首轮加一行来源，续跑时说明被打断过。"""
         context = {k: v for k, v in (turn["context"] or {}).items() if k not in (TRACE_KEY, RESUMES_KEY, REQUEST_ID_KEY)}
         requester = turn["requester"] or {}
@@ -546,6 +577,8 @@ class Node:
         if (turn["context"] or {}).get(RESUMES_KEY):
             lead = ("（这一轮执行到一半时灵网服务重启被中断，现在自动续跑：先检查上次已经做过的改动、产物和登记，"
                     f"已完成的不要重复做，接着把剩下的做完。）\n{lead}")
+        if handoff:
+            lead = f"{handoff}\n\n——— 本轮 ———\n{lead}"
         extra = f"\n\n附带上下文：{json.dumps(context, ensure_ascii=False)}" if context else ""
         return f"{lead}\n\n{turn['instruction']}{extra}"
 
