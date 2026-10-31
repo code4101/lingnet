@@ -1,4 +1,5 @@
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import zipfile
 
@@ -15,11 +16,15 @@ URLS = {"a": "http://a.test/api/lingnet", "b": "http://b.test/api/lingnet"}
 
 
 @pytest.fixture
-def pair(tmp_path, monkeypatch):
+def pair(tmp_path, monkeypatch, request):
     """两个节点 a、b 互相连接；PeerClient 的请求按地址转给对应节点的 TestClient。"""
     monkeypatch.setattr(messaging, "CHUNK_SIZE", 1000)  # 小块，覆盖多块并行
     monkeypatch.setattr(messaging, "UPLOAD_CHUNK_SIZE", 700)
     nodes, clients = {}, {}
+    # 测速会并发发出大量请求；复用每个节点的事件循环，避免 Windows
+    # 为每个小块反复创建 Proactor/socketpair 并耗尽本机端口。
+    stack = ExitStack()
+    request.addfinalizer(stack.close)
     for name in URLS:
         (tmp_path / name).mkdir()
         instance = Lingnet(FakeHost(tmp_path / name), QuietPlatform())
@@ -27,7 +32,7 @@ def pair(tmp_path, monkeypatch):
         app = FastAPI()
         for router in instance.routers():
             app.include_router(router)
-        nodes[name], clients[name] = instance.node, TestClient(app)
+        nodes[name], clients[name] = instance.node, stack.enter_context(TestClient(app))
     for me, other in (("a", "b"), ("b", "a")):
         peer = nodes[me].config_store.add_peer(url=URLS[other], token=nodes[other].config()["token"], name=other.upper())
         nodes[me].config_store.update_peer(peer["id"], {"node_id": nodes[other].config()["node_id"]})
