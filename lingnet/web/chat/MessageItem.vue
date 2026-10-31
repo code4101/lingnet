@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Bubble } from 'vue-element-plus-x'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import './markdown.css'
 
 import type { DisplayItem } from './display'
 import ThinkingBlock from './ThinkingBlock.vue'
@@ -30,7 +31,7 @@ const meta = computed(() => {
     class="user-image" preview-teleported hide-on-click-modal
   />
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
-    <MarkdownRenderer :markdown="item.text" :enable-animate="!!item.live" />
+    <MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" />
     <div v-if="turnEnd" class="meta">{{ meta }}</div>
   </div>
   <ThinkingBlock

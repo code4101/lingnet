@@ -62,3 +62,26 @@ def test_restart_waits_until_idle(service, tmp_path, monkeypatch):
     assert not exited.wait(0.3)
     busy[0] = False
     assert exited.wait(5)
+
+
+def test_terminal_version_is_bound_to_host_not_node_preference(service, tmp_path):
+    client = TestClient(service.app)
+    admin = {"Authorization": f"Bearer {ConfigStore(tmp_path).admin_token()}"}
+    # 即使旧 node.json 存过其他版本，也不能覆盖设备部署绑定。
+    service.lingnet.node.config_store.save_node({'terminal_mode': 'iterm2'})
+    assert client.get('/api/lingnet/admin/node', headers=admin).json()['config']['terminal_mode'] == 'local'
+    response = client.put('/api/lingnet/admin/node', headers=admin, json={'terminal_mode': 'iterm2'})
+    assert response.status_code == 400
+    assert '设备部署绑定' in response.json()['detail']
+    assert service.lingnet.node.terminals.describe()['kind'] == 'local'
+
+
+def test_terminal_input_endpoint_retries_do_not_write_twice(service, tmp_path, monkeypatch):
+    client = TestClient(service.app)
+    admin = {"Authorization": f"Bearer {ConfigStore(tmp_path).admin_token()}"}
+    calls = []
+    monkeypatch.setattr(service.lingnet.node.terminals, '_control', lambda *args: calls.append(args))
+    payload = {'parts': [{'text': '只发送一次'}], 'request_id': 'retry-same-message'}
+    for _ in range(3):
+        assert client.post('/api/lingnet/admin/terminals/session/input', headers=admin, json=payload).status_code == 200
+    assert len(calls) == 1

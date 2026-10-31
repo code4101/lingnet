@@ -16,7 +16,7 @@
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
 本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
-终端镜像          lingnet/terminals.py  本机 iTerm2 里运行的 Claude Code：会话登记 + jsonl 结构化显示，AppleScript 读画面、粘贴输入、按键（仅 macOS）
+CC 终端           lingnet/terminals.py  公共会话、历史、名称和消息展示；terminal_backends/ 分离普通版与 iTerm2 联动版
 节点核心          lingnet/node.py       会话·轮次（自带 SQLite）、调用链、通知、系统提示词
 网络层            lingnet/api.py        节点接口（令牌）+ 管理接口（宿主管理员）
                   lingnet/peers.py      联系对端的客户端（兼容 device-agent v1）
@@ -30,6 +30,13 @@
 
 业务逻辑只依赖三个抽象基类（`Host`、`Platform`、`Runtime`），平台差异、AI 底层差异、宿主差异都收在实现类里。
 新增一种系统就是写一个 `Platform`；新增一种 AI 就是写一个 `Runtime`（登记到 `RUNTIMES`）和一个 `ChatBackend`（登记到 `CHAT_BACKENDS`）。
+
+终端版本由宿主部署配置 `terminal_mode` 固定绑定，不提供页面或节点 API 切换：默认 `local`（普通版），
+Windows 使用本地控制台，macOS/Linux 使用系统 PTY 和 pyte，从页面直接启动本地 CC；
+`iterm2`（macOS 专用联动版）才使用 iTerm2 标签顺序、标题、默认 Profile 和 AppleScript。
+已有 Mac iTerm2 宿主应在 `host.node_defaults()` 或 `host.json` 的 `node_defaults` 中明确设置 `terminal_mode: "iterm2"`。
+CodeYun 固定普通版，CodeHub Mac 固定 iTerm2 版；页面页签显示绑定版本，历史 node.json 偏好不能覆盖宿主绑定。
+普通版不控制外部 POSIX 终端中未由灵网创建的 CC，只能查看其记录；Windows 可连接已有 CC 控制台。
 
 ## 安装到宿主
 

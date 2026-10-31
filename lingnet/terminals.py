@@ -1,30 +1,28 @@
-"""终端镜像：把本机正在运行的 Claude Code 交互会话原样搬到网页上，看和操作都与终端对等。
+"""CC 终端公共服务：发现会话、历史、显示名、图片与消息记录。
 
-- 有哪些会话：Claude Code 自己在 ~/.claude/sessions/<pid>.json 登记（会话 id、名字、状态 busy/idle/waiting），只取进程还活着的；
-  顺序与终端一致：macOS 按 iTerm2 的窗口、标签顺序，Windows 按开启先后。
-- 对话内容：会话记录 jsonl，按字节偏移增量读，和本机对话共用同一种消息条目；
-- 读画面、输入、按键：
-  - macOS：按进程环境里的 ITERM_SESSION_ID 找到 iTerm2 会话，用 AppleScript 读画面、写入。后台服务第一次这样做时
-    macOS 会弹窗请求“自动化 → iTerm”权限，允许一次即可。
-  - Windows：附着到 claude 进程的控制台（winconsole.py），读屏幕缓冲区、写入按键事件；程序拉起的（sdk-cli）会话没有控制台，只能查看。
-- 文字按括号粘贴写入（多行不会提前回车）；图片先传到本机，再单独粘贴文件路径，Claude Code 会把它转成 [Image #N]，与在终端里粘贴图片一样。
+版本选择使用 terminal_mode：local（默认普通版）或 iterm2（macOS 专用联动版）。
+操作系统只决定普通版的底层传输，不决定产品版本；适配器位于 terminal_backends/。
 """
 
 from __future__ import annotations
 
 import html
+import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import time
+import threading
+import uuid
+import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from lingnet.chat.base import iso_ms, merge_thinking
 from lingnet.errors import LingnetError
+from lingnet.store import Store
+from lingnet.terminal_backends import create_backend, TerminalBackend
 
 CLAUDE_DIR = Path.home() / ".claude"
 #: 历史一页至少这么多条，并退到那一轮你发的消息为止（一轮不拆开）；一轮特别长时最多凑到 4 倍就停
@@ -33,82 +31,13 @@ PAGE_ITEMS = 120
 CHUNK = 1 << 20
 #: 终端画面只回最后这么多行
 SCREEN_LINES = 80
+NEW_WAIT = 40
 ESC = "\x1b"
 KEYS = {
     "enter": "\r", "esc": ESC, "tab": "\t", "shift-tab": f"{ESC}[Z", "up": f"{ESC}[A", "down": f"{ESC}[B",
     "left": f"{ESC}[D", "right": f"{ESC}[C", "ctrl-c": "\x03", "backspace": "\x7f",
     **{str(n): str(n) for n in range(10)},
 }
-
-# 按 iTerm2 会话 id 找到会话后执行动作；参数走 argv，文字里有引号、换行都不用转义。
-# argv：会话 id、screen|type、是否回车（1/0）、要依次粘贴的若干段（段间稍停，等 Claude Code 把图片路径转成标签）。
-SCRIPT = """
-on run argv
-  set target to item 1 of argv
-  with timeout of 8 seconds
-    tell application "iTerm2"
-      repeat with w in windows
-        repeat with t in tabs of w
-          repeat with s in sessions of t
-            if unique id of s is target then
-              if item 2 of argv is "screen" then return contents of s
-              repeat with i from 4 to count of argv
-                tell s to write text (item i of argv) newline no
-                delay 0.4
-              end repeat
-              if item 3 of argv is "1" then tell s to write text (ASCII character 13) newline no
-              return "ok"
-            end if
-          end repeat
-        end repeat
-      end repeat
-    end tell
-  end timeout
-  return "missing"
-end run
-"""
-# iTerm2 里所有会话按窗口、标签、分屏的顺序，带标签标题（与 iTerm2 侧栏显示的一致）。
-# 分隔符先取出来：在 tell iTerm2 里 tab 指的是标签页，不是制表符。
-ORDER_SCRIPT = """
-set out to ""
-set sep to ASCII character 9
-with timeout of 5 seconds
-  tell application "iTerm2"
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with s in sessions of t
-          set out to out & (unique id of s) & sep & (name of s) & linefeed
-        end repeat
-      end repeat
-    end repeat
-  end tell
-end timeout
-return out
-"""
-# 新建会话：在最前面的 iTerm2 窗口里按默认配置开新标签（配置里自己会启动 claude），不把 iTerm2 切到前台。
-NEW_SCRIPT = """
-with timeout of 8 seconds
-  tell application "iTerm2"
-    if (count of windows) is 0 then
-      return unique id of current session of (create window with default profile)
-    end if
-    tell current window to return unique id of current session of (create tab with default profile)
-  end tell
-end timeout
-"""
-#: 新会话等 Claude Code 启动登记的最长时间（秒）
-NEW_WAIT = 40
-
-def _tab_title(name: str) -> str:
-    """iTerm2 标签标题「✳ hf 采集 (claude)」去掉前面的状态符号和末尾的「(claude)」。"""
-    name = re.sub(r"\s*\(claude\)\s*$", "", name.strip())
-    return re.sub(r"^[^\w\s]+\s+", "", name).strip()
-
-
-ORDER_TTL = 5.0
-#: 还没起名的新标签标题，用 Claude Code 自己登记的名字
-GENERIC_TITLES = {"", "Chat", "Claude Code"}
-
 
 def _alive(pid: int) -> bool:
     """进程是否还在。Windows 上不能用 os.kill(pid, 0)——那是直接结束进程，要用 OpenProcess 查退出码。"""
@@ -133,24 +62,6 @@ def _alive(pid: int) -> bool:
     except OSError:
         return False
     return True
-
-
-def _iterm_sessions(pids: list[int]) -> dict[int, str]:
-    """各 claude 进程环境里的 ITERM_SESSION_ID（w0t3p0:UUID）取 UUID；不在 iTerm2 里跑的没有。一次 ps 查完。"""
-    if not pids:
-        return {}
-    try:
-        out = subprocess.run(["ps", "-E", "-o", "pid=,command=", "-p", ",".join(map(str, pids))], capture_output=True,
-                             timeout=5).stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    found = {}
-    for line in out.splitlines():
-        head, _, rest = line.strip().partition(" ")
-        for part in rest.split():
-            if part.startswith("ITERM_SESSION_ID=") and head.isdigit():
-                found[int(head)] = part.split("=", 1)[1].split(":", 1)[-1]
-    return found
 
 
 TASK_STATUS = {"completed": "完成", "failed": "失败", "killed": "已停止"}
@@ -237,30 +148,47 @@ def paste(text: str) -> str:
     return f"{ESC}[200~{text}{ESC}[201~"
 
 
-def path_text(path: str) -> str:
+def path_text(path: str, platform: str | None = None) -> str:
     """粘贴的图片路径：有空格时按各平台终端拖入文件的写法转义，Claude Code 才认得出是一个文件。"""
     if " " not in path:
         return path
-    return f'"{path}"' if sys.platform == "win32" else path.replace(" ", "\\ ")
+    return f'"{path}"' if (platform or sys.platform) == "win32" else path.replace(" ", "\\ ")
 
 
 class Terminals:
-    def __init__(self, claude_dir: Path = CLAUDE_DIR, platform: str | None = None):
+    def __init__(self, claude_dir: Path = CLAUDE_DIR, platform: str | None = None, store: Store | None = None,
+                 mode: str | None = None, config: Callable[[], dict[str, Any]] | None = None):
         self.claude_dir = claude_dir
         self.platform = platform or sys.platform
+        self.store = store
         self._paths: dict[str, Path] = {}
-        self._order: tuple[float, list[tuple[str, str]]] = (0.0, [])
+        self.mode = mode
+        self.config = config or (lambda: {})
+        self._backends: dict[str, TerminalBackend] = {}
+        self._backend_lock = threading.Lock()
+        self._history_cache: tuple[float, list[Any]] = (0.0, [])
+        self._history_lock = threading.Lock()
+
+    @property
+    def backend(self) -> TerminalBackend:
+        kind = self.mode or self.config().get('terminal_mode', 'local')
+        with self._backend_lock:
+            if kind not in self._backends:
+                self._backends[kind] = create_backend(kind, self.platform)
+            return self._backends[kind]
+
+    def describe(self) -> dict[str, Any]:
+        return {**self.backend.describe(), 'modes': [self.backend.kind]}
 
     def available(self) -> bool:
-        return self.platform in ("darwin", "win32") and (self.claude_dir / "sessions").is_dir()
+        return self.backend.describe()['available']
 
     # ---------- 会话 ----------
 
-    def list(self) -> list[dict[str, Any]]:
-        """control：iterm / console 可操作，空为只能查看。background：不在终端里（程序拉起的、标签已关掉的），排在最后。
-        名字优先用终端标签标题，与 iTerm2 侧栏一致。"""
+    def list(self, include_closed: bool = False) -> list[dict[str, Any]]:
+        """版本适配器决定排序和可操作性；公共层保留显示名和历史入口。"""
         items = []
-        for file in (self.claude_dir / "sessions").glob("*.json") if self.available() else []:
+        for file in (self.claude_dir / "sessions").glob("*.json") if (self.claude_dir / "sessions").is_dir() else []:
             try:
                 data = json.loads(file.read_text("utf-8"))
                 pid = int(data["pid"])
@@ -275,38 +203,94 @@ class Terminals:
                 "started_at": data.get("startedAt") or 0, "version": data.get("version") or "",
                 "entrypoint": data.get("entrypoint") or "", "iterm": "", "control": "", "background": False,
             })
-        if self.platform == "darwin":
-            iterm = _iterm_sessions([item["pid"] for item in items])
-            tabs = self._iterm_order()
-            order = {uuid: index for index, (uuid, _) in enumerate(tabs)}
-            titles = dict(tabs)
-            for item in items:
-                uuid = iterm.get(item["pid"], "")
-                # 标签已关掉的、程序拉起的（sdk-cli，会从父进程继承 ITERM_SESSION_ID），都不算在终端里
-                live = uuid in order and item["entrypoint"] in ("cli", "")
-                item.update(iterm=uuid if live else "", control="iterm" if live else "", background=not live)
-                title = _tab_title(titles.get(uuid, ""))
-                item["name"] = title if title not in GENERIC_TITLES else item["name"] or title
-            return sorted(items, key=lambda item: (order.get(item["iterm"], len(order)), item["started_at"]))
+        backend = self.backend
         for item in items:
-            item["control"] = "console" if item["entrypoint"] == "cli" else ""
-            item["background"] = not item["control"]
-        return sorted(items, key=lambda item: (item["background"], item["started_at"]))
+            item['backend'] = backend.kind
+        return self._with_history(backend.decorate(items), include_closed)
 
-    def _iterm_order(self) -> list[tuple[str, str]]:
-        """iTerm2 各会话（id, 标签标题），按窗口、标签顺序；短暂缓存，读不到时沿用上次的。"""
-        cached_at, order = self._order
-        if time.monotonic() - cached_at < ORDER_TTL:
-            return order
-        try:
-            proc = subprocess.run(["osascript", "-"], input=ORDER_SCRIPT, capture_output=True, text=True, timeout=10)
-            if proc.returncode == 0:
-                order = [(line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line.strip()]
-                order = [(uuid.strip(), title) for uuid, title in order]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        self._order = (time.monotonic(), order)
-        return order
+    def _with_history(self, items: list[dict[str, Any]], include_closed: bool) -> list[dict[str, Any]]:
+        deleted = self.store.deleted_terminal_ids() if self.store else set()
+        items = [item for item in items if item['session_id'] not in deleted]
+        manual_ids = self.store.manual_terminal_ids() if self.store else set()
+        for item in items:
+            # 来源独立于进程状态：直接交互 CLI / iTerm2 标签属于人工任务，SDK 委托属于自动任务。
+            item['manual'] = item['session_id'] in manual_ids or item['entrypoint'] == 'cli' or (
+                item['control'] == 'iterm' and item['entrypoint'] != 'sdk-cli')
+        if self.store:
+            self.store.remember_terminals(items)
+        if include_closed and self.store:
+            known = {item['session_id'] for item in items}
+            saved = {item['session_id']: item for item in self.store.terminal_sessions()}
+            for sid, item in saved.items():
+                # 旧目录只保存过人工交互终端和人工命名历史；兼容尚未登记来源的旧入口。
+                item['manual'] = sid in manual_ids or bool(item.get('manual', item.get('entrypoint', '') != 'sdk-cli'))
+            # 旧版本没有登记历史入口：通过 SDK 找回人工命名的会话，不混入自动化任务。
+            from claude_agent_sdk import list_sessions
+            with self._history_lock:
+                stamp, infos = self._history_cache
+                if time.monotonic() - stamp > 30:
+                    try:
+                        infos = list_sessions(limit=100)
+                    except Exception:
+                        # SDK 扫描只是补全信息，失败不能让已保存的人工会话列表消失。
+                        logging.getLogger(__name__).warning('CC 历史扫描失败，沿用灵网保存的会话目录')
+                    self._history_cache = (time.monotonic(), infos)
+            for info in infos:
+                if info.session_id in deleted or info.session_id in known or not (info.custom_title or info.session_id in saved):
+                    continue
+                saved[info.session_id] = {
+                    **saved.get(info.session_id, {}), 'session_id': info.session_id,
+                    'name': info.custom_title or saved[info.session_id]['name'], 'cwd': info.cwd or '',
+                    'updated_at': info.last_modified,
+                    'started_at': saved.get(info.session_id, {}).get('started_at') or info.created_at or info.last_modified,
+                    'manual': saved.get(info.session_id, {}).get('manual', True),
+                }
+            closed = []
+            for sid, item in saved.items():
+                if sid in known:
+                    continue
+                closed.append({**item, 'pid': -int(hashlib.sha256(sid.encode()).hexdigest()[:12], 16),
+                               'status': 'closed', 'control': '', 'background': False, 'history': True,
+                               'iterm': '', 'waiting_for': '', 'version': '',
+                               'entrypoint': item.get('entrypoint', ''), 'backend': self.backend.kind})
+            self.store.remember_terminals(closed)
+            items += sorted(closed, key=lambda item: item['updated_at'], reverse=True)
+        return self._display_names(items)
+
+    def delete(self, session_id: str) -> None:
+        """显式删除灵网列表入口；不终止 CC，不删除其历史文件。重复删除幂等。"""
+        if self.store is None:
+            raise LingnetError('会话目录存储未配置')
+        if session_id in self.store.deleted_terminal_ids():
+            return
+        if not any(item['session_id'] == session_id for item in self.list(include_closed=True)):
+            raise LookupError('找不到这个终端会话')
+        self.store.delete_terminal_entry(session_id)
+
+    def _display_names(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        names = self.store.terminal_names() if self.store else {}
+        for item in items:
+            item['name'] = names.get(item['session_id'], item['name'])
+        if self.store:
+            manual = self.store.manual_terminal_ids()
+            for item in items:
+                item['manual'] = item['session_id'] in manual
+        if self.backend.kind == 'local':
+            # 运行结束也不改变人工任务所在分组和相对顺序。
+            items.sort(key=lambda item: (not item.get('manual', False), item['started_at']))
+        return items
+
+    def rename(self, session_id: str, name: str) -> dict[str, str]:
+        """设置灵网显示名，按 CC 会话 id 持久保存，优先于终端自动标题；不向 CC 发送命令。"""
+        name = name.strip()
+        if not name or len(name) > 200 or any(ord(c) < 32 for c in name):
+            raise LingnetError('名称须为 1–200 个字符，不能含换行或控制字符')
+        if not any(item['session_id'] == session_id for item in self.list(include_closed=True)):
+            raise LookupError('找不到这个终端会话')
+        if self.store is None:
+            raise LingnetError('终端名称存储未配置')
+        self.store.rename_terminal(session_id, name)
+        return {'session_id': session_id, 'name': name}
 
     def find(self, session_id: str) -> dict[str, Any]:
         for item in self.list():
@@ -325,35 +309,55 @@ class Terminals:
             self._paths[session_id] = path
         return path
 
-    def create(self, parts: list[dict[str, str]]) -> dict[str, Any]:
-        """新开一个 Claude Code 会话并把第一个问题发进去：macOS 是 iTerm2 按默认配置开的新标签，
-        Windows 是在最近交互会话的目录开新控制台窗口。等它启动登记好再发，返回这个会话。"""
-        known = {item["pid"] for item in self.list()}
-        if self.platform == "darwin":
-            uuid = self._osascript(NEW_SCRIPT, [])
-            match = lambda item: item["iterm"] == uuid
-        elif self.platform == "win32":
-            exe = shutil.which("claude")
-            if not exe:
-                raise LingnetError("这台机器上找不到 claude 命令")
-            # 和 iTerm2 沿用当前标签目录一样：在最近开的交互会话的目录里开（已信任过，不会卡在“信任此目录”上）
-            recent = max((item for item in self.list() if item["control"]), key=lambda item: item["started_at"], default=None)
-            folder = Path(recent["cwd"]) if recent and Path(recent["cwd"]).is_dir() else Path.home()
-            subprocess.Popen([exe], cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
-            match = lambda item: item["pid"] not in known and item["control"] == "console"
-        else:
-            raise LingnetError("只有 macOS 和 Windows 上能新建终端会话")
+    def _submit_once(self, request_id: str, payload: Any, operation: Callable[[], Any]) -> Any:
+        if self.store is None:
+            raise LingnetError('提交去重需要配置持久存储')
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        try:
+            claim = self.store.claim_terminal_request(request_id, fingerprint)
+        except ValueError as exc:
+            raise LingnetError(str(exc)) from exc
+        if claim['status'] == 'done':
+            return claim['result']
+        if claim['status'] != 'new':
+            raise LingnetError('这条消息已提交，结果尚未确认；请检查会话，不会重复发送')
+        try:
+            result = operation()
+        except BaseException:
+            self.store.finish_terminal_request(request_id, 'uncertain')
+            raise
+        self.store.finish_terminal_request(request_id, 'done', result)
+        return result
+
+    def create(self, parts: list[dict[str, str]], request_id: str | None = None) -> dict[str, Any]:
+        """按显式版本创建 CC。普通版用节点工作目录；iTerm2 版沿用其默认 Profile。"""
+        if request_id:
+            return self._submit_once(request_id, ['create', parts], lambda: self.create(parts))
+        backend = self.backend
+        if not backend.describe()['available']:
+            raise LingnetError(f"{backend.label}不可用：请检查本地 claude 命令与平台支持")
+        folder = Path(self.config().get('cwd') or Path.home()).expanduser()
+        if not folder.is_dir():
+            raise LingnetError(f'工作目录不存在：{folder}')
+        session_id = str(uuid.uuid4()) if backend.kind == 'local' else None
+        if session_id and self.store:
+            stamp = int(time.time() * 1000)
+            self.store.remember_manual_terminal({
+                'session_id': session_id, 'name': '新会话', 'cwd': str(folder),
+                'backend': 'local', 'started_at': stamp, 'updated_at': stamp,
+            })
+        # 普通版先保存独立会话身份，再启动 CC；启动超时、进程退出均不撤销入口。
+        token = backend.open(str(folder), session_id=session_id)
         deadline = time.monotonic() + NEW_WAIT
         while time.monotonic() < deadline:
             time.sleep(1)
-            self._order = (0.0, self._order[1])  # 新标签要马上出现在顺序里
-            found = next((item for item in self.list() if match(item)), None)
+            found = next((item for item in self.list() if backend.matches(item, token)), None)
             if found:
-                time.sleep(1.5)  # 登记后界面还要一会儿才能接收输入
+                time.sleep(1.5)
                 if parts:
-                    self.send(found["session_id"], parts)
+                    self.send(found['session_id'], parts)
                 return found
-        raise LingnetError("新会话开好了，但 Claude Code 没有按时启动；请到终端里看一下")
+        raise LingnetError(f'{backend.label}已创建终端，但 CC 没有按时登记，请检查 CC 启动状态')
 
     # ---------- 内容 ----------
 
@@ -384,35 +388,7 @@ class Terminals:
     # ---------- 终端 ----------
 
     def _control(self, session_id: str, action: str, parts: list[str] | None = None, submit: bool = False) -> str:
-        item = self.find(session_id)
-        if item["control"] == "iterm":
-            return self._iterm(item["iterm"], action, parts or [], submit)
-        if item["control"] == "console":
-            from lingnet import winconsole
-            return winconsole.call(item["pid"], action, parts or [], submit)
-        raise LingnetError("这个会话不是在终端里开的（如程序调用的），只能查看不能操作")
-
-    def _iterm(self, target: str, action: str, parts: list[str], submit: bool) -> str:
-        result = self._osascript(SCRIPT, [target, action, "1" if submit else "0", *parts])
-        if result == "missing":
-            raise LingnetError("iTerm2 里找不到这个会话的窗口")
-        return result
-
-    @staticmethod
-    def _osascript(script: str, argv: list[str]) -> str:
-        try:
-            proc = subprocess.run(["osascript", "-", *argv], input=script, capture_output=True, text=True,
-                                  timeout=15 + len(argv))
-        except subprocess.TimeoutExpired as exc:
-            raise LingnetError("iTerm2 没有响应：可能有系统弹窗在等确认（自动化 → iTerm），请到 Mac 上处理") from exc
-        if proc.returncode != 0:
-            detail = proc.stderr.strip()
-            if "-1743" in detail or "not allowed" in detail.lower() or "不允许" in detail:
-                raise LingnetError("没有控制 iTerm2 的权限：系统设置 → 隐私与安全性 → 自动化 里允许灵网服务控制 iTerm")
-            if "-1712" in detail:
-                raise LingnetError("iTerm2 没有响应：可能有系统弹窗在等确认，请到 Mac 上处理")
-            raise LingnetError(f"操作 iTerm2 失败：{detail[-300:]}")
-        return proc.stdout.rstrip("\n")
+        return self.backend.control(self.find(session_id), action, parts or [], submit)
 
     def screen(self, session_id: str) -> dict[str, Any]:
         lines = self._control(session_id, "screen").splitlines()
@@ -420,9 +396,12 @@ class Terminals:
             lines.pop()
         return {"text": "\n".join(lines[-SCREEN_LINES:])}
 
-    def send(self, session_id: str, parts: list[dict[str, str]], submit: bool = True) -> None:
+    def send(self, session_id: str, parts: list[dict[str, str]], submit: bool = True, request_id: str | None = None) -> None:
         """parts 按顺序：{"text": …} 括号粘贴文字，{"path": …} 粘贴图片文件路径（Claude Code 转成 [Image #N]）；submit 最后回车。"""
-        pasted = [paste(path_text(part["path"])) if part.get("path") else paste(part.get("text") or "")
+        if request_id:
+            return self._submit_once(request_id, ['send', session_id, parts, submit],
+                                     lambda: self.send(session_id, parts, submit))
+        pasted = [paste(path_text(part["path"], self.platform)) if part.get("path") else paste(part.get("text") or "")
                   for part in parts if part.get("path") or part.get("text")]
         if not pasted and not submit:
             return

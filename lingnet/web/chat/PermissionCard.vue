@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import './markdown.css'
 
 import type { PermissionAnswer, PermissionRequest } from '../api'
 import { toolDetail, toolSummary } from './toolSummary'
@@ -64,7 +65,7 @@ function deny() {
         <span v-if="request.description" class="muted">{{ request.description }}</span>
         <span v-if="request.decision_reason" class="muted">{{ request.decision_reason }}</span>
       </div>
-      <div v-if="plan" class="plan"><MarkdownRenderer :markdown="plan" /></div>
+      <div v-if="plan" class="plan"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="plan" /></div>
       <template v-else>
         <div class="summary">{{ toolSummary(request.tool_name, request.input) }}</div>
         <pre>{{ toolDetail(request.tool_name, request.input) }}</pre>

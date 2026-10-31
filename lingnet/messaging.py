@@ -25,7 +25,7 @@ from typing import Any, Callable
 from lingnet.config import ConfigStore
 from lingnet.errors import LingnetError, PeerError
 from lingnet.peers import PeerClient
-from lingnet.store import Store
+from lingnet.store import Store, owner_alive
 
 CHUNK_SIZE = 4 * 1024 * 1024
 PARALLEL = 4
@@ -179,10 +179,11 @@ class Messenger:
 
     def reconcile(self) -> int:
         """传输在进程内线程执行，重启后不会继续：本机发起的标记失败，对端推来的清掉半截文件。"""
-        rows = self.store.active_messages()
+        rows = [row for row in self.store.active_messages()
+                if row["id"] not in self._cancels and (row.get("owner") == self.store.owner or not owner_alive(row.get("owner") or ""))]
         for row in rows:
-            (self.dir / "incoming" / f"{row['id']}.part").unlink(missing_ok=True)
-            self.store.update_message(row["id"], status="failed", error="灵网服务重启，传输中断，请重新发送")
+            if self.store.claim_message(row["id"], row.get("owner") or "", status="failed", error="灵网服务重启，传输中断，请重新发送"):
+                (self.dir / "incoming" / f"{row['id']}.part").unlink(missing_ok=True)
         return len(rows)
 
     # ---------- 发起方：发消息、发文件、取文件 ----------

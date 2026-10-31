@@ -34,6 +34,8 @@ NODE_DEFAULTS: dict[str, Any] = {
     # 各设备都是用户本人的，访问边界靠本机令牌（泄露时在配置页重新生成）。
     "permission_mode": "bypassPermissions",
     "cwd": str(Path.home()),
+    # 产品版本与操作系统分离：普通版默认；只有主动配置才联动 iTerm2。
+    "terminal_mode": "local",
     "timeout_seconds": 900,
     "notify": True,
     # 其他设备发来的文件存放处。

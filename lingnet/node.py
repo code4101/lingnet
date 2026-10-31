@@ -23,7 +23,7 @@ from lingnet.platform import Cancelled, Platform, current_platform
 from lingnet.roles import ROLES, get_role
 from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
 from lingnet.runtime.base import Steering
-from lingnet.store import Store
+from lingnet.store import Store, owner_alive
 from lingnet.terminals import Terminals
 
 PROTOCOL_VERSION = "v1"
@@ -59,6 +59,8 @@ class Node:
         self.dir = Path(host.lingnet_dir())
         self.dir.mkdir(parents=True, exist_ok=True)
         self.config_store = ConfigStore(self.dir, host.node_defaults(), node_id=host.node_id())
+        # 版本由设备部署绑定，不是用户可切换的会话/节点偏好。
+        self.terminal_mode = self.config_store.defaults['terminal_mode']
         self.store = Store(self.dir / "lingnet.db")
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -73,17 +75,24 @@ class Node:
         self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
-        self.terminals = Terminals()
+        self.terminals = Terminals(store=self.store, config=self.config, mode=self.terminal_mode)
 
     # ---------- 配置与身份 ----------
 
     def config(self) -> dict[str, Any]:
-        return self.config_store.node()
+        return {**self.config_store.node(), 'terminal_mode': self.terminal_mode}
 
     def runtime(self, config: dict[str, Any] | None = None) -> Runtime:
         return create_runtime((config or self.config())["runtime"], self.platform)
 
     def _validate(self, key: str, value: Any) -> Any:
+        if key == 'terminal_mode':
+            if value != self.terminal_mode:
+                raise LingnetError('终端版本由当前设备部署绑定，不能在节点设置中切换')
+            if value not in ('local', 'iterm2'):
+                raise LingnetError(f'未知终端版本：{value}')
+            if value == 'iterm2' and self.terminals.platform != 'darwin':
+                raise LingnetError('iTerm2 联动版只支持 macOS，当前设备请选择普通版')
         if key == "runtime" and value not in RUNTIMES:
             raise LingnetError(f"未知运行时：{value}")
         if key == "role" and value not in ROLES:
@@ -374,21 +383,33 @@ class Node:
 
     def reconcile(self) -> int:
         """轮次和传输都在进程内线程执行，灵网重启后未完成的不会自己继续：启动时把轮次重新排队续跑
-        （提示词里说明被中断过，先查已做的再接着做），续跑超过 MAX_RESUMES 次或本节点已关闭接待才落成失败；传输标记失败。"""
-        turns = self.store.unfinished_turns()
+        （提示词里说明被中断过，先查已做的再接着做），续跑超过 MAX_RESUMES 次或本节点已关闭接待才落成失败；传输标记失败。
+
+        只收尾执行者已不在的轮次：同一数据目录可能还有活着的灵网（例如脚本或测试导入了宿主应用），
+        它手里的轮次不能抢；认领是原子的，多个进程同时启动也只有一个续跑。"""
+        turns = [turn for turn in self.store.unfinished_turns() if self._orphaned(turn)]
         enabled = self.config()["enabled"]
         for turn in sorted(turns, key=lambda t: t["created_at"]):
             resumes = int(turn["context"].get(RESUMES_KEY) or 0)
             if not enabled or resumes >= MAX_RESUMES:
-                self._finish(turn, failed=True, report=failed_report(INTERRUPTED))
+                if self.store.claim_turn(turn["id"], turn["owner"]):
+                    self._finish(turn, failed=True, report=failed_report(INTERRUPTED))
                 continue
-            self.store.update_turn(turn["id"], status="pending", stage="pending", started_at=None,
-                                   stage_label=f"灵网重启后自动续跑（第 {resumes + 1} 次）",
-                                   context={**turn["context"], RESUMES_KEY: resumes + 1})
+            if not self.store.claim_turn(turn["id"], turn["owner"], status="pending", stage="pending", started_at=None,
+                                         stage_label=f"灵网重启后自动续跑（第 {resumes + 1} 次）",
+                                         context={**turn["context"], RESUMES_KEY: resumes + 1}):
+                continue
             self.store.update_session(turn["session_id"], status="pending")
             self._cancels[turn["id"]] = threading.Event()
             self.start_turn(turn["id"])
         return len(turns) + self.messenger.reconcile()
+
+    def _orphaned(self, turn: dict[str, Any]) -> bool:
+        """执行者已不在：别的进程已退出，或就是本实例但没有线程在跑它。"""
+        owner = turn.get("owner") or ""
+        if owner == self.store.owner:
+            return turn["id"] not in self._cancels
+        return not owner_alive(owner)
 
     def running_turns(self) -> int:
         return len(self.store.unfinished_turns())

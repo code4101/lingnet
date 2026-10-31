@@ -1,31 +1,50 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import 'x-markdown-vue/style'
 
-import { errorMessage, useApi, type Attachment, type TerminalKey, type TerminalPart, type TerminalSession } from './api'
+import { errorMessage, useApi, type Attachment, type TerminalKey, type TerminalPart, type TerminalSession, type TerminalBackendInfo } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import { formatStamp } from './chat/time'
 import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
+import { TerminalSubmission } from './terminalSubmission'
+import { TerminalReadGate } from './terminalReadGate'
+import { TerminalSessionCache } from './terminalSessionCache'
 
-/** 终端镜像：本机 iTerm2 里正在运行的 Claude Code 会话，内容按会话记录结构化显示，输入和按键直接送进那个终端。 */
+/** 两个显式版本共享消息界面：普通版连接本地 CC，iTerm2 版镜像其标签。 */
 const api = useApi()
 const PID_KEY = 'lingnet:terminal:pid'
 
 const available = ref(true)
+const backend = ref<TerminalBackendInfo>()
+const newSessionTitle = computed(() => backend.value?.kind === 'iterm2'
+  ? '按 iTerm2 默认配置新开标签，输入第一个问题后发送'
+  : '在节点工作目录启动本地 Claude Code，输入第一个问题后发送')
 const sessions = ref<TerminalSession[]>([])
+const removedIds = new Set<string>()
 const pid = ref<number | null>(Number(readStorage(PID_KEY)) || null)
 const current = computed(() => sessions.value.find(s => s.pid === pid.value) ?? null)
-/** 列表与 iTerm2 一致：终端里的按标签顺序；不在终端里的（程序拉起、标签已关）收进「后台」，默认折起。 */
-const inTerminal = computed(() => sessions.value.filter(s => !s.background))
-const background = computed(() => sessions.value.filter(s => s.background))
-const showBackground = ref(false)
+/** 来源决定分组，运行状态只决定状态点；人工任务列表始终在前，不随进程退出移组。 */
+const manualTasks = computed(() => sessions.value.filter(s => s.manual))
+const automatedTasks = computed(() => sessions.value.filter(s => !s.manual))
+const showAutomated = ref(false)
+const sessionGroups = computed(() => [
+  { key: 'manual', label: '手动任务', count: manualTasks.value.length, expanded: true, items: manualTasks.value },
+  { key: 'automated', label: '自动 / 委托', count: automatedTasks.value.length,
+    expanded: showAutomated.value || (!!current.value && !current.value.manual),
+    items: showAutomated.value || (current.value && !current.value.manual) ? automatedTasks.value : [] },
+])
+function toggleGroup(key: string) {
+  if (key === 'automated') showAutomated.value = !showAutomated.value
+}
 const items = ref<DisplayItem[]>([])
 const loading = ref(false)
 const draft = ref('')
 const sending = ref(false)
+const submission = new TerminalSubmission()
+const reads = new TerminalReadGate()
 /** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
 const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
 const uploading = ref(false)
@@ -44,6 +63,40 @@ const loadingOlder = ref(false)
 let loadedSession = ''
 let seq = 0
 let timers: number[] = []
+interface CachedSession {
+  items: DisplayItem[]; offset: number; start: number; scrollTop: number; atBottom: boolean; open: Set<string>
+}
+const sessionCache = new TerminalSessionCache<CachedSession>()
+
+function saveView() {
+  if (!loadedSession || offset === undefined || removedIds.has(loadedSession)) return
+  const weight = items.value.reduce((sum, item) => sum + ('text' in item ? item.text.length :
+    item.kind === 'image' ? item.src.length : item.kind === 'tool' ? JSON.stringify(item.input).length + (item.result?.content.length || 0) : 0) + 128, 0)
+  sessionCache.set(loadedSession, { items: items.value, offset, start, scrollTop: scroller.value?.scrollTop || 0,
+    atBottom: nearBottom(), open: openProcesses.value }, weight)
+}
+
+function activateSession(next: string | undefined) {
+  if ((next || '') === loadedSession) return
+  saveView()
+  reads.reset()
+  loadingOlder.value = false
+  loadedSession = next || ''
+  screen.value = ''
+  const cached = next ? sessionCache.get(next) : undefined
+  items.value = cached?.items || []
+  offset = cached?.offset
+  start = cached?.start || 0
+  openProcesses.value = cached?.open || new Set()
+  loading.value = !!next && !cached
+  void nextTick(() => {
+    if (loadedSession !== next || !next) return
+    const el = scroller.value
+    if (el) el.scrollTop = cached ? (cached.atBottom ? el.scrollHeight : cached.scrollTop) : 0
+    void pullItems()
+    void pullScreen()
+  })
+}
 
 function readStorage(key: string) {
   try { return localStorage.getItem(key) || '' } catch { return '' }
@@ -55,9 +108,10 @@ function writeStorage(key: string, value: string) {
 const placeholder = computed(() => {
   const session = current.value
   if (!session) return sending.value ? '正在新开终端…' : '新会话：输入第一个问题，回车后新开终端并发送'
+  if (session.history) return '会话已结束，历史记录仍然保留'
   return session.control ? `发给「${session.name || '终端'}」，回车发送，Shift+回车换行，可粘贴图片` : '这个会话不在终端里，只能查看'
 })
-const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令' }
+const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const busy = computed(() => current.value?.status === 'busy' || current.value?.status === 'shell')
 const waiting = computed(() => current.value?.status === 'waiting')
 const turnEnds = computed(() => turnEndKeys(items.value, busy.value))
@@ -83,7 +137,12 @@ async function refreshList() {
   try {
     const result = await api.terminals()
     available.value = result.available
-    sessions.value = result.items
+    backend.value = result.backend
+    const selectedId = current.value?.session_id
+    sessions.value = result.items.filter(s => !removedIds.has(s.session_id))
+    // 进程退出转为历史后，继续停留在同一条会话，不跳到其他机器人。
+    const selected = sessions.value.find(s => s.session_id === selectedId)
+    if (selected && selected.pid !== pid.value) select(selected.pid)
     if (!current.value && !composingNew.value && sessions.value.length) select(sessions.value[0]!.pid)
   } catch (error) { console.warn(errorMessage(error)) }
 }
@@ -94,22 +153,98 @@ function select(next: number) {
   writeStorage(PID_KEY, String(next))
 }
 
+async function sessionAction(command: string, session: TerminalSession) {
+  if (command === 'copy-id' || command === 'copy-cwd') {
+    try {
+      await navigator.clipboard.writeText(command === 'copy-id' ? session.session_id : session.cwd)
+      ElMessage.success(command === 'copy-id' ? '已复制会话 ID' : '已复制工作目录')
+    } catch { ElMessage.error('复制失败，请检查浏览器剪贴板权限') }
+    return
+  }
+  if (command !== 'delete') return
+  try {
+    await ElMessageBox.confirm(`从灵网列表删除「${session.name || session.session_id}」？CC 本地历史会保留${session.history ? '。' : '，运行中的 CC 会继续运行。'}`,
+      '删除会话', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    await api.terminalDelete(session.session_id)
+    removedIds.add(session.session_id)
+    sessionCache.delete(session.session_id)
+    sessions.value = sessions.value.filter(s => s.session_id !== session.session_id)
+    if (pid.value === session.pid) {
+      pid.value = null
+      reads.reset()
+      loadedSession = ''
+      items.value = []
+      screen.value = ''
+      draft.value = ''
+      clearImages()
+      writeStorage(PID_KEY, '')
+    }
+    await refreshList()
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+const renaming = ref('')
+const renameDraft = ref('')
+const renameInput = ref<HTMLInputElement>()
+const savingName = ref(false)
+async function startRename(session: TerminalSession) {
+  if (savingName.value) return
+  renaming.value = session.session_id
+  renameDraft.value = session.name || ''
+  await nextTick()
+  renameInput.value?.focus()
+  renameInput.value?.select()
+}
+function cancelRename() {
+  if (!savingName.value) renaming.value = ''
+}
+function onRenameKey(event: KeyboardEvent) {
+  // 中文输入法的回车先交给选字，不能误保存名称。
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter' || event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Enter') void saveName()
+    else cancelRename()
+  }
+}
+async function saveName() {
+  const id = renaming.value
+  if (!id || savingName.value) return
+  const name = renameDraft.value.trim()
+  const session = sessions.value.find(s => s.session_id === id)
+  if (!name || name === session?.name) { cancelRename(); return }
+  savingName.value = true
+  try {
+    const result = await api.terminalRename(id, name)
+    sessions.value.forEach(s => { if (s.session_id === id) s.name = result.name })
+    renaming.value = ''
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+  finally { savingName.value = false }
+}
+
 /** 选中的进程换了会话（/clear、/resume）也跟着换；会话记录增量读。 */
 async function pullItems() {
   const session = current.value
   if (!session) return
-  if (session.session_id !== loadedSession) {
-    loadedSession = session.session_id
-    offset = undefined
-    items.value = []
-    openProcesses.value = new Set()
-    loading.value = true
-  }
+  if (session.session_id !== loadedSession) { activateSession(session.session_id); return }
+  const ticket = reads.begin(session.session_id)
+  if (!ticket) return
   try {
     const follow = nearBottom()
     const first = offset === undefined
+    const requestedOffset = offset
     const page = await api.terminalItems(session.session_id, first ? {} : { after: offset })
-    if (session.session_id !== loadedSession) return
+    if (!reads.isCurrent(ticket, current.value?.session_id || '')) return
+    // 记录被缩短/重建时废弃旧视图，不能把新的开头追加到旧缓存尾部。
+    if (requestedOffset !== undefined && page.offset < requestedOffset) {
+      items.value = []
+      start = 0
+      openProcesses.value = new Set()
+      sessionCache.delete(session.session_id)
+    }
     if (first) start = page.start ?? 0
     offset = page.offset
     if (page.items.length) {
@@ -120,8 +255,8 @@ async function pullItems() {
     const el = scroller.value
     if (first && el && el.scrollHeight <= el.clientHeight) void loadOlder()
   } catch (error) {
-    if (offset === undefined) items.value = []
-  } finally { loading.value = false }
+    if (reads.isCurrent(ticket, current.value?.session_id || '') && offset === undefined) items.value = []
+  } finally { if (reads.finish(ticket)) loading.value = false }
 }
 
 /** 旧消息惰性加载：翻到顶部附近时取更早的一页，接在前面，视线停在原处。 */
@@ -130,8 +265,10 @@ async function loadOlder() {
   const el = scroller.value
   if (!session || !el || !start || loadingOlder.value || el.scrollTop > 200) return
   loadingOlder.value = true
+  const generation = reads.generation
   try {
     const page = await api.terminalItems(session.session_id, { before: start })
+    if (generation !== reads.generation || current.value?.session_id !== session.session_id) return
     if (session.session_id !== loadedSession) return
     start = page.start ?? 0
     const older: DisplayItem[] = []
@@ -140,12 +277,18 @@ async function loadOlder() {
     items.value = [...older, ...items.value]
     await nextTick()
     el.scrollTop += el.scrollHeight - height
-  } catch (error) { console.warn(errorMessage(error)) } finally { loadingOlder.value = false }
+  } catch (error) { console.warn(errorMessage(error)) } finally {
+    if (generation === reads.generation) loadingOlder.value = false
+  }
 }
 
-/** 新建会话：先输入第一个问题，发送时才新开终端（iTerm2 按默认配置开新标签），启动好后发进去并选中。 */
+/** 先编辑第一个问题，发送时由所选版本创建终端并启动 CC，再发送并选中。 */
 const composingNew = ref(false)
 function startNew() {
+  saveView()
+  reads.reset()
+  loading.value = false
+  loadingOlder.value = false
   composingNew.value = true
   pid.value = null
   items.value = []
@@ -162,7 +305,8 @@ async function pullScreen() {
   screenBox.value?.scrollTo({ top: screenBox.value.scrollHeight })
 }
 
-watch(pid, () => { screen.value = ''; void pullItems(); void pullScreen() })
+// 同步恢复缓存，不等待消息请求；按会话 ID 监听也涵盖 /clear、/resume。
+watch(() => current.value?.session_id, activateSession, { flush: 'sync' })
 watch(waiting, value => { if (value) void pullScreen() })
 
 /** 草稿拆成按顺序粘贴的段：文字，以及标签对应的图片路径。 */
@@ -181,18 +325,26 @@ async function send() {
   const session = current.value
   const text = draft.value.trim()
   if ((!session && !composingNew.value) || !text || sending.value || uploading.value) return
+  const parts = toParts(text)
+  const attempt = submission.begin(session?.session_id || 'new', parts)
+  if (!attempt) return
   sending.value = true
+  let success = false
   try {
-    if (session) await api.terminalInput(session.session_id, toParts(text))
+    if (session) await api.terminalInput(session.session_id, parts, true, attempt.requestId)
     else {
-      const created = await api.terminalCreate(toParts(text))
+      const created = await api.terminalCreate(parts, attempt.requestId)
       await refreshList()
       select(created.pid)
     }
     draft.value = ''
     clearImages()
+    success = true
     setTimeout(() => { void refreshList(); void pullItems() }, 800)
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally { sending.value = false }
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally {
+    submission.finish(attempt, success)
+    sending.value = false
+  }
 }
 
 function clearImages() {
@@ -251,10 +403,12 @@ async function press(key: TerminalKey) {
 }
 
 /** 和终端里一样：回车发送，Shift+回车换行，输入框空着时 Esc 打断；输入法选字时的按键不算。 */
-function onKey(event: KeyboardEvent) {
-  if (event.isComposing) return
+function onKey(event: Event | KeyboardEvent) {
+  if (!('key' in event)) return
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
+    if (event.repeat || sending.value) return
     void send()
   } else if (event.key === 'Escape' && !draft.value && (busy.value || waiting.value)) {
     event.preventDefault()
@@ -314,23 +468,37 @@ onBeforeUnmount(() => {
 <template>
   <div class="terminal" :class="{ narrow }">
     <aside v-if="!narrow" class="sessions">
-      <button v-if="available" class="new-session" :class="{ active: composingNew }" title="新开一个 Claude Code，输入第一个问题后发送" @click="startNew">＋ 新建会话</button>
+      <button v-if="available" class="new-session" :class="{ active: composingNew }" :title="newSessionTitle" @click="startNew">＋ 新建会话</button>
       <div class="session-list">
-        <template v-for="group in [inTerminal, showBackground || current?.background ? background : []]" :key="group === inTerminal ? 'main' : 'bg'">
-          <div
-            v-for="s in group" :key="s.pid" class="session" :class="{ active: s.pid === pid }"
-            :title="[s.cwd, `进程 ${s.pid}`, s.control ? '' : '不在终端里（程序拉起的或标签已关），只能查看'].filter(Boolean).join('\n')"
+        <template v-for="group in sessionGroups" :key="group.key">
+          <div v-if="group.key === 'manual'" class="group-head manual-head">{{ group.label }} {{ group.count }}</div>
+          <button v-else-if="group.count" class="group-head" @click="toggleGroup(group.key)">
+            {{ group.label }} {{ group.count }}<span class="chevron">{{ group.expanded ? '⌄' : '›' }}</span>
+          </button>
+          <el-dropdown v-for="s in group.items" :key="s.session_id" trigger="contextmenu" class="session-menu"
+            @command="(command: string) => sessionAction(command, s)">
+          <div class="session" :class="{ active: s.pid === pid }"
+            :title="[s.cwd, s.history ? '会话已结束，记录仍保留' : `进程 ${s.pid}`, s.control || s.history ? '' : '不在终端里（程序拉起的或标签已关），只能查看'].filter(Boolean).join('\n')"
             @click="select(s.pid)"
+            @dblclick.prevent="startRename(s)"
           >
             <span class="dot" :class="s.status" :title="STATUS[s.status] || s.status" />
-            <span class="session-title">{{ s.name || s.session_id.slice(0, 8) }}</span>
+            <input v-if="renaming === s.session_id" :ref="(el: unknown) => { renameInput = el as HTMLInputElement }"
+              v-model="renameDraft" class="session-name-input" aria-label="会话名称" maxlength="200" :disabled="savingName"
+              @click.stop @dblclick.stop @keydown="onRenameKey" @blur="saveName">
+            <span v-else class="session-title">{{ s.name || s.session_id.slice(0, 8) }}</span>
             <span class="session-time">{{ ago(s.updated_at) }}</span>
           </div>
-          <button v-if="group === inTerminal && background.length" class="group-head" @click="showBackground = !showBackground">
-            后台 {{ background.length }}<span class="chevron">{{ showBackground || current?.background ? '⌄' : '›' }}</span>
-          </button>
+          <template #dropdown>
+            <el-dropdown-menu class="terminal-context-menu">
+              <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
+              <el-dropdown-item command="copy-cwd" :disabled="!s.cwd">复制工作目录</el-dropdown-item>
+              <el-dropdown-item command="delete" divided :disabled="sending && s.pid === pid">删除会话</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+          </el-dropdown>
         </template>
-        <p v-if="!sessions.length" class="empty">{{ available ? '没有正在运行的 Claude Code' : '只有 macOS 和 Windows 上能镜像终端' }}</p>
+        <p v-if="!sessions.length" class="empty">{{ available ? '还没有 Claude Code 会话' : backend?.supported === false ? '当前设备绑定的终端版本不可用，请检查部署配置' : '找不到本地 claude 命令，请先安装 Claude Code' }}</p>
       </div>
     </aside>
 
@@ -338,16 +506,16 @@ onBeforeUnmount(() => {
       <div v-if="narrow" class="picker">
         <el-select :model-value="pid ?? undefined" placeholder="选择终端" class="picker-select" @update:model-value="(value: number) => select(value)">
           <template #prefix><span v-if="current" class="dot" :class="current.status" /></template>
-          <el-option v-for="s in inTerminal" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
+          <el-option v-for="s in manualTasks" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
             <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span class="session-time">{{ ago(s.updated_at) }}</span></span>
           </el-option>
-          <el-option-group v-if="background.length" label="后台">
-            <el-option v-for="s in background" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
+          <el-option-group v-if="automatedTasks.length" label="自动 / 委托">
+            <el-option v-for="s in automatedTasks" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
               <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span class="session-time">{{ ago(s.updated_at) }}</span></span>
             </el-option>
           </el-option-group>
         </el-select>
-        <button v-if="available" class="new-icon" :class="{ active: composingNew }" title="新建会话" @click="startNew">＋</button>
+        <button v-if="available" class="new-icon" :class="{ active: composingNew }" :title="newSessionTitle" @click="startNew">＋</button>
       </div>
       <div ref="scroller" v-loading="loading" class="messages" @scroll.passive="loadOlder">
         <div v-if="loadingOlder" class="older">加载更早的消息…</div>
@@ -391,7 +559,7 @@ onBeforeUnmount(() => {
         </div>
         <el-input
           ref="input" v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
-          :disabled="!!current && !current.control" :placeholder="placeholder"
+          :disabled="sending || (!!current && !current.control)" :placeholder="placeholder"
           @keydown="onKey" @paste="onPaste"
         />
       </footer>
@@ -403,10 +571,14 @@ onBeforeUnmount(() => {
 .terminal { flex: 1; min-height: 0; display: flex; background: #fff; }
 .sessions { width: 220px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
 .session-list { flex: 1; overflow-y: auto; padding: 8px; }
+.manual-head { cursor: default; font-weight: 500; color: #606266; }
+.session-menu { display: block; }
+:global(.terminal-context-menu) { width: max-content; }
 .session { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; }
 .session:hover { background: #f0f2f5; }
 .session.active { background: #e8f1fd; }
 .session-title { flex: 1; min-width: 0; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-name-input { flex: 1; min-width: 0; width: 0; font: inherit; line-height: inherit; color: #303133; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; background: white; }
 .session-time { flex: none; color: #909399; font-variant-numeric: tabular-nums; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c0c4cc; }
 .dot.busy, .dot.shell { background: #e6a23c; animation: pulse 1.2s ease-in-out infinite; }
