@@ -352,8 +352,8 @@ class Node:
             if cancel is None:  # 没有执行线程认领（异常残留），直接落成取消
                 self._finish(turn, failed=True, report=failed_report(CANCELLED), stage_label="已取消")
             else:
+                self.store.mark_turn_stopping(turn_id)
                 cancel.set()
-                self.store.update_turn(turn_id, stage_label="正在停止")
         return self.get_turn(turn_id)
 
     def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:

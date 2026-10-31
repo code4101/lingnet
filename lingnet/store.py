@@ -298,6 +298,13 @@ class Store:
     def update_turn(self, turn_id: str, **fields: Any) -> None:
         self._update("turns", turn_id, {"updated_at": time.time(), **fields})
 
+    def mark_turn_stopping(self, turn_id: str) -> None:
+        """只更新活跃轮次，避免取消请求覆盖执行线程已经写下的终态。"""
+        with self._connect() as db:
+            db.execute("UPDATE turns SET stage_label = ?, updated_at = ? "
+                       "WHERE id = ? AND status IN ('pending', 'running')",
+                       ("正在停止", time.time(), turn_id))
+
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM turns WHERE id = ?", turn_id)
 

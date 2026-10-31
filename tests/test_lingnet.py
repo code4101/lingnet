@@ -411,6 +411,25 @@ def test_copy_and_import_config_pairs_devices(client, lingnet, tmp_path, monkeyp
         other.node.import_config('{"hello": 1}')
 
 
+def test_cancel_signal_cannot_overwrite_finished_stage(tmp_path, monkeypatch):
+    instance = Lingnet(FakeHost(tmp_path), QuietPlatform())
+    node = instance.node
+    node.save_config({"enabled": True})
+    monkeypatch.setattr(node, "start_turn", lambda turn_id: None)
+    turn = node.create_session(requester={"kind": "device", "id": "peer"},
+                               request_type="ask", instruction="取消竞态", context={}, title="")["turns"][0]
+
+    class ImmediateCancel:
+        def set(self):
+            # 模拟执行线程在收到信号的一刻就落成终态。
+            node.store.update_turn(turn["id"], status="failed", stage_label="已取消")
+
+    node._cancels[turn["id"]] = ImmediateCancel()
+    assert node.cancel_turn(turn["id"])["stage_label"] == "已取消"
+    node.store.mark_turn_stopping(turn["id"])
+    assert node.get_turn(turn["id"])["stage_label"] == "已取消"
+
+
 def test_cancel_turn_stops_running_and_queued(tmp_path, monkeypatch):
     import threading
     from lingnet.platform import Cancelled
@@ -599,10 +618,13 @@ def test_render_and_run_fill_placeholders(tmp_path):
     output = tmp_path / "out" / ".env"
     assert resources.render_file(Peer(), template, output) == ["custom-demo.base_url", "custom-demo.api_key"]
     assert output.read_text() == f"BASE=https://demo.example/v1\nKEY={ResourceHost.SECRET}\n"
-    assert (output.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":  # Windows 的 chmod 不提供 POSIX 权限位。
+        assert (output.stat().st_mode & 0o777) == 0o600
     probe = tmp_path / "probe"
     code = resources.run(Peer(), ["DEMO_KEY=custom-demo.api_key"],
-                         ["sh", "-c", f'test "$DEMO_KEY" = "{ResourceHost.SECRET}" && touch {probe}'])
+                         [sys.executable, "-c", "import os, pathlib; "
+                          f"assert os.environ['DEMO_KEY'] == {ResourceHost.SECRET!r}; "
+                          f"pathlib.Path({str(probe)!r}).touch()"])
     assert code == 0 and probe.exists()
     with pytest.raises(LingnetError):
         resources.render(Peer(), "{{resource:custom-demo.missing}}")

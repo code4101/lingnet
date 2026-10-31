@@ -1,5 +1,6 @@
 import json
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -65,7 +66,7 @@ def test_toggle_uses_native_settings(home):
     skills.set_enabled(by_name(items, "codex", "imagegen")["id"], False)
     skills.set_enabled(notes["id"], True)
     config = tomllib.loads((home / ".codex" / "config.toml").read_text())
-    assert [c["path"].split("/")[-2] for c in config["skills"]["config"]] == ["imagegen"]
+    assert [Path(c["path"]).parent.name for c in config["skills"]["config"]] == ["imagegen"]
     assert by_name(skills.list(), "codex", "notes")["enabled"]
     skills.set_enabled(by_name(items, "codex", "imagegen")["id"], True)
     assert (home / ".codex" / "config.toml").read_text() == 'model = "gpt"\n\n[plugins."x@y"]\nenabled = true\n'

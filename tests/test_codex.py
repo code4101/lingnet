@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 
@@ -80,10 +81,14 @@ def fake_codex(tmp_path, monkeypatch):
     """假的 codex：记录参数和 stdin，按 LIVE_EVENTS 输出事件。"""
     script = tmp_path / "codex"
     log = tmp_path / "codex.log"
-    lines = "\n".join(json.dumps(event, ensure_ascii=False) for event in LIVE_EVENTS)
-    script.write_text(f"#!/bin/sh\necho \"$@\" > {log}\ncat >> {log}\ncat <<'EOF'\n{lines}\nEOF\n")
-    script.chmod(0o755)
+    script.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"Path({str(log)!r}).write_text(' '.join(sys.argv[1:]) + '\\n' + sys.stdin.read(), encoding='utf-8')\n"
+        f"print({chr(10).join(json.dumps(event, ensure_ascii=False) for event in LIVE_EVENTS)!r})\n",
+        encoding="utf-8")
     monkeypatch.setattr(CodexChat, "executable", lambda self: str(script))
+    monkeypatch.setattr(codex_module, "codex_command", lambda executable, **kwargs:
+                        [sys.executable, *codex_command(executable, **kwargs)])
     return log
 
 
