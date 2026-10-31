@@ -128,6 +128,11 @@ class SkillToggle(BaseModel):
     enabled: bool
 
 
+class MemoryFile(BaseModel):
+    text: str
+    mtime: Optional[float] = None
+
+
 class SkillFile(BaseModel):
     name: str
     text: str
@@ -635,6 +640,28 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.put("/skills/{skill_id}/file")
     def write_skill_file(skill_id: str, payload: SkillFile):
         return _call(skills.write, skill_id, payload.name, payload.text, payload.mtime)
+
+    memories = node.memories
+
+    @router.get("/memories")
+    def list_memories():
+        return memories.list()
+
+    @router.put("/memories/switches/{key}")
+    def set_memory_switch(key: str, payload: SkillToggle):
+        return _call(memories.set_switch, key, payload.enabled)
+
+    @router.put("/memories/{item_id}/enabled")
+    def toggle_memory(item_id: str, payload: SkillToggle):
+        return _call(memories.set_enabled, item_id, payload.enabled)
+
+    @router.get("/memories/{item_id}/file")
+    def read_memory(item_id: str):
+        return _call(memories.read, item_id)
+
+    @router.put("/memories/{item_id}/file")
+    def write_memory(item_id: str, payload: MemoryFile):
+        return _call(memories.write, item_id, payload.text, payload.mtime)
 
     terminals = node.terminals
 

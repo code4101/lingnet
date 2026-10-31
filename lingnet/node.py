@@ -17,6 +17,7 @@ from lingnet.control import Control
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
 from lingnet.host import Host
+from lingnet.memories import Memories
 from lingnet.messaging import Messenger
 from lingnet.peers import PeerClient, check_peer
 from lingnet.platform import Cancelled, Platform, current_platform
@@ -82,7 +83,9 @@ class Node:
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
         self.terminals = Terminals(store=self.store, config=self.config, mode=self.terminal_mode)
-        self.skills = Skills(projects=lambda: [self.config()["cwd"], *(item["cwd"] for item in self.terminals.list())])
+        projects = lambda: [self.config()["cwd"], *(item["cwd"] for item in self.terminals.list())]
+        self.skills = Skills(projects=projects)
+        self.memories = Memories(projects=projects)
 
     # ---------- 配置与身份 ----------
 

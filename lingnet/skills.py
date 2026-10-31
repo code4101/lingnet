@@ -180,24 +180,18 @@ class Skills:
         return next(i for i in self.list() if i["id"] == skill_id)
 
     def _write_claude_override(self, name: str, enabled: bool) -> None:
-        path = self.claude_settings
-        original = path.read_text("utf-8") if path.exists() else ""
-        try:
-            data = json.loads(original) if original.strip() else {}
-        except ValueError as exc:
-            raise LingnetError(f"{path} 不是合法的 JSON，先手动修好再开关") from exc
-        overrides = data.get("skillOverrides") if isinstance(data.get("skillOverrides"), dict) else {}
-        if enabled:
-            overrides.pop(name, None)
-        else:
-            overrides[name] = "off"
-        if overrides:
-            data["skillOverrides"] = overrides
-        else:
-            data.pop("skillOverrides", None)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # 保持原文件的写法（两格缩进、末尾有没有换行），只动 skillOverrides
-        _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + ("\n" if original.endswith("\n") or not original else ""))
+        def change(data: dict[str, Any]) -> None:
+            overrides = data.get("skillOverrides") if isinstance(data.get("skillOverrides"), dict) else {}
+            if enabled:
+                overrides.pop(name, None)
+            else:
+                overrides[name] = "off"
+            if overrides:
+                data["skillOverrides"] = overrides
+            else:
+                data.pop("skillOverrides", None)
+
+        edit_json(self.claude_settings, change)
 
     def _write_codex_toggle(self, skill_md: Path, enabled: bool) -> None:
         """只改 [[skills.config]] 里这个路径的那一段，文件其余部分原样保留。"""
@@ -227,7 +221,7 @@ class Skills:
         except ValueError as exc:
             raise LingnetError(f"改完的 {path} 解析不了，没有写入：{exc}") from exc
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(path, text)
+        write_atomic(path, text)
 
     # ---------- 文件 ----------
 
@@ -262,8 +256,44 @@ class Skills:
             raise LingnetError(f"{item['source_label']} skill 会被更新覆盖，不在这里改")
         if mtime is not None and path.exists() and abs(path.stat().st_mtime - mtime) > 1e-3:
             raise LingnetError("文件在你编辑期间被别处改过了，重新打开再改")
-        _write_atomic(path, text)
+        write_atomic(path, text)
         return self.read(skill_id, name)
+
+
+def edit_json(path: Path, change: Any) -> None:
+    """改 JSON 配置里的几项（change 原地修改 dict），其余内容和写法（两格缩进、末尾换行）照旧。"""
+    original = path.read_text("utf-8") if path.exists() else ""
+    try:
+        data = json.loads(original) if original.strip() else {}
+    except ValueError as exc:
+        raise LingnetError(f"{path} 不是合法的 JSON，先手动修好再改") from exc
+    change(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + ("\n" if original.endswith("\n") or not original else ""))
+
+
+def edit_toml_key(path: Path, table: str, key: str, value: bool) -> None:
+    """设置 TOML 里 [table] 下的一个布尔项：有就改那一行，没有就加到表头下，表不存在就在末尾新建；其余内容原样保留。"""
+    text = path.read_text("utf-8") if path.exists() else ""
+    lines = text.splitlines(keepends=True)
+    line = f"{key} = {'true' if value else 'false'}\n"
+    start = next((i for i, raw in enumerate(lines) if raw.strip() == f"[{table}]"), None)
+    if start is None:
+        text = text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"[{table}]\n{line}"
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        at = next((i for i in range(start + 1, end) if re.match(rf"^\s*{re.escape(key)}\s*=", lines[i])), None)
+        if at is None:
+            lines.insert(start + 1, line)
+        else:
+            lines[at] = line
+        text = "".join(lines)
+    try:
+        tomllib.loads(text)
+    except ValueError as exc:
+        raise LingnetError(f"改完的 {path} 解析不了，没有写入：{exc}") from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, text)
 
 
 def _norm(path: Any) -> str:
@@ -286,7 +316,7 @@ def _block_path(lines: list[str]) -> str:
     return _norm(entry["path"]) if entry.get("path") else ""
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     path = path.resolve()  # 配置文件或 skill 是软链接时改链接指向的那份
     tmp = path.with_name(f".{path.name}.lingnet-tmp")
     tmp.write_text(text, "utf-8", newline="")

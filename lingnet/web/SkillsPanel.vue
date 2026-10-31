@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { MarkdownRenderer } from 'x-markdown-vue'
-import 'x-markdown-vue/style'
-
 import { errorMessage, useApi, type SkillFile, type SkillItem } from './api'
+import MarkdownDoc from './MarkdownDoc.vue'
 
 /** 技能：本机 Claude Code 与 Codex 的全部 skill。开关写各自原生配置；Markdown 可看、用户和项目的可改。 */
 const api = useApi()
@@ -19,9 +17,7 @@ const selected = computed(() => skills.value.find(s => s.id === selectedId.value
 const files = ref<string[]>([])
 const fileName = ref('SKILL.md')
 const file = ref<SkillFile | null>(null)
-const editing = ref(false)
-const draft = ref('')
-const saving = ref(false)
+const doc = ref<InstanceType<typeof MarkdownDoc>>()
 const toggling = ref(new Set<string>())
 /** 折起的分组；插件和系统自带的条目多，默认折起 */
 const folded = ref(new Set<string>())
@@ -67,21 +63,24 @@ function toggleGroup(key: string) {
   folded.value = next
 }
 
-async function load() {
+/** initial：首次加载时，上次选中的（存在浏览器里）不会触发切换，要自己打开。 */
+async function load(initial = false) {
   try {
     skills.value = await api.skills()
     if (!selected.value && skills.value.length) select(skills.value[0]!.id)
+    else if (initial && selected.value) void openSkill(selectedId.value)
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
 function select(id: string) {
-  if (editing.value && draft.value !== file.value?.text && !window.confirm('有没保存的修改，放弃吗？')) return
+  if (doc.value && !doc.value.confirmLeave()) return
   selectedId.value = id
   writeStorage(SELECTED_KEY, id)
 }
 
-watch(selectedId, async id => {
-  editing.value = false
+watch(selectedId, id => openSkill(id))
+
+async function openSkill(id: string) {
   file.value = null
   files.value = []
   if (!id) return
@@ -90,12 +89,11 @@ watch(selectedId, async id => {
     fileName.value = files.value[0] ?? 'SKILL.md'
     await openFile()
   } catch (error) { ElMessage.error(errorMessage(error)) }
-})
+}
 
 async function openFile(name = fileName.value) {
   const id = selectedId.value
-  if (editing.value && draft.value !== file.value?.text && !window.confirm('有没保存的修改，放弃吗？')) return
-  editing.value = false
+  if (doc.value && !doc.value.confirmLeave()) return
   fileName.value = name
   try {
     const loaded = await api.skillFile(id, name)
@@ -115,37 +113,19 @@ async function toggle(skill: SkillItem, enabled: boolean) {
   }
 }
 
-/** 开头的 --- 元信息块不进正文渲染，名字和说明已在标题处显示。 */
-const body = computed(() => (file.value?.text ?? '').replace(/^---\n[\s\S]*?\n---\n?/, ''))
-
-function startEdit() {
-  if (!file.value) return
-  draft.value = file.value.text
-  editing.value = true
-}
-
-async function save() {
-  const current = file.value
-  if (!current || saving.value) return
-  saving.value = true
+async function save(text: string) {
+  const current = file.value!
   try {
-    file.value = await api.saveSkillFile(selectedId.value, current.name, draft.value, current.mtime)
-    editing.value = false
+    file.value = await api.saveSkillFile(selectedId.value, current.name, text, current.mtime)
     if (current.name === 'SKILL.md') await load()  // 名字、说明可能改了
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally { saving.value = false }
-}
-
-function onEditorKey(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && event.key === 's') {
-    event.preventDefault()
-    void save()
-  } else if (event.key === 'Escape' && draft.value === file.value?.text) {
-    editing.value = false
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+    throw error
   }
 }
 
 function onBeforeLeave(event: BeforeUnloadEvent) {
-  if (editing.value && draft.value !== file.value?.text) event.preventDefault()
+  if (doc.value?.dirty) event.preventDefault()
 }
 
 onMounted(() => {
@@ -153,7 +133,7 @@ onMounted(() => {
   syncNarrow()
   media.addEventListener('change', syncNarrow)
   window.addEventListener('beforeunload', onBeforeLeave)
-  void load()
+  void load(true)
 })
 onBeforeUnmount(() => {
   media?.removeEventListener('change', syncNarrow)
@@ -218,20 +198,13 @@ onBeforeUnmount(() => {
           <p class="path" :title="selected.link ? `软链接，指向 ${selected.link}` : ''">{{ selected.link || selected.path }}</p>
         </header>
 
-        <div class="toolbar">
-          <div v-if="files.length > 1" class="files">
-            <button v-for="name in files" :key="name" class="file" :class="{ active: name === fileName }" @click="openFile(name)">{{ name }}</button>
-          </div>
-          <span class="spacer" />
-          <template v-if="editing">
-            <el-button size="small" @click="editing = false; draft = file?.text ?? ''">取消</el-button>
-            <el-button size="small" type="primary" :loading="saving" :disabled="draft === file?.text" @click="save">保存</el-button>
+        <MarkdownDoc ref="doc" :text="file?.text ?? null" :editable="!!file?.editable" :save="save">
+          <template #toolbar>
+            <div v-if="files.length > 1" class="files">
+              <button v-for="name in files" :key="name" class="file" :class="{ active: name === fileName }" @click="openFile(name)">{{ name }}</button>
+            </div>
           </template>
-          <el-button v-else-if="file?.editable" size="small" @click="startEdit">编辑</el-button>
-        </div>
-
-        <textarea v-if="editing" v-model="draft" class="editor" spellcheck="false" @keydown="onEditorKey" />
-        <div v-else-if="file" class="markdown"><MarkdownRenderer :markdown="body" /></div>
+        </MarkdownDoc>
       </template>
       <p v-else class="empty">选一个 skill 查看</p>
     </section>
@@ -263,14 +236,9 @@ onBeforeUnmount(() => {
 .tag { padding: 1px 6px; border-radius: 4px; background: #f4f4f5; color: #909399; font-size: 12px; }
 .desc { margin: 6px 0 0; color: #606266; font-size: 13px; line-height: 1.6; }
 .path { margin: 4px 0 0; color: #909399; font-size: 12px; font-family: ui-monospace, Menlo, monospace; word-break: break-all; }
-.toolbar { flex: none; display: flex; align-items: center; gap: 6px; margin: 10px 0 8px; padding-bottom: 8px; border-bottom: 1px solid #ebeef5; }
 .files { display: flex; flex-wrap: wrap; gap: 4px; }
 .file { padding: 2px 8px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font: inherit; font-size: 12px; cursor: pointer; }
 .file.active { border-color: #409eff; color: #409eff; }
-.spacer { flex: 1; }
-.markdown { flex: 1; overflow-y: auto; font-size: 14px; }
-.editor { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #dcdfe6; border-radius: 6px; resize: none; outline: none; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: #303133; }
-.editor:focus { border-color: #409eff; }
 .picker { flex: none; margin-bottom: 8px; }
 .picker-select { width: 100%; }
 .narrow .detail { padding: 8px 12px; }

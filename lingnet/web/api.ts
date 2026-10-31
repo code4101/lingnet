@@ -172,6 +172,21 @@ export interface SkillItem {
   /** Claude Code 里设成 name-only / user-invocable-only 的原值 */
   override: string; editable: boolean
 }
+/** 记忆：Claude Code 的自动记忆（一条一个 .md）、Codex 的记忆文件，以及两边的常驻指令文件。 */
+export interface MemoryItem {
+  id: string; path: string; name: string; description: string
+  /** user / feedback / project / reference */
+  type: string
+  /** toggle：能单独开关（Claude Code 的每条记忆）；enabled 为当前状态 */
+  enabled: boolean; toggle: boolean; editable: boolean; slug?: string
+}
+export interface MemoryGroup { key: string; label: string; title?: string; count?: number; items: MemoryItem[] }
+export interface MemorySwitch { agent: string; key: string; label: string; hint: string; enabled: boolean }
+export interface MemoryView {
+  agents: { key: 'claude' | 'codex'; label: string; switches: MemorySwitch[]; groups: MemoryGroup[] }[]
+  types: Record<string, string>
+}
+export interface MemoryFile { text: string; mtime: number; editable: boolean }
 export interface SkillFile { name: string; text: string; mtime: number; editable: boolean }
 
 export function createApi(binding: LingnetHostBinding) {
@@ -253,6 +268,11 @@ export function createApi(binding: LingnetHostBinding) {
       http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit, request_id: requestId }, { timeout: 60_000 }),
     terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
 
+    memories: () => data(http.get<MemoryView>(`${ADMIN}/memories`)),
+    setMemorySwitch: (key: string, enabled: boolean) => data(http.put<MemoryView>(`${ADMIN}/memories/switches/${key}`, { enabled })),
+    setMemoryEnabled: (id: string, enabled: boolean) => data(http.put<MemoryView>(`${ADMIN}/memories/${id}/enabled`, { enabled })),
+    memoryFile: (id: string) => data(http.get<MemoryFile>(`${ADMIN}/memories/${id}/file`)),
+    saveMemoryFile: (id: string, text: string, mtime: number) => data(http.put<MemoryFile>(`${ADMIN}/memories/${id}/file`, { text, mtime })),
     skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),
     setSkillEnabled: (id: string, enabled: boolean) => data(http.put<SkillItem>(`${ADMIN}/skills/${id}/enabled`, { enabled })),
     skillFiles: (id: string) => data(http.get<string[]>(`${ADMIN}/skills/${id}/files`)),
