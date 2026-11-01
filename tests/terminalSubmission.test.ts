@@ -28,3 +28,12 @@ test('edited message or different target is a separate submission', () => {
   const next = gate.begin('two', [{ text: 'hello' }])!
   assert.notEqual(next.requestId, first.requestId)
 })
+
+test('after an uncertain send the user can explicitly renew the identity', () => {
+  const submission = new TerminalSubmission()
+  const first = submission.begin('s', ['hi'])!
+  submission.finish(first, false)
+  submission.renew()
+  const again = submission.begin('s', ['hi'])!
+  assert.notEqual(again.requestId, first.requestId)
+})

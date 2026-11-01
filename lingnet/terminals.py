@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from lingnet.chat.base import iso_ms, merge_thinking, message_id
-from lingnet.errors import LingnetError
+from lingnet.errors import LingnetError, NotDelivered, Uncertain
 from lingnet.store import Store
 from lingnet.terminal_backends import create_backend, TerminalBackend
 
@@ -323,9 +323,13 @@ class Terminals:
         if claim['status'] == 'done':
             return claim['result']
         if claim['status'] != 'new':
-            raise LingnetError('这条消息已提交，结果尚未确认；请检查会话，不会重复发送')
+            raise Uncertain('上次发送中途出错，不确定有没有进终端；先看一眼终端，确定没发出去再重发')
         try:
             result = operation()
+        except (NotDelivered, LookupError):
+            # 还没往终端输入就失败了：作废这次认领，同一编号可以直接重试
+            self.store.finish_terminal_request(request_id, 'failed')
+            raise
         except BaseException:
             self.store.finish_terminal_request(request_id, 'uncertain')
             raise

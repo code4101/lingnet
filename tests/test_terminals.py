@@ -4,7 +4,7 @@ import os
 import pytest
 
 from lingnet import terminals as module
-from lingnet.errors import LingnetError
+from lingnet.errors import LingnetError, NotDelivered, Uncertain
 from lingnet.terminals import Terminals
 from lingnet.store import Store
 from lingnet.terminal_backends.iterm2 import ITerm2Backend
@@ -300,9 +300,43 @@ def test_uncertain_write_is_never_retried_automatically(claude_dir, monkeypatch)
     t = Terminals(claude_dir, store=Store(claude_dir / 'lingnet.db'))
     with pytest.raises(OSError):
         t.send('session', [{'text': 'hello'}], request_id='uncertain')
-    with pytest.raises(LingnetError, match='不会重复发送'):
+    with pytest.raises(Uncertain, match='确定没发出去再重发'):
         t.send('session', [{'text': 'hello'}], request_id='uncertain')
     assert len(calls) == 1
+
+
+def test_failure_before_typing_can_retry_same_request(claude_dir, monkeypatch):
+    """找不到窗口、没权限这类输入前的失败，文字没进终端：同一编号直接重试，不会被当成已发过。"""
+    calls = []
+
+    def flaky(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise NotDelivered('iTerm2 里找不到这个会话的窗口')
+        return 'ok'
+
+    monkeypatch.setattr(Terminals, '_control', flaky)
+    t = Terminals(claude_dir, store=Store(claude_dir / 'lingnet.db'))
+    with pytest.raises(NotDelivered):
+        t.send('session', [{'text': 'hello'}], request_id='retry-me')
+    t.send('session', [{'text': 'hello'}], request_id='retry-me')
+    t.send('session', [{'text': 'hello'}], request_id='retry-me')  # 成功后再提交同一编号不会重发
+    assert len(calls) == 2
+
+
+def test_iterm_script_receives_session_and_text(monkeypatch):
+    """会话 id、动作、要输入的文字都作为 osascript 参数传进去（漏传时 AppleScript 报 item 1 of {}）。"""
+    from lingnet.terminal_backends import iterm2
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen['cmd'] = cmd
+        return type('P', (), {'returncode': 0, 'stdout': 'ok\n', 'stderr': ''})()
+
+    monkeypatch.setattr(iterm2.subprocess, 'run', fake_run)
+    backend = iterm2.ITerm2Backend('darwin')
+    backend.control({'control': 'iterm', 'iterm': 'UUID-1'}, 'type', ['你好'], True)
+    assert seen['cmd'] == ['osascript', '-', 'UUID-1', 'type', '1', '你好']
 
 
 def test_duplicate_new_session_request_returns_original_session(claude_dir, monkeypatch):

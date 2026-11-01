@@ -326,7 +326,8 @@ function toParts(text: string): TerminalPart[] {
   return parts
 }
 
-async function send() {
+async function send(): Promise<void> {
+  let uncertain = false
   const session = current.value
   const text = draft.value.trim()
   if ((!session && !composingNew.value) || !text || sending.value || uploading.value || (!session && creating.value)) return
@@ -355,11 +356,22 @@ async function send() {
       draft.value = text
       images.value = pictures
     }
-    ElMessage.error(errorMessage(error))
+    uncertain = (error as { response?: { status?: number } })?.response?.status === 409
+    if (!uncertain) ElMessage.error(errorMessage(error))
   } finally {
     submission.finish(attempt, success)
     sending.value = false
     if (!session) creating.value = null
+  }
+  // 上次发送中途出错、不知道进没进终端：让用户看过终端再决定，确定没发出去就换新编号重发
+  if (uncertain) {
+    try {
+      await ElMessageBox.confirm('上次发送中途出错，不确定这条有没有进终端。先看一眼终端：确定没有发出去，再点「重发」。', '可能已经发过', {
+        confirmButtonText: '重发', cancelButtonText: '不发了', type: 'warning',
+      })
+    } catch { return }
+    submission.renew()
+    await send()
   }
 }
 

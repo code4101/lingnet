@@ -11,7 +11,7 @@ import threading
 import uuid
 from typing import Any
 
-from lingnet.errors import LingnetError
+from lingnet.errors import LingnetError, NotDelivered
 from .base import TerminalBackend
 
 
@@ -62,4 +62,4 @@ class LocalBackend(TerminalBackend):
             return winconsole.call(item['pid'], action, parts, submit)
         if item['control'] == 'pty' and self._pty:
             return self._pty.control(item['pid'], action, parts, submit)
-        raise LingnetError('这个 CC 会话没有可用的本地终端连接，只能查看历史记录')
+        raise NotDelivered('这个 CC 会话没有可用的本地终端连接，只能查看历史记录')

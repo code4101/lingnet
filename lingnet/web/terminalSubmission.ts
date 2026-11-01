@@ -15,6 +15,12 @@ export class TerminalSubmission {
     return this.active
   }
 
+  /** 用户看过终端、确认上次没发出去后选择重发：换一个新的提交编号。 */
+  renew() {
+    if (this.active) return
+    this.pending = null
+  }
+
   finish(attempt: { requestId: string }, success: boolean) {
     if (this.active !== attempt) return
     this.active = null

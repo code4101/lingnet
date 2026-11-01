@@ -257,6 +257,9 @@ class Store:
         with self._connect() as conn:
             inserted = conn.execute('INSERT INTO terminal_requests(request_id, fingerprint, status) VALUES (?, ?, ?) '
                                     'ON CONFLICT(request_id) DO NOTHING', (request_id, fingerprint, 'pending')).rowcount
+            # 上次在输入前就失败了（failed）的，重新认领
+            inserted = inserted or conn.execute("UPDATE terminal_requests SET status='pending' WHERE request_id=? "
+                                                "AND fingerprint=? AND status='failed'", (request_id, fingerprint)).rowcount
             row = dict(conn.execute('SELECT * FROM terminal_requests WHERE request_id=?', (request_id,)).fetchone())
         if row['fingerprint'] != fingerprint:
             raise ValueError('同一提交编号不能对应不同消息')

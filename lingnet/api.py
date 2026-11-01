@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
-from lingnet.errors import LingnetError, PeerError
+from lingnet.errors import LingnetError, PeerError, Uncertain
 from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
 from lingnet.roles import ROLES
@@ -280,6 +280,8 @@ def _call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc).strip("'\"")) from exc
+    except Uncertain as exc:  # 页面据此让用户确认后换新编号重发
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except (LingnetError, RuntimeError_) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except PeerError as exc:

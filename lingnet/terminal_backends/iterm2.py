@@ -4,7 +4,7 @@ import subprocess
 import re
 import time
 from typing import Any
-from lingnet.errors import LingnetError
+from lingnet.errors import LingnetError, NotDelivered
 from .base import TerminalBackend
 
 # 按 iTerm2 会话 id 找到会话后执行动作；参数走 argv，文字里有引号、换行都不用转义。
@@ -150,21 +150,23 @@ class ITerm2Backend(TerminalBackend):
 
     def control(self, item, action, parts, submit):
         if item["control"] != "iterm":
-            raise LingnetError("这个会话没有关联到 iTerm2 标签，只能查看")
+            raise NotDelivered("这个会话没有关联到 iTerm2 标签，只能查看")
         result = self.osascript(SCRIPT, [item["iterm"], action, "1" if submit else "0", *parts])
         if result == "missing":
-            raise LingnetError("iTerm2 里找不到这个会话的窗口")
+            raise NotDelivered("iTerm2 里找不到这个会话的窗口")
         return result
 
     @staticmethod
     def osascript(script: str, argv: list[str]) -> str:
         try:
-            proc = subprocess.run(["osascript", "-"], input=script, capture_output=True, text=True, timeout=15 + len(argv))
+            proc = subprocess.run(["osascript", "-", *argv], input=script, capture_output=True, text=True, timeout=15 + len(argv))
         except subprocess.TimeoutExpired as exc:
             raise LingnetError("iTerm2 没有响应，请检查 Mac 上是否有自动化权限弹窗") from exc
         if proc.returncode != 0:
             detail = proc.stderr.strip()
             if "-1743" in detail or "not allowed" in detail.lower() or "不允许" in detail:
-                raise LingnetError("没有控制 iTerm2 的权限，请在 Mac 的自动化设置中允许灵网控制 iTerm")
+                raise NotDelivered("没有控制 iTerm2 的权限，请在 Mac 的自动化设置中允许灵网控制 iTerm")
+            if "-1728" in detail or "-1712" in detail:  # 找不到对象 / 应用没响应：脚本没走到输入那一步
+                raise NotDelivered(f"操作 iTerm2 失败：{detail[-300:]}")
             raise LingnetError(f"操作 iTerm2 失败：{detail[-300:]}")
         return proc.stdout.rstrip("\n")
