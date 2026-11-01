@@ -58,6 +58,9 @@ def with_file_note(prompt: str, attachments: list[dict[str, Any]]) -> str:
 
 
 class Run(ABC):
+    #: 支持执行中追加消息：运行没结束时再发的消息直接交给这一轮的 AI（见 steer）。
+    steerable = False
+
     def __init__(self, backend: ChatBackend, prompt: str, session_id: str | None, permission_mode: str,
                  attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = ""):
         self.backend = backend
@@ -98,6 +101,10 @@ class Run(ABC):
 
     async def stop(self) -> bool:
         """尽量优雅地停止当前运行；做不到时返回 False，由 interrupt() 直接取消任务。"""
+        return False
+
+    async def steer(self, prompt: str, attachments: list[dict[str, Any]]) -> bool:
+        """运行中追加一条消息；不支持或这一轮已在收尾时返回 False，由页面等这轮结束后再发。"""
         return False
 
     async def run(self) -> None:
@@ -172,7 +179,8 @@ class ChatBackend(ABC):
         executable = self.executable()
         return {"id": self.id, "label": self.label, "cwd": self.workdir(), "executable": executable or "",
                 "available": bool(executable), "permission_modes": self.permission_modes,
-                "default_mode": self.default_mode, "models": self.models(), "default_model": self.default_model()}
+                "default_mode": self.default_mode, "models": self.models(), "default_model": self.default_model(),
+                "steerable": self.run_class.steerable}
 
     def models(self) -> list[dict[str, Any]]:
         """可选模型：id、label、efforts（可选思考强度）、default_effort（空串表示交给 AI 自己决定）。"""
@@ -248,6 +256,9 @@ class ChatBackend(ABC):
         self.runs[run.id] = run
         run.task = asyncio.create_task(run.run())
         return run
+
+    async def steer_run(self, run_id: str, prompt: str, attachments: list[dict[str, Any]] | None = None) -> bool:
+        return await self.get_run(run_id).steer(prompt, self.check_attachments(attachments or []))
 
     def get_run(self, run_id: str) -> Run:
         run = self.runs.get(run_id)

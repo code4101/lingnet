@@ -208,6 +208,7 @@ async function loadEarlier() {
 }
 
 function detach() {
+  queued.value = []
   controller?.abort()
   controller = undefined
   run.value = null
@@ -270,6 +271,7 @@ function onEvent(event: RunEvent) {
       permissions.value = []
       void refreshSessions()
       void adoptIds(event.session_id || sessionId.value)
+      void flushQueued()
       break
   }
   lastActivity = event.ts
@@ -365,26 +367,68 @@ function onDrop(event: DragEvent) {
   if (event.dataTransfer?.files.length) void addFiles(Array.from(event.dataTransfer.files))
 }
 
+/** 运行中发的消息：能并入这一轮的直接交给 AI，否则（Codex、这一轮正在收尾）攒着，等这轮结束自动作为新一轮发出。 */
+const queued = ref<{ text: string; attachments: Attachment[] }[]>([])
+const draft = ref(false)
+function onDraftChange() { draft.value = !!sender.value?.getModelValue().text.trim() }
+
 async function submit() {
   const text = sender.value?.getModelValue().text.trim() ?? ''
   if (uploading.value) { ElMessage.warning('附件还在上传'); return }
   const ready = pending.value.filter(p => p.uploaded)
-  if ((!text && !ready.length) || running.value) return
+  if ((!text && !ready.length) || starting.value) return
+  const attachments = ready.map(p => p.uploaded!)
+  if (run.value) {
+    const current = run.value
+    let merged = false
+    if (props.info.steerable) {
+      try { merged = (await api.steerRun(ai, current.run_id, text, attachments)).ok }
+      catch (error) { ElMessage.error(errorMessage(error)); return }
+    }
+    if (!merged) queued.value.push({ text, attachments })
+    echoSent(text, ready, merged ? undefined : '这一轮结束后自动发送')
+    return
+  }
   starting.value = true
   try {
-    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
+    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, attachments,
       model.value, effort.value)
-    lastActivity = Date.now()
-    sender.value?.clear()
-    for (const item of ready) if (item.kind === 'image' && item.preview) items.value.push({ key: nextKey(), kind: 'image', src: item.preview })
-    const files = ready.filter(p => p.kind === 'file').map(p => `📎 ${p.name}`)
-    if (text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity })
-    // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
-    pending.value = []
+    echoSent(text, ready)
     attach(summary, 0)
-    void scrollToBottom(true)
   } catch (error) {
     ElMessage.error(errorMessage(error))
+  } finally {
+    starting.value = false
+  }
+}
+
+/** 发出的消息先显示在列表里，清空输入框和待发附件。 */
+function echoSent(text: string, ready: Pending[], note?: string) {
+  lastActivity = Date.now()
+  sender.value?.clear()
+  draft.value = false
+  for (const item of ready) if (item.kind === 'image' && item.preview) items.value.push({ key: nextKey(), kind: 'image', src: item.preview })
+  const files = ready.filter(p => p.kind === 'file').map(p => `📎 ${p.name}`)
+  if (text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity })
+  // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
+  pending.value = []
+  if (note) ElMessage.info(note)
+  void scrollToBottom(true)
+}
+
+/** 这一轮结束：攒着的消息合成一条作为新一轮发出。 */
+async function flushQueued() {
+  if (!queued.value.length || run.value || starting.value) return
+  const batch = queued.value
+  queued.value = []
+  starting.value = true
+  try {
+    const summary = await api.startRun(ai, batch.map(q => q.text).filter(Boolean).join('\n\n'), sessionId.value,
+      permissionMode.value, batch.flatMap(q => q.attachments), model.value, effort.value)
+    lastActivity = Date.now()
+    attach(summary, 0)
+  } catch (error) {
+    ElMessage.error(`排队的消息没发出去：${errorMessage(error)}`)
   } finally {
     starting.value = false
   }
@@ -543,9 +587,9 @@ onBeforeUnmount(() => controller?.abort())
         </div>
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
         <XSender
-          ref="sender" variant="updown" submit-type="enter" :loading="running" :auto-focus="true"
-          :placeholder="`给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
-          @submit="submit" @cancel="stop" @paste-file="onPasteFile"
+          ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="true"
+          :placeholder="running ? (info.steerable ? `运行中也可以发，消息会交给 ${info.label} 并入这一轮` : '运行中也可以发，这一轮结束后自动发送') : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
+          @submit="submit" @cancel="stop" @change="onDraftChange" @paste-file="onPasteFile"
         >
           <template #prefix>
             <el-button size="small" class="attach" title="添加图片或文件" @click="fileInput?.click()">＋</el-button>

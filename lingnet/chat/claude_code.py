@@ -27,6 +27,8 @@ from .base import ChatBackend, Run, iso_ms, merge_thinking, message_id, with_fil
 
 MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5"),
           ("claude-fable-5-1", "Fable 5.1")]
+#: 已出结果但追加的消息还没被 AI 读到时，最多再等这么久没有任何新消息就结束。
+ECHO_GRACE = 30
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 # ---------- 消息归一化：实时消息与历史会话共用同一种 item 结构 ----------
@@ -89,6 +91,14 @@ def _image_item(source: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "user", "text": "[图片]"}
 
 
+def _input_echo(message: Any) -> bool:
+    """replay-user-messages 回显的用户输入（不是工具结果）。"""
+    if not isinstance(message, UserMessage) or message.parent_tool_use_id:
+        return False
+    content = message.content
+    return isinstance(content, str) or not any(isinstance(block, ToolResultBlock) for block in content)
+
+
 def _visible(item: dict[str, Any]) -> bool:
     # 跳过空文本（如加密思考块）以及 Claude Code 注入的系统提醒、命令回显等非用户输入。
     if item["kind"] not in ("user", "text", "thinking"):
@@ -105,9 +115,15 @@ def _visible(item: dict[str, Any]) -> bool:
 class ClaudeRun(Run):
     backend: ClaudeChat
 
+    steerable = True
+
     def __init__(self, *args: Any):
         super().__init__(*args)
         self.client: ClaudeSDKClient | None = None
+        #: 已追加的消息数；_closing：已出结果、正等追加的消息被读到；_accepting：还能追加。
+        self._steers = 0
+        self._closing = False
+        self._accepting = True
 
     async def can_use_tool(self, tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext):
         request_id = uuid.uuid4().hex
@@ -147,6 +163,8 @@ class ClaudeRun(Run):
             thinking={"type": "adaptive", "display": "summarized"},
             env={"PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"},
             mcp_servers=self.backend.node.mcp_servers(self.backend.node.new_trace()),
+            # 回显 AI 读入的每条用户输入，用来判断运行中追加的消息是否已被接住（见 execute）。
+            extra_args={"replay-user-messages": None},
         )
 
     def handle(self, message: Any) -> None:
@@ -184,20 +202,48 @@ class ClaudeRun(Run):
         try:
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
-                await client.query(self.message() if self.attachments else self.prompt)
-                async for message in client.receive_response():
+                await client.query(self.content(self.prompt, self.attachments) if self.attachments else self.prompt)
+                messages = client.receive_messages().__aiter__()
+                echoed = 0
+                while True:
+                    try:
+                        # 还有追加的消息没被 AI 读到时，结果之后多等一会儿；它若一直不来（未回显）就照常结束。
+                        wait = ECHO_GRACE if self._closing else None
+                        message = await asyncio.wait_for(messages.__anext__(), wait)
+                    except (StopAsyncIteration, asyncio.TimeoutError):
+                        self._accepting = False
+                        break
+                    if _input_echo(message):
+                        # replay-user-messages：AI 每读入一条输入回显一次（首条提问 + 每条追加），据此知道追加的是否已被接住。
+                        echoed += 1
+                        self._closing = False
+                        continue
                     self.handle(message)
+                    if isinstance(message, ResultMessage):
+                        if echoed > self._steers or not self._steers:
+                            self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
+                            break
+                        # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
+                        self._closing = True
         finally:
+            self._accepting = False
             self.client = None
 
-    async def message(self) -> AsyncIterator[dict[str, Any]]:
+    async def steer(self, prompt: str, attachments: list[dict[str, Any]]) -> bool:
+        if self.done or not self.client or not self._accepting:
+            return False
+        self._steers += 1
+        await self.client.query(self.content(prompt, attachments) if attachments else prompt)
+        return True
+
+    async def content(self, prompt: str, attachments: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
         """带附件的提问：图片作为图片块直接发给 Claude，其他文件在文字里给出路径。"""
-        images = [a for a in self.attachments if a["kind"] == "image"]
+        images = [a for a in attachments if a["kind"] == "image"]
         content: list[dict[str, Any]] = [
             {"type": "image", "source": {"type": "base64", "media_type": a["media_type"],
                                          "data": base64.b64encode(Path(a["path"]).read_bytes()).decode()}}
             for a in images]
-        text = with_file_note(self.prompt, self.attachments)
+        text = with_file_note(prompt, attachments)
         if text:
             content.append({"type": "text", "text": text})
         yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}

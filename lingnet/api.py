@@ -238,6 +238,11 @@ class ChatRunRequest(BaseModel):
     attachments: list[Attachment] = Field(default_factory=list, max_length=20)
 
 
+class ChatSteerRequest(BaseModel):
+    prompt: str = Field(default="", max_length=200_000)
+    attachments: list[Attachment] = Field(default_factory=list, max_length=20)
+
+
 class IncomingText(BaseModel):
     id: str = ""
     sender: Requester = Field(default_factory=Requester)
@@ -854,6 +859,18 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @router.post("/chat/{ai}/runs/{run_id}/messages")
+    async def chat_steer(ai: str, run_id: str, payload: ChatSteerRequest):
+        """运行中追加消息：ok=false 表示这一轮不支持追加或已在收尾，页面等它结束后作为新一轮发出。"""
+        if not payload.prompt.strip() and not payload.attachments:
+            raise HTTPException(status.HTTP_409_CONFLICT, "消息不能为空")
+        get_run(ai, run_id)
+        try:
+            ok = await backend(ai).steer_run(run_id, payload.prompt, [a.model_dump() for a in payload.attachments])
+        except ChatError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        return {"ok": ok}
 
     @router.post("/chat/{ai}/runs/{run_id}/interrupt")
     async def chat_interrupt(ai: str, run_id: str):

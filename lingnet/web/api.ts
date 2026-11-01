@@ -126,6 +126,8 @@ export interface ChatInfo {
   permission_modes: Record<string, string>; default_mode: string
   /** 可选模型；efforts 为该模型支持的思考强度，default_effort 为空表示交给 AI 自己决定。 */
   models: ChatModel[]; default_model: string
+  /** 运行中可以追加消息，直接并入正在跑的这一轮 */
+  steerable?: boolean
 }
 export interface ChatModel { id: string; label: string; efforts: string[]; default_effort: string }
 export interface ChatSession { session_id: string; title: string; last_modified: number; git_branch?: string | null; cwd?: string; active_run_id?: string | null }
@@ -337,6 +339,8 @@ export function createApi(binding: LingnetHostBinding) {
       for (const file of files) form.append('files', file, file.name || 'pasted.png')
       return data(http.post<Attachment[]>(`${ADMIN}/chat/uploads`, form, { timeout: 120_000 }))
     },
+    steerRun: (ai: string, runId: string, prompt: string, attachments: Attachment[] = []) =>
+      data(http.post<{ ok: boolean }>(`${ADMIN}/chat/${ai}/runs/${runId}/messages`, { prompt, attachments })),
     interruptRun: (ai: string, runId: string) => http.post(`${ADMIN}/chat/${ai}/runs/${runId}/interrupt`),
     answerPermission: (ai: string, runId: string, requestId: string, answer: PermissionAnswer) =>
       http.post(`${ADMIN}/chat/${ai}/runs/${runId}/permissions/${requestId}`, answer),

@@ -1,9 +1,11 @@
+import asyncio
 import json
 import time
 
 import pytest
 from claude_agent_sdk import (
     AssistantMessage, ResultMessage, SessionMessage, SystemMessage, TextBlock, ToolPermissionContext, ToolUseBlock,
+    UserMessage,
 )
 
 from lingnet.chat import claude_code as chat_module
@@ -13,10 +15,13 @@ URL = "/api/lingnet/admin/chat/claude-code"
 
 
 class FakeClient:
-    """模拟 ClaudeSDKClient：发起一次工具审批，再按审批结果回复。"""
+    """模拟 ClaudeSDKClient：发起一次工具审批，再按审批结果回复；回显读入的每条输入（replay-user-messages）。"""
 
     def __init__(self, options):
         self.options = options
+        self.inputs: asyncio.Queue = asyncio.Queue()
+        #: 写入时 AI 已在给最终回复、要等结果之后才读到的追加消息。
+        self.late: list[str] = []
 
     async def __aenter__(self):
         return self
@@ -25,17 +30,34 @@ class FakeClient:
         return False
 
     async def query(self, prompt):
-        self.prompt = prompt
+        self.inputs.put_nowait(prompt)
 
     async def interrupt(self):
         pass
 
-    async def receive_response(self):
+    def result(self):
+        return ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=False, num_turns=1, session_id="s1")
+
+    async def receive_messages(self):
+        self.prompt = await self.inputs.get()
         yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "claude-test", "permissionMode": "default"})
+        yield UserMessage(content=self.prompt)
         yield AssistantMessage(content=[ToolUseBlock(id="t1", name="Write", input={"file_path": "a.txt"})], model="m")
         decision = await self.options.can_use_tool("Write", {"file_path": "a.txt"}, ToolPermissionContext(tool_use_id="t1"))
-        yield AssistantMessage(content=[TextBlock(text=f"{decision.behavior}:{self.prompt}")], model="m")
-        yield ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=False, num_turns=1, session_id="s1")
+        # 工具间隙：执行中追加的消息并入这一轮。
+        merged = []
+        while not self.inputs.empty():
+            merged.append(self.inputs.get_nowait())
+            yield UserMessage(content=merged[-1])
+        yield AssistantMessage(content=[TextBlock(text=f"{decision.behavior}:{'+'.join([self.prompt, *merged])}")], model="m")
+        yield self.result()
+        # 结果之后才读到的追加：紧接着再答一轮。
+        for late in self.late:
+            await asyncio.sleep(0.05)
+            yield UserMessage(content=late)
+            yield AssistantMessage(content=[TextBlock(text=f"late:{late}")], model="m")
+            yield self.result()
+        await asyncio.Event().wait()
 
 
 @pytest.fixture
@@ -90,6 +112,42 @@ def test_run_streams_events_and_waits_for_approval(client, lingnet, fake_claude)
     # 本机对话使用原生提示词，只额外挂上灵网工具。
     options = fake_claude[0].options
     assert options.system_prompt == {"type": "preset", "preset": "claude_code"} and "lingnet" in options.mcp_servers
+
+
+def wait_pending(client):
+    for _ in range(100):
+        runs = client.get(f"{URL}/runs", headers=ADMIN).json()
+        if runs and runs[0]["pending_permissions"]:
+            return runs[0]["pending_permissions"]
+        time.sleep(0.02)
+    raise AssertionError("没等到审批")
+
+
+def test_steer_merges_into_running_turn(client, lingnet, fake_claude):
+    assert client.get("/api/lingnet/admin/chat", headers=ADMIN).json()[0]["steerable"] is True
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "写文件", "permission_mode": "default"}).json()
+    pending = wait_pending(client)
+    assert client.post(f"{URL}/runs/{run['run_id']}/messages", headers=ADMIN, json={"prompt": "顺便加注释"}).json() == {"ok": True}
+    client.post(f"{URL}/runs/{run['run_id']}/permissions/{pending[0]['request_id']}", headers=ADMIN, json={"allow": True})
+    seen = list(events(client, run["run_id"]))
+    texts = [i["text"] for e in seen if e["type"] == "items" for i in e["items"] if i["kind"] == "text"]
+    assert texts == ["allow:写文件+顺便加注释"]
+    assert [e["type"] for e in seen].count("result") == 1
+    # 运行结束后不再接收追加，页面改为新开一轮。
+    assert client.post(f"{URL}/runs/{run['run_id']}/messages", headers=ADMIN, json={"prompt": "迟了"}).json() == {"ok": False}
+
+
+def test_steer_after_result_waits_for_extra_turn(client, lingnet, fake_claude):
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "写文件", "permission_mode": "default"}).json()
+    pending = wait_pending(client)
+    target = lingnet.chats["claude-code"].get_run(run["run_id"])
+    # 模拟追加的消息写入时 AI 已在给出最终回复：计入追加数，但等结果之后才读到。
+    target._steers += 1
+    fake_claude[0].late.append("再看看")
+    client.post(f"{URL}/runs/{run['run_id']}/permissions/{pending[0]['request_id']}", headers=ADMIN, json={"allow": True})
+    seen = list(events(client, run["run_id"]))
+    texts = [i["text"] for e in seen if e["type"] == "items" for i in e["items"] if i["kind"] == "text"]
+    assert texts == ["allow:写文件", "late:再看看"]
 
 
 def test_rejects_unknown_permission_mode(client, fake_claude):
