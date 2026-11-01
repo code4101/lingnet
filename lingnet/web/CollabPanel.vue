@@ -21,12 +21,21 @@ const draft = ref(''), requestType = ref<RequestType>('ask')
 const loading = ref(false), sending = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 
-const targetName = computed(() => target.value === SELF ? '本机主体' : peers.value.find(p => p.id === target.value)?.name ?? target.value)
+const targetName = computed(() => target.value === SELF ? '本机' : peers.value.find(p => p.id === target.value)?.name ?? target.value)
 const busy = computed(() => current.value?.turns?.some(t => t.status === 'pending' || t.status === 'running') ?? false)
 
+const selfId = ref('')
+/** 发起方：人，或按节点 id 认出的设备名；认不出时只露 id 前 8 位。 */
+function deviceName(id: string) {
+  if (!id) return '设备'
+  if (id === selfId.value) return '本机'
+  return peers.value.find(p => p.node_id === id)?.name || `设备 ${id.slice(0, 8)}`
+}
 function requesterLabel(session: AgentSession) {
-  if (session.requester_kind === 'user') return '人'
-  return session.peer_name || session.peer_device_id || '设备'
+  if (session.requester_kind === 'user') return '我'
+  // 有的发起方没报名字，名字字段里存的就是节点 id。
+  const named = session.peer_name && session.peer_name !== session.peer_device_id
+  return named ? session.peer_name : deviceName(session.peer_device_id)
 }
 
 async function loadSessions() {
@@ -86,7 +95,11 @@ function onKey(event: Event | KeyboardEvent) {
 
 watch(target, () => { void open(null); void loadSessions() })
 onMounted(async () => {
-  try { peers.value = await api.listPeers() } catch (error) { ElMessage.error(errorMessage(error)) }
+  try {
+    const [list, node] = await Promise.all([api.listPeers(), api.getNode()])
+    peers.value = list
+    selfId.value = node.config.node_id
+  } catch (error) { ElMessage.error(errorMessage(error)) }
   await loadSessions()
 })
 onBeforeUnmount(() => clearTimeout(timer))
@@ -97,7 +110,7 @@ defineExpose({ reload: async () => { peers.value = await api.listPeers() } })
   <div class="collab">
     <aside>
       <el-select v-model="target" class="target">
-        <el-option :value="SELF" label="本机主体（收到的请求）" />
+        <el-option :value="SELF" label="本机（收到的请求）" />
         <el-option v-for="peer in peers" :key="peer.id" :value="peer.id" :label="peer.name" />
       </el-select>
       <el-button plain type="primary" class="new" @click="open(null)">＋ 新会话</el-button>
@@ -113,16 +126,17 @@ defineExpose({ reload: async () => { peers.value = await api.listPeers() } })
     <section class="main">
       <header>
         <strong>{{ current?.title || `新会话 · ${targetName}` }}</strong>
-        <span v-if="current" class="muted">{{ requesterLabel(current) }} 发起 · 会话 {{ current.id }}</span>
+        <span v-if="current" class="muted" :title="`会话 ${current.id}`">{{ requesterLabel(current) }} 发起</span>
       </header>
       <div class="turns">
         <div v-if="!current" class="welcome">
-          <p>向 <strong>{{ targetName }}</strong> 发起一个新会话。对方看不到这里的其他上下文，指令要写清目标、路径和期望结果。</p>
+          <p>给 <strong>{{ targetName }}</strong> 的 AI 派一件事。</p>
+          <p class="muted">它看不到这里的上下文，写清目标、路径和期望结果。左上角切换设备。</p>
         </div>
         <div v-for="turn in current?.turns ?? []" :key="turn.id" class="turn">
           <div class="ask">
             <el-tag size="small" type="info">{{ TYPES.find(t => t.value === turn.request_type)?.label ?? turn.request_type }}</el-tag>
-            <span class="who">{{ turn.requester.kind === 'user' ? '人' : turn.requester.display_name || turn.requester.id }}</span>
+            <span class="who">{{ turn.requester.kind === 'user' ? '我' : (turn.requester.display_name && turn.requester.display_name !== turn.requester.id ? turn.requester.display_name : deviceName(turn.requester.id)) }}</span>
             <span class="muted">{{ formatTime(turn.created_at) }}</span>
             <div class="text">{{ turn.instruction }}</div>
           </div>
@@ -170,7 +184,7 @@ aside { width: 260px; flex: none; display: flex; flex-direction: column; gap: 8p
 .session:hover { background: #f0f2f5; }
 .session.active { background: #e6f0fc; }
 .title { font-size: 13px; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
-.meta { font-size: 11px; color: #909399; margin-top: 2px; }
+.meta { font-size: 11px; color: #909399; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: #c0c4cc; flex: none; }
 .dot.completed { background: #67c23a; }
 .dot.failed { background: #f56c6c; }

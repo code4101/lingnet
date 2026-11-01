@@ -84,7 +84,7 @@ async function copy(text: string, what: string) {
 /** 复制本机配置：本机地址与令牌打成 JSON 放进剪贴板，到另一台设备上“导入配置”。 */
 async function copyConfig() {
   try {
-    await copy(JSON.stringify(await api.exportConfig(), null, 2), '本机配置（含令牌，只发给自己的设备），到另一台设备上点“导入配置”')
+    await copy(JSON.stringify(await api.exportConfig(), null, 2), '本机配置（含令牌，只发给自己的设备），到另一台设备上点「添加设备」')
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
@@ -115,9 +115,6 @@ async function submitImport(text: string) {
   } catch (error) { ElMessage.error(errorMessage(error)) } finally { pasteDialog.saving = false }
 }
 
-function openAdd() {
-  Object.assign(dialog, { open: true, editing: '', url: '', token: '', name: '' })
-}
 function openEdit(peer: Peer) {
   Object.assign(dialog, { open: true, editing: peer.id, url: peer.url, token: peer.token, name: peer.name })
 }
@@ -133,7 +130,7 @@ async function submitPeer() {
   dialog.saving = true
   try {
     const payload = { url: dialog.url, token: dialog.token, name: dialog.name }
-    const peer = dialog.editing ? await api.updatePeer(dialog.editing, payload) : await api.addPeer(payload)
+    const peer = await api.updatePeer(dialog.editing, payload)
     dialog.open = false
     peers.value = await api.listPeers()
     if (peer.status === 'error') ElMessage.warning(`已保存，但暂时连不上：${peer.error}`)
@@ -163,8 +160,8 @@ defineExpose({ reload: load })
   <div v-if="view" class="node-panel">
     <section class="card">
       <header>
-        <h3>本节点</h3>
-        <el-tag :type="status(view.status).type" size="small">{{ status(view.status).label }}</el-tag>
+        <h3>本机</h3>
+        <span class="state static" :class="status(view.status).type"><span class="dot" />{{ status(view.status).label }}</span>
         <span class="muted">{{ view.display_name }} · {{ view.platform.os }} {{ view.platform.arch }}</span>
         <span class="spacer" />
         <span class="muted">接待其他设备</span>
@@ -188,7 +185,7 @@ defineExpose({ reload: load })
         <template v-if="service">
           <label>服务</label>
           <div class="value">
-            <span class="muted">独立进程 {{ service.pid }}，启动于 {{ formatTime(service.started_at) }}</span>
+            <span class="muted" :title="`进程 ${service.pid}`">启动于 {{ formatTime(service.started_at) }}</span>
             <el-tag v-if="service.restart_pending" size="small" type="warning">等待空闲后重启</el-tag>
             <el-button size="small" text @click="restartService">空闲后重启</el-button>
           </div>
@@ -200,10 +197,11 @@ defineExpose({ reload: load })
             <el-option v-for="rt in runtimes" :key="rt.id" :value="rt.id" :label="rt.label" />
           </el-select>
           <span class="muted" :class="{ bad: !runtime?.available }">{{ runtime?.available ? runtime.executable : '本机未找到' }}</span>
+          <span class="muted">终端：{{ view.config.terminal_mode === 'iterm2' ? 'iTerm2 版' : '普通版' }}</span>
         </div>
       </div>
 
-      <button class="more" @click="showMore = !showMore">{{ showMore ? '▾' : '▸' }} 更多设置<span class="muted">（名称、权限、工作目录、职责等，一般用默认值）</span></button>
+      <button class="more" title="名称、权限、工作目录、职责等，一般用默认值" @click="showMore = !showMore">{{ showMore ? '▾' : '▸' }} 更多设置</button>
       <el-form v-if="showMore" label-width="96px" class="form">
         <div class="grid">
           <el-form-item label="节点名称"><el-input v-model="form.display_name" :placeholder="view?.display_name" /></el-form-item>
@@ -248,46 +246,38 @@ defineExpose({ reload: load })
     <section class="card">
       <header>
         <h3>已连接的设备</h3>
-        <span class="spacer" />
-        <el-button size="small" @click="copyConfig">复制本机配置</el-button>
-        <el-button type="primary" size="small" @click="importConfig">导入配置</el-button>
-        <el-button size="small" text @click="openAdd">手动添加</el-button>
+        <el-button type="primary" size="small" title="把另一台设备「复制本机配置」得到的内容导入进来" @click="importConfig">添加设备</el-button>
+        <el-button size="small" title="复制本机地址和令牌，到另一台设备上「添加设备」" @click="copyConfig">复制本机配置</el-button>
       </header>
-      <el-table :data="peers" empty-text="还没有连接其他设备">
-        <el-table-column label="设备" min-width="160">
-          <template #default="{ row }"><strong>{{ row.name }}</strong></template>
-        </el-table-column>
-        <el-table-column label="AI" width="120">
-          <template #default="{ row }">{{ aiLabel(row.manifest?.configured_provider) }}</template>
-        </el-table-column>
-        <el-table-column label="地址" prop="url" min-width="240" show-overflow-tooltip />
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tooltip :content="row.error || (row.checked_at ? `检查于 ${formatTime(row.checked_at)}` : '未检查')">
-              <el-tag :type="status(row.status).type" size="small">{{ status(row.status).label }}</el-tag>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column label="" width="180" align="right">
-          <template #default="{ row }">
-            <el-button size="small" text :loading="checking === row.id" @click="check(row)">检查</el-button>
-            <el-button size="small" text @click="openEdit(row)">编辑</el-button>
-            <el-button size="small" text type="danger" @click="remove(row)">断开</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div v-if="peers.length" class="peers">
+        <div v-for="peer in peers" :key="peer.id" class="peer">
+          <button
+            class="state" :class="status(peer.status).type" :disabled="checking === peer.id"
+            :title="`${peer.error || (peer.checked_at ? `检查于 ${formatTime(peer.checked_at)}` : '未检查')}\n点一下重新检查`"
+            @click="check(peer)"
+          ><span class="dot" />{{ checking === peer.id ? '检查中' : status(peer.status).label }}</button>
+          <strong class="name">{{ peer.name }}</strong>
+          <span class="muted">{{ aiLabel(peer.manifest?.configured_provider) }}</span>
+          <span class="muted url" :title="peer.url">{{ peer.url }}</span>
+          <span class="ops">
+            <el-button size="small" link @click="openEdit(peer)">编辑</el-button>
+            <el-button size="small" link type="danger" @click="remove(peer)">断开</el-button>
+          </span>
+        </div>
+      </div>
+      <p v-else class="muted">还没有连接其他设备。在另一台设备的灵网里点「复制本机配置」，回到这里点「添加设备」。</p>
     </section>
 
-    <el-dialog v-model="pasteDialog.open" title="导入配置" width="520px">
-      <p class="muted">剪贴板里没有灵网配置，或浏览器不允许读取剪贴板。把另一台设备“复制本机配置”得到的 JSON 粘贴到这里：</p>
+    <el-dialog v-model="pasteDialog.open" title="添加设备" width="520px">
+      <p class="muted">粘贴另一台设备「复制本机配置」得到的内容，也可以写成 <code>地址#令牌</code>：</p>
       <el-input v-model="pasteDialog.text" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder='{"lingnet": 1, "url": "…", "token": "…"}' />
       <template #footer>
         <el-button @click="pasteDialog.open = false">取消</el-button>
-        <el-button type="primary" :loading="pasteDialog.saving" :disabled="!pasteDialog.text.trim()" @click="submitImport(pasteDialog.text)">导入并检查连通</el-button>
+        <el-button type="primary" :loading="pasteDialog.saving" :disabled="!pasteDialog.text.trim()" @click="submitImport(pasteDialog.text)">添加并检查连通</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dialog.open" :title="dialog.editing ? '编辑设备' : '添加设备'" width="480px">
+    <el-dialog v-model="dialog.open" title="编辑设备" width="480px">
       <el-form label-width="56px">
         <el-form-item label="地址">
           <el-input :model-value="dialog.url" placeholder="https://对方地址/api/lingnet" @update:model-value="onUrlInput" />
@@ -304,11 +294,25 @@ defineExpose({ reload: load })
 </template>
 
 <style scoped>
-.node-panel { display: flex; flex-direction: column; gap: 16px; max-width: 960px; margin: 0 auto; padding: 16px; }
+.node-panel { display: flex; flex-direction: column; gap: 16px; max-width: 960px; margin: 0; padding: 16px; }
 .card { background: #fff; border: 1px solid #ebeef5; border-radius: 10px; padding: 14px 18px; }
 .card header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .card h3 { margin: 0; font-size: 15px; }
 .spacer { flex: 1; }
+.peers { display: grid; grid-template-columns: max-content max-content max-content minmax(0, max-content) max-content; align-items: center; column-gap: 14px; }
+.peer { display: contents; }
+.peer > * { padding: 6px 0; border-top: 1px solid #f0f2f5; }
+.peer:first-child > * { border-top: 0; }
+.name { font-size: 13px; }
+.url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops { display: flex; gap: 2px; white-space: nowrap; }
+.state { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; font: inherit; font-size: 12px; cursor: pointer; color: #909399; }
+.state:not(.static):hover { text-decoration: underline; }
+.state.static { cursor: default; }
+.state .dot { width: 7px; height: 7px; border-radius: 50%; background: #c0c4cc; }
+.state.success { color: #67c23a; } .state.success .dot { background: #67c23a; }
+.state.warning { color: #e6a23c; } .state.warning .dot { background: #e6a23c; }
+.state.danger { color: #f56c6c; } .state.danger .dot { background: #f56c6c; }
 .muted { color: #909399; font-size: 12px; }
 .bad { color: #f56c6c; }
 .fields { display: grid; grid-template-columns: 48px 1fr; align-items: center; gap: 10px 12px; }
