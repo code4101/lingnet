@@ -10,6 +10,10 @@ import {
 const api = useApi()
 
 const conversations = ref<Conversation[]>([])
+/** 窄屏（手机）：会话列表收成顶部下拉，消息占满整宽。 */
+const narrow = ref(false)
+let media: MediaQueryList | undefined
+const syncNarrow = () => { narrow.value = !!media?.matches }
 const currentKey = ref('')
 const items = ref<DeviceMessage[]>([])
 const draft = ref(''), sending = ref(false), dragging = ref(false)
@@ -200,14 +204,23 @@ const rate = (m: DeviceMessage) => rates[m.id] ? `${formatSize(Math.max(0, rates
 const canOpen = (m: DeviceMessage) => (m.status === 'received' || m.status === 'sent') && !!m.file_path
 const who = (m: DeviceMessage) => m.direction === 'out' ? '我' : (m.peer_name || m.sender.display_name || '对方')
 
-onMounted(async () => { await loadConversations(); schedule() })
-onBeforeUnmount(() => clearTimeout(timer))
+onMounted(async () => {
+  media = window.matchMedia('(max-width: 768px)')
+  syncNarrow()
+  media.addEventListener('change', syncNarrow)
+  await loadConversations()
+  schedule()
+})
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  media?.removeEventListener('change', syncNarrow)
+})
 defineExpose({ reload: loadConversations })
 </script>
 
 <template>
-  <div class="messages">
-    <aside>
+  <div class="messages" :class="{ narrow }">
+    <aside v-if="!narrow">
       <div v-for="c in conversations" :key="c.key" class="conv" :class="{ active: c.key === currentKey }" @click="open(c.key)">
         <span class="dot" :class="c.status" />
         <span class="name">{{ c.name }}</span>
@@ -219,8 +232,14 @@ defineExpose({ reload: loadConversations })
 
     <section class="main" :class="{ dragging }" @dragover.prevent="dragging = reachable" @dragleave.self="dragging = false" @drop.prevent="onDrop">
       <header v-if="current">
-        <strong>{{ current.name }}</strong>
-        <span v-if="speed" class="muted speed">
+        <el-select v-if="narrow" :model-value="currentKey" class="picker" @update:model-value="(key: string) => open(key)">
+          <el-option v-for="c in conversations" :key="c.key" :value="c.key" :label="c.name">
+            <span class="option"><span class="dot" :class="c.status" />{{ c.name }}<span v-if="c.unread" class="badge">{{ c.unread }}</span></span>
+          </el-option>
+        </el-select>
+        <strong v-else>{{ current.name }}</strong>
+        <span v-if="speed && narrow" class="muted">{{ speed.rtt_ms.min }}ms</span>
+        <span v-else-if="speed" class="muted speed">
           延迟 {{ speed.rtt_ms.min }}ms · 下行 {{ speed.download_mbps.single }} / {{ speed.download_mbps.parallel }} Mbps（单流 / {{ speed.streams.download }} 路）· 上行 {{ speed.upload_mbps.single }} / {{ speed.upload_mbps.parallel }} Mbps（单流 / {{ speed.streams.upload }} 路）
         </span>
         <span class="spacer" />
@@ -234,7 +253,7 @@ defineExpose({ reload: loadConversations })
               <span v-if="m.status !== 'received' && m.status !== 'sent'" class="state">{{ STATUS_LABEL[m.status] }}</span></div>
             <div v-if="m.kind === 'text'" class="text">{{ m.text }}</div>
             <template v-else>
-              <div class="file">
+              <div class="file-row">
                 <span class="icon">📄</span>
                 <span class="fname" :title="m.file_path || m.file_name">{{ m.file_name }}</span>
                 <span class="muted">{{ m.file_size ? formatSize(m.file_size) : '' }}</span>
@@ -255,7 +274,7 @@ defineExpose({ reload: loadConversations })
         </div>
         <div v-for="u in uploads" :key="u.id" class="row out">
           <div class="bubble file sending">
-            <div class="file"><span class="icon">📄</span><span class="fname">{{ u.name }}</span><span class="muted">{{ formatSize(u.size) }}</span></div>
+            <div class="file-row"><span class="icon">📄</span><span class="fname">{{ u.name }}</span><span class="muted">{{ formatSize(u.size) }}</span></div>
             <div class="progress"><el-progress :percentage="u.size ? Math.round(u.loaded / u.size * 100) : 0" :stroke-width="6" :show-text="false" /><span class="muted">读入本机</span></div>
           </div>
         </div>
@@ -315,7 +334,8 @@ header { display: flex; align-items: center; gap: 10px; height: 44px; flex: none
 .bubble.failed .state { color: #f56c6c; }
 .text, .note { white-space: pre-wrap; word-break: break-word; }
 .note { font-size: 13px; color: #606266; margin-top: 2px; }
-.file { display: flex; align-items: center; gap: 6px; }
+/* 文件名那一行；不能叫 .file——文件消息的气泡本身带 file 类（m.kind），会被一起改成横排 */
+.file-row { display: flex; align-items: center; gap: 6px; }
 .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .progress { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .progress .el-progress { flex: 1; }
@@ -325,5 +345,14 @@ header { display: flex; align-items: center; gap: 10px; height: 44px; flex: none
 .error { color: #f56c6c; font-size: 12px; margin-top: 2px; word-break: break-word; }
 .welcome { margin: auto; color: #606266; text-align: center; }
 footer { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px max(16px, calc((100% - 880px) / 2)) 16px; border-top: 1px solid #f0f2f5; }
-@media (max-width: 768px) { aside { width: 120px; } .bubble { max-width: 90%; } .bubble.file { min-width: 0; } }
+.picker { flex: 1; min-width: 0; width: 100%; }
+.narrow .spacer { display: none; }
+.option { display: flex; align-items: center; gap: 6px; }
+.narrow header { padding: 0 12px; gap: 6px; }
+.narrow .stream { padding: 12px; }
+.narrow .bubble { max-width: 90%; }
+.narrow .bubble.file { min-width: 0; }
+/* 手机：输入框占满一行，文件、发送按钮放到下一行靠右 */
+.narrow footer { flex-wrap: wrap; justify-content: flex-end; padding: 8px 12px 12px; }
+.narrow footer > .el-textarea { flex: 1 0 100%; }
 </style>

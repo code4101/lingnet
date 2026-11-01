@@ -547,6 +547,11 @@ onBeforeUnmount(() => {
       </div>
       <div ref="scroller" v-loading="loading" class="messages" @scroll.passive="loadOlder">
         <div v-if="loadingOlder" class="older">加载更早的消息…</div>
+        <div v-if="!current && !composingNew && !loading" class="welcome">
+          <strong>终端</strong>
+          <p>{{ sessions.length ? '左边选一个会话接着聊，或点「新建会话」。' : '还没有会话，点左上角「新建会话」开一个。' }}</p>
+          <p class="muted">这里看到和发出的，就是本机终端里那个 Claude Code 会话本身。</p>
+        </div>
         <template v-if="composingNew && creating">
           <MessageItem :item="{ key: 'creating', kind: 'user', text: creating.text, ts: creating.ts }" />
           <div class="working"><span class="spinner" />正在新开终端，启动后自动发送…</div>
@@ -591,7 +596,7 @@ onBeforeUnmount(() => {
         </div>
         <el-input
           ref="input" v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
-          :disabled="sending || (!!current && !current.control)" :placeholder="placeholder"
+          :disabled="sending || (!current && !!creating) || (!!current && !current.control)" :placeholder="placeholder"
           @keydown="onKey" @paste="onPaste"
         />
       </footer>
@@ -623,6 +628,9 @@ onBeforeUnmount(() => {
 .group-head { display: flex; align-items: center; gap: 4px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .group-head:hover { color: #606266; }
 .older { align-self: center; color: #909399; font-size: 12px; }
+.welcome { margin: auto; text-align: center; color: #606266; font-size: 13px; line-height: 1.7; }
+.welcome strong { font-size: 18px; color: #303133; }
+.welcome .muted { color: #909399; font-size: 12px; }
 .empty { color: #909399; font-size: 12px; text-align: center; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; }

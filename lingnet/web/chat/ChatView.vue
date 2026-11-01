@@ -480,6 +480,24 @@ onBeforeUnmount(() => controller?.abort())
     </aside>
 
     <section class="chat">
+      <!-- 手机：会话栏收成一排，选 AI、选会话、新建 -->
+      <div class="mobile-picker">
+        <el-select :model-value="ai" class="mobile-ai" @update:model-value="(v: string) => v !== ai && emit('switch', v)">
+          <el-option v-for="b in backends" :key="b.id" :value="b.id" :label="b.label" :disabled="!b.available" />
+        </el-select>
+        <el-select
+          :model-value="sessionId || undefined" class="mobile-session" placeholder="新会话"
+          @update:model-value="(id: string) => id !== sessionId && openSession(id)"
+        >
+          <el-option v-for="s in sessions" :key="s.session_id" :value="s.session_id" :label="s.title">
+            <span class="option"><span class="option-title">{{ s.title }}</span><span class="session-time">{{ formatTime(s.last_modified) }}</span></span>
+          </el-option>
+          <template v-if="hasMoreSessions" #footer>
+            <el-button link size="small" :loading="loadingSessions" @click="loadMoreSessions">加载更多</el-button>
+          </template>
+        </el-select>
+        <button class="mobile-new" title="新会话" @click="openSession(null)">＋</button>
+      </div>
 
       <div ref="scroller" v-loading="loadingHistory" class="messages">
         <div v-if="historyStart > 0" class="earlier">
@@ -618,5 +636,14 @@ onBeforeUnmount(() => controller?.abort())
 .model { width: 112px; }
 .effort { width: 96px; }
 @keyframes spin { to { transform: rotate(360deg) } }
-@media (max-width: 768px) { .sessions { display: none; } }
+.mobile-picker { display: none; }
+@media (max-width: 768px) {
+  .sessions { display: none; }
+  .mobile-picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }
+  .mobile-ai { width: 112px; flex: none; }
+  .mobile-session { flex: 1; min-width: 0; }
+  .mobile-new { flex: none; width: 32px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font-size: 16px; cursor: pointer; }
+  .option { display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 48px); }
+  .option-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
 </style>

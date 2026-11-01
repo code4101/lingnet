@@ -56,6 +56,19 @@ CAPABILITIES = ("turns", "cancel", "messages", "files", "speedtest", "runtime_se
 REQUEST_LABELS = {"diagnose": "排查", "delegate": "委托修改", "repair": "修复"}
 
 
+def _session_cwds() -> list[str]:
+    """本机运行过的 Claude Code 会话所在目录，直接读它的登记文件（不问终端，技能、记忆页用来找项目）。"""
+    cwds = []
+    for file in (Path.home() / ".claude" / "sessions").glob("*.json"):
+        try:
+            cwd = json.loads(file.read_text("utf-8")).get("cwd")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if cwd and cwd not in cwds:
+            cwds.append(cwd)
+    return cwds
+
+
 def new_trace(origin: str) -> dict[str, Any]:
     return {"trace_id": uuid.uuid4().hex, "hops": 0, "origin": origin}
 
@@ -84,7 +97,7 @@ class Node:
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
         self.terminals = Terminals(store=self.store, config=self.config, mode=self.terminal_mode)
-        projects = lambda: [self.config()["cwd"], *(item["cwd"] for item in self.terminals.list())]
+        projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
