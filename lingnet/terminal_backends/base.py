@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Literal
 
 #: 条目的 control：能往哪种终端里打字；空串表示不在终端里。
-TerminalControl = Literal['', 'console', 'iterm']
+TerminalControl = Literal['', 'iterm']
 
 
 class TerminalBackend(ABC):

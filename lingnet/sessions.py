@@ -1,6 +1,6 @@
 """「会话」汇总：本机 Claude Code / Codex 会话分四组，同一会话同一时刻只在一组里（互斥）。
 
-- terminal 终端：本机人工开的交互式 CC（Mac 上 iTerm2 标签，Windows 上控制台窗口），自动与本机对齐；
+- terminal 终端：本机人工开的交互式 CC（只有 Mac 有：iTerm2 标签；其他系统手动开的 CC 归入自动组），自动与本机对齐；
 - web 网页：网页上新建、或在历史里追问过的会话（SDK 驱动），灵网登记，用户显式关闭才移入历史；
 - auto 自动：其余还活着的 CC 进程（SDK、委托、程序拉起的），进程退出即落入历史；
 - history 历史：本机全部会话（所有项目目录）去掉上面三组的。
@@ -93,7 +93,7 @@ class Sessions:
         return terminal, others
 
     def in_terminal(self, ai: str, session_id: str) -> bool:
-        """会话正在终端组里（活着的终端标签 / 控制台窗口）。"""
+        """会话正在终端组里（活着的 iTerm2 标签）。"""
         return ai == TERMINAL_AI and any(item["session_id"] == session_id for item in self._live()[0])
 
     def add_web(self, ai: str, session_id: str) -> None:
@@ -136,7 +136,8 @@ class Sessions:
                 entry = chat.lookup(sid)
             except Exception:  # noqa: BLE001
                 entry = None
-        entry = self._fill(entry) if entry else {}
+        # lookup 查到的条目不带 ai（索引里的由 _entries 补上）
+        entry = self._fill({**entry, "ai": ai}) if entry else {}
         runs = [run for run in chat.runs.values() if run.session_id == sid]
         active = next((run for run in runs if not run.done), None)
         latest = max((run.events[-1]["ts"] for run in runs if run.events), default=0)

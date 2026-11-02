@@ -81,7 +81,7 @@ def test_send_pastes_parts_in_order_and_keys(claude_dir, monkeypatch):
         t.key("s-live", "rm -rf")
 
 
-def test_order_follows_iterm_tabs_and_windows_console(claude_dir, monkeypatch):
+def test_order_follows_iterm_tabs(claude_dir, monkeypatch):
     first, second = os.getpid(), os.getppid()
     register(claude_dir, first, "s-a", startedAt=1)
     register(claude_dir, second, "s-b", startedAt=2, entrypoint="cli")
@@ -100,19 +100,10 @@ def test_order_follows_iterm_tabs_and_windows_console(claude_dir, monkeypatch):
     assert [i["control"] for i in items] == ["", ""]
     with pytest.raises(NotInTerminal, match="不在终端里"):
         Terminals(claude_dir, platform="darwin").send("s-a", [{"text": "hi"}])
-    # Windows：终端里开的（cli）在前、能操作，程序拉起的排后、只能看
+    # Windows 没有终端组：活着的 CC 都不能往里打字
     t = Terminals(claude_dir, platform="win32")
-    assert t.label == "控制台"
-    assert [(i["session_id"], i["control"]) for i in t.list()] == [("s-b", "console"), ("s-a", "")]
-
-
-def test_windows_console_types_into_cli_session(claude_dir, monkeypatch):
-    from lingnet import winconsole
-    calls = []
-    register(claude_dir, os.getpid(), 'local-live', entrypoint='cli')
-    monkeypatch.setattr(winconsole, 'call', lambda *args: calls.append(args) or 'ok')
-    Terminals(claude_dir, platform='win32').send('local-live', [{'text': 'hello'}], submit=False)
-    assert calls == [(os.getpid(), 'type', ['\x1b[200~hello\x1b[201~'], False)]
+    assert t.label == ""
+    assert all(i["control"] == "" for i in t.list())
 
 
 def test_iterm_not_queried_when_no_cc_in_iterm(claude_dir, monkeypatch):

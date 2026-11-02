@@ -32,7 +32,7 @@ CC 终端           lingnet/terminals.py  公共会话、历史、名称和消�
 新增一种系统就是写一个 `Platform`；新增一种 AI 就是写一个 `Runtime`（登记到 `RUNTIMES`）和一个 `ChatBackend`（登记到 `CHAT_BACKENDS`）。
 
 「会话」页把本机对话和本机 CC 进程分成网页、终端、自动、历史四组（见 `lingnet/sessions.py`）。
-终端组按平台自动选适配器：macOS 镜像 iTerm2 标签，Windows 附着控制台窗口，其他系统没有终端组；灵网不自己拉起 CC，
+终端组只有 macOS 有（镜像 iTerm2 标签），其他系统没有终端组、手动开的 CC 归入自动组；灵网不自己拉起 CC，
 网页上新建、恢复会话都经本机对话（SDK）在会话原工作目录里运行。
 
 ## 安装到宿主

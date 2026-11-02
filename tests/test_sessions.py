@@ -9,7 +9,23 @@ from lingnet import terminals as terminals_module
 from lingnet.chat import claude_code as chat_module
 from lingnet.chat import codex as codex_module
 from lingnet.store import Store
-from lingnet.terminal_backends import ConsoleBackend
+from lingnet.errors import NotInTerminal
+from lingnet.terminal_backends import TerminalBackend
+
+
+class FakeTerminal(TerminalBackend):
+    """测试用终端组适配：终端里直接运行的 CC（entrypoint=cli）算在终端里，不碰真 iTerm2。"""
+    label = "iTerm2"
+
+    def decorate(self, items):
+        for item in items:
+            item.update(control="iterm" if item["entrypoint"] == "cli" else "", iterm="")
+        return sorted(items, key=lambda item: item["started_at"])
+
+    def control(self, item, action, parts, submit):
+        if item["control"] != "iterm":
+            raise NotInTerminal("这个会话不在终端里")
+        return "ok"
 from tests.test_chat import events, fake_claude, wait_pending  # noqa: F401  复用假的 Claude Code
 from tests.test_codex import write_history
 from tests.test_lingnet import ADMIN, client, lingnet, runs  # noqa: F401  复用节点与应用夹具
@@ -22,12 +38,12 @@ ME, PARENT = os.getpid(), os.getppid()
 
 @pytest.fixture
 def local(lingnet, tmp_path, monkeypatch):
-    """把节点的 CC 目录换成临时目录，终端组用 Windows 控制台适配（不碰真 iTerm2），历史索引用假数据。"""
+    """把节点的 CC 目录换成临时目录，终端组用假适配（不碰真 iTerm2），历史索引用假数据。"""
     claude_dir = tmp_path / "claude"
     (claude_dir / "sessions").mkdir(parents=True)
     terminals = lingnet.node.terminals
     monkeypatch.setattr(terminals, "claude_dir", claude_dir)
-    monkeypatch.setattr(terminals, "backend", ConsoleBackend("win32"))
+    monkeypatch.setattr(terminals, "backend", FakeTerminal("darwin"))
     monkeypatch.setattr(terminals_module, "_alive", lambda pid: pid in (ME, PARENT, 1))
     index = {"claude-code": [], "codex": []}
     monkeypatch.setattr(lingnet.chats["claude-code"], "index", lambda: [dict(e) for e in index["claude-code"]])
@@ -62,7 +78,7 @@ def test_groups_are_exclusive_with_priority(client, local):
     local.index["claude-code"] = [entry(sid, n) for n, sid in enumerate(
         ["old", "both", "web-auto", "web-only", "auto-only", "newer"])]
     view = client.get(S, headers=ADMIN).json()
-    assert view["terminal_label"] == "控制台"
+    assert view["terminal_label"] == "iTerm2"
     assert ids(view["terminal"]) == ["both"] and ids(view["web"]) == ["web-auto", "web-only"]
     assert ids(view["auto"]) == ["auto-only"]
     term, auto = view["terminal"][0], view["auto"][0]
