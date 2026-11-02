@@ -314,11 +314,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .sessions-panel { flex: 1; min-height: 0; display: flex; background: #fff; }
 .side { width: 230px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
-.list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
-.group-head { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+/* 滚动条出现时不盖住右侧的箭头和时间：预留滚动条位置 */
+.list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 4px 4px 12px 8px; }
+.group-head { box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .group-head:hover { color: #606266; }
 .count { color: #c0c4cc; }
-.chevron { margin-left: auto; }
+.chevron { flex: none; width: 12px; margin-left: auto; text-align: center; }
 .adds + .chevron { margin-left: 4px; }
 .adds { margin-left: auto; display: flex; gap: 2px; }
 .add { padding: 0 5px; border: 0; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
