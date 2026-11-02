@@ -142,6 +142,7 @@ const meta = computed(() => {
   />
   <ToolCard v-else-if="item.kind === 'tool'" :name="item.name" :input="item.input" :result="item.result" :running="running" />
   <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
+  <div v-else-if="item.kind === 'note'" class="retry-line">{{ item.text }}</div>
   <div v-else-if="item.kind === 'error' && item.retry" class="retry-line" :title="item.text">↻ {{ item.text }}</div>
   <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
 </template>

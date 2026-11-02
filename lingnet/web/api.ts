@@ -116,8 +116,18 @@ export type RunEvent = { seq: number; ts: number } & (
   | { type: 'permission_resolved'; request_id: string }
   | { type: 'result'; is_error: boolean; subtype: string; result?: string | null; duration_ms: number; num_turns: number; total_cost_usd?: number | null; tokens?: { input?: number; output?: number } }
   | { type: 'error'; message: string }
+  /** 目标（/goal）的最新状态；goal 为 null 表示已清除。 */
+  | { type: 'goal'; goal: Goal | null }
+  /** 「猜你下一句」：这一轮结束后 AI 预测的用户下一句话。 */
+  | { type: 'suggestion'; text: string }
   | { type: 'done'; session_id?: string | null }
 )
+
+/** 会话目标：status 为 active / paused / blocked / usage_limited / budget_limited / complete。 */
+export interface Goal {
+  objective: string; status: string; tokens_used?: number; token_budget?: number | null; time_used_seconds?: number
+  rounds?: number; reason?: string
+}
 
 export interface ChatInfo {
   id: string; label: string; cwd: string; executable: string; available: boolean
@@ -331,6 +341,8 @@ export function createApi(binding: LingnetHostBinding) {
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
     /** 从末尾往前分页：不传 before 取最近一页，传上一页的 start 取更早的一页。 */
+    chatGoal: (ai: string, id: string) =>
+      data(http.get<{ goal: Goal | null }>(`${ADMIN}/chat/${ai}/sessions/${id}/goal`)),
     chatItems: (ai: string, id: string, before?: number) =>
       data(http.get<{ items: ChatItem[]; start: number; total: number }>(`${ADMIN}/chat/${ai}/sessions/${id}/messages`,
         { params: before === undefined ? {} : { before } })),

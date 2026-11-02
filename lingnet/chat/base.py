@@ -74,6 +74,9 @@ class Run(ABC):
         self.effort = effort
         #: 本轮的工作目录，由 start_run 定下（页面指定的，或会话原来的 / 节点默认的）。
         self.cwd = ""
+        #: 用户点了停止（不再自动续跑目标）；auto_rounds：目标自动续跑到第几轮（用户发起的为 0）。
+        self.interrupted = False
+        self.auto_rounds = 0
         self.events: list[dict[str, Any]] = []
         self.done = False
         self.finished_at = 0.0
@@ -126,10 +129,12 @@ class Run(ABC):
             self.done = True
             self.finished_at = time.time()
             self.emit({"type": "done", "session_id": self.session_id})
+            self.backend.after_run(self)
 
     async def interrupt(self) -> None:
         if self.done:
             return
+        self.interrupted = True
         for future in list(self.pending.values()):
             if not future.done():
                 future.set_result({"allow": False, "message": "用户已停止", "interrupt": True})
@@ -224,6 +229,13 @@ class ChatBackend(ABC):
     def lookup(self, session_id: str) -> dict[str, Any] | None:
         """index 缓存里还没有的会话（刚新建的）单独查一次，格式同 index 条目；查不到为 None。"""
         return None
+
+    def goal(self, session_id: str) -> dict[str, Any] | None:
+        """会话的目标（/goal）：objective、status、tokens_used、token_budget、time_used_seconds；没有为 None。"""
+        return None
+
+    def after_run(self, run: Run) -> None:
+        """一轮结束后的收尾（如目标还没完成时自动续跑），默认什么也不做。"""
 
     def claim(self, session_id: str) -> None:
         """把会话登记进「会话」的网页组（已在则不动顺序）。"""

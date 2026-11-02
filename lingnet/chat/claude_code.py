@@ -31,6 +31,10 @@ MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), 
 ECHO_GRACE = 30
 #: 追加的消息已回显（进了 AI 的队列）但不一定答过：结果后再等这么久，AI 接着答就跟到那一轮结果。
 ANSWER_GRACE = 15
+#: 一轮出结果后再等这么久收「猜你下一句」（prompt_suggestion，实测结果后约 3 秒到）。
+SUGGEST_GRACE = 8
+#: SDK 不认识、会直接丢掉的消息类型：自己从原始消息里截下来。
+RAW_TYPES = ("prompt_suggestion", "active_goal")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 # ---------- 消息归一化：实时消息与历史会话共用同一种 item 结构 ----------
@@ -91,6 +95,24 @@ def _image_item(source: dict[str, Any]) -> dict[str, Any]:
     if source.get("type") == "url" and source.get("url"):
         return {"kind": "image", "src": source["url"]}
     return {"kind": "user", "text": "[图片]"}
+
+
+async def _receive(client: Any) -> Any:
+    """逐条收消息；SDK 会丢掉的 prompt_suggestion / active_goal 原样给出 dict，其余照常解析。"""
+    query = getattr(client, "_query", None)
+    if query is None or not hasattr(query, "receive_messages"):
+        async for message in client.receive_messages():
+            yield message
+        return
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    async for data in query.receive_messages():
+        if isinstance(data, dict) and data.get("type") in RAW_TYPES:
+            yield data
+            continue
+        message = parse_message(data)
+        if message is not None:
+            yield message
 
 
 def _input_echo(message: Any) -> bool:
@@ -166,11 +188,20 @@ class ClaudeRun(Run):
             env={"PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"},
             mcp_servers=self.backend.node.mcp_servers(self.backend.node.new_trace()),
             # 回显 AI 读入的每条用户输入，用来判断运行中追加的消息是否已被接住（见 execute）。
-            extra_args={"replay-user-messages": None},
+            # prompt-suggestions：每轮结束后给一句「猜你下一句」，页面显示在输入框里。
+            extra_args={"replay-user-messages": None, "prompt-suggestions": None},
         )
 
     def handle(self, message: Any) -> None:
-        if isinstance(message, StreamEvent):
+        if isinstance(message, dict):
+            if message.get("type") == "prompt_suggestion" and message.get("suggestion"):
+                self.emit({"type": "suggestion", "text": message["suggestion"]})
+            elif message.get("type") == "active_goal":
+                value = message.get("value") or None
+                self.emit({"type": "goal", "goal": value and {
+                    "objective": value.get("condition") or "", "status": "active",
+                    "rounds": value.get("iterations"), "reason": value.get("last_reason") or ""}})
+        elif isinstance(message, StreamEvent):
             event = message.event or {}
             if message.parent_tool_use_id or event.get("type") != "content_block_delta":
                 return
@@ -205,13 +236,15 @@ class ClaudeRun(Run):
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
                 await client.query(self.content(self.prompt, self.attachments) if self.attachments else self.prompt)
-                messages = client.receive_messages().__aiter__()
+                messages = _receive(client).__aiter__()
                 echoed = 0
+                suggesting = False  # 已出最终结果，只等「猜你下一句」
                 steers_at_close = -1  # 第一次出结果时已追加的条数；-1 表示还没出过结果
                 while True:
                     try:
                         # 还有追加的消息没被 AI 读到时，结果之后多等一会儿；它若一直不来（未回显）就照常结束。
-                        wait = (ANSWER_GRACE if echoed > self._steers else ECHO_GRACE) if self._closing else None
+                        wait = SUGGEST_GRACE if suggesting else \
+                            (ANSWER_GRACE if echoed > self._steers else ECHO_GRACE) if self._closing else None
                         message = await asyncio.wait_for(messages.__anext__(), wait)
                     except (StopAsyncIteration, asyncio.TimeoutError):
                         self._accepting = False
@@ -222,13 +255,18 @@ class ClaudeRun(Run):
                         self._closing = False
                         continue
                     self.handle(message)
+                    if suggesting:
+                        if isinstance(message, dict) and message.get("type") == "prompt_suggestion":
+                            break
+                        continue
                     if isinstance(message, ResultMessage):
                         # 回显只说明追加的消息进了队列：这一轮快结束时才到的，AI 会在结果之后另答一轮，
                         # 结果一到就关客户端会把那一轮连同进程一起掐掉（消息进了记录却没回复）。
                         # 等的那一轮已出结果、期间没有新追加的，就不必再等。
                         if not self._steers or self._steers == steers_at_close:
                             self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
-                            break
+                            suggesting = True  # 再等一会儿「猜你下一句」，等不到就结束
+                            continue
                         # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
                         self._closing = True
                         steers_at_close = self._steers

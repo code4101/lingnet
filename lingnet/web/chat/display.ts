@@ -3,6 +3,8 @@ export type DisplayItem =
   // mid：消息 id（来自会话记录），有它才能标注反馈；images：随这条消息发的图片，按文中 [Image #n] 的出现顺序对应；
   // files：随这条消息发的其他文件（存在 AI 所在节点的上传目录里，可预览、重新下载）。
   | { key: string; kind: 'user'; text: string; ts?: number; mid?: string; images?: string[]; files?: FileRef[] }
+  /** 灰色单行提示，如目标自动续跑时发的那段提示（不当成用户消息显示）。 */
+  | { key: string; kind: 'note'; text: string; ts?: number }
   /** retry：AI 自己在重连（Reconnecting... n/5），连续几次合成一行、灰色显示，不当错误。 */
   | { key: string; kind: 'error'; text: string; retry?: boolean }
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）；usage：本轮轮数与费用。

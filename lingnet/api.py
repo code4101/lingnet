@@ -787,6 +787,10 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             start -= 1
         return {"items": items[start:end], "start": start, "total": len(items)}
 
+    @router.get("/chat/{ai}/sessions/{session_id}/goal")
+    def chat_goal(ai: str, session_id: str):
+        return {"goal": backend(ai).goal(session_id)}
+
     @router.delete("/chat/{ai}/sessions/{session_id}")
     def chat_delete(ai: str, session_id: str):
         try:

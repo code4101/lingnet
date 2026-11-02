@@ -156,3 +156,47 @@ def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
     assert got.status_code == 200 and got.content == "你好".encode() and "a_b.txt" in got.headers["content-disposition"]
     assert client.get("/api/lingnet/admin/chat/uploads/file", headers=ADMIN, params={"path": str(outside)}).status_code == 404
     assert client.get("/api/lingnet/admin/chat/uploads/file", params={"path": text["path"]}).status_code == 403
+
+
+def make_goal(home, thread_id, status="active"):
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / codex_module.GOALS_DB)
+    db.execute("CREATE TABLE IF NOT EXISTS thread_goals (thread_id TEXT PRIMARY KEY, goal_id TEXT, objective TEXT,"
+               " status TEXT, token_budget INTEGER, tokens_used INTEGER DEFAULT 0, time_used_seconds INTEGER DEFAULT 0,"
+               " created_at_ms INTEGER, updated_at_ms INTEGER)")
+    db.execute("INSERT OR REPLACE INTO thread_goals VALUES (?, 'g1', '整理今晚的下载任务', ?, NULL, 1234, 60, 0, 0)",
+               (thread_id, status))
+    db.commit()
+    db.close()
+
+
+def test_goal_shows_and_continues(client, lingnet, fake_codex, tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path / "codex-home")
+    monkeypatch.setattr(codex_module, "GOAL_CONTINUE_DELAY", 0)
+    monkeypatch.setattr(codex_module, "GOAL_MAX_ROUNDS", 1)
+    make_goal(tmp_path / "codex-home", "th-1")
+    chat = lingnet.chats["codex"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "/goal 整理今晚的下载任务"}).json()
+    events = list(stream(client, run["run_id"]))
+    goal = next(e["goal"] for e in events if e["type"] == "goal")
+    assert (goal["objective"], goal["status"], goal["tokens_used"]) == ("整理今晚的下载任务", "active", 1234)
+    assert client.get(f"{URL}/sessions/th-1/goal", headers=ADMIN).json()["goal"]["status"] == "active"
+    # 目标还在进行中：自动续跑一轮（续跑提示带目标原文），到上限就停
+    deadline = time.time() + 10
+    while time.time() < deadline and not any(r.auto_rounds == 1 and r.done for r in chat.runs.values()):
+        time.sleep(0.05)
+    follow = next(r for r in chat.runs.values() if r.auto_rounds == 1)
+    assert follow.prompt.startswith(codex_module.GOAL_CONTINUE_HEAD) and "整理今晚的下载任务" in follow.prompt
+    time.sleep(0.3)
+    assert len(chat.runs) == 2
+    # /goal pause|clear 直接改状态，不调模型
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "/goal pause", "session_id": "th-1"}).json()
+    events = list(stream(client, run["run_id"]))
+    assert events[0]["items"][0]["text"] == "目标已暂停" and chat.goal("th-1")["status"] == "paused"
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "/goal clear", "session_id": "th-1"}).json()
+    list(stream(client, run["run_id"]))
+    assert chat.goal("th-1") is None

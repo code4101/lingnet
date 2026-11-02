@@ -62,6 +62,7 @@ class FakeClient:
 
 @pytest.fixture
 def fake_claude(monkeypatch):
+    monkeypatch.setattr(chat_module, "SUGGEST_GRACE", 0.05)
     clients = []
 
     def factory(options):

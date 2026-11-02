@@ -8,7 +8,7 @@ import 'x-markdown-vue/style'
 import {
   errorMessage, useApi,
   type Attachment, type ChatInfo, type ChatItem, type PermissionAnswer, type PermissionMode, type PermissionRequest,
-  type RunEvent, type RunSummary,
+  type Goal, type RunEvent, type RunSummary,
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
@@ -17,10 +17,11 @@ import ToolGroup from './ToolGroup.vue'
 import { adoptMessageIds } from './messageIds'
 import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './transcript'
 import { provideFeedback } from './feedback'
+import { formatChineseCompactNumber } from '../numberFormat'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
-const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null }>()
+const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null; cwd?: string }>()
 /** session：新会话拿到 id（外层刷新列表并选中它）；changed：一轮开始或结束，外层可提前刷新状态。 */
 const emit = defineEmits<{ session: [id: string]; changed: [] }>()
 const api = useApi()
@@ -29,6 +30,7 @@ const ai = props.info.id
 const MODE_KEY = `lingnet:chat:${ai}:permission-mode`
 const MODEL_KEY = `lingnet:chat:${ai}:model`
 const EFFORT_KEY = `lingnet:chat:${ai}:effort`
+const CWD_KEY = `lingnet:chat:${ai}:cwd`
 
 function readStorage(key: string) {
   try { return localStorage.getItem(key) || '' } catch { return '' }
@@ -55,6 +57,71 @@ let attachedRun = ''
 let seq = 0
 
 const running = computed(() => !!run.value || starting.value)
+
+// ---------- 目标（/goal）与「猜你下一句」 ----------
+
+/** Codex 目标没完成时灵网自动续跑，续跑提示以这句开头，列表里显示成一行灰字。 */
+const GOAL_CONTINUE_HEAD = 'Continue working toward the active thread goal.'
+const GOAL_STATUS: Record<string, string> = {
+  active: '进行中', paused: '已暂停', blocked: '受阻', usage_limited: '额度用完', budget_limited: '预算用完', complete: '已完成',
+}
+const goal = ref<Goal | null>(null)
+const goalTip = computed(() => {
+  const g = goal.value
+  if (!g) return ''
+  const used = g.tokens_used ? `已用 ${formatChineseCompactNumber(g.tokens_used)} tokens` : ''
+  const budget = g.token_budget ? ` / 预算 ${formatChineseCompactNumber(g.token_budget)}` : ''
+  const rounds = g.rounds ? `第 ${g.rounds} 轮` : ''
+  return [used && used + budget, rounds, g.reason].filter(Boolean).join(' · ')
+})
+async function loadGoal(id: string) {
+  try {
+    const found = (await api.chatGoal(ai, id)).goal
+    if (sessionId.value === id) goal.value = found
+  } catch { /* 读不到目标不影响聊天 */ }
+}
+/** 这一轮结束后 AI 猜的用户下一句：输入框空着时显示在占位文字里，按 Tab 填入。 */
+const suggestion = ref('')
+async function acceptSuggestion(event: KeyboardEvent) {
+  if (event.key !== 'Tab' || event.shiftKey || !suggestion.value || draft.value) return
+  event.preventDefault()
+  const editor = sender.value?.getSender()
+  if (!editor) return
+  const text = suggestion.value
+  suggestion.value = ''
+  await editor.reset()
+  await editor.setChatNode(text.split('\n').map(line => [{ type: 'Write' as const, text: line }]))
+  editor.focus('end')
+  onDraftChange()
+}
+
+/** 下拉框按选中的文字定宽，箭头紧跟文字：中文按 12px、其他字符按 7px 估算，再加左右留白和箭头。 */
+function fitWidth(text: string) {
+  const width = [...text].reduce((sum, ch) => sum + (/[\u2E80-\uFFFF]/.test(ch) ? 12 : 7), 0)
+  return { width: `${width + 34}px` }
+}
+
+// ---------- 工作目录：底栏只显示最后一层，点开看全称、改目录 ----------
+
+/** 新会话用上次选的目录（按 AI 记住），已有会话用它原来的目录；chosenCwd 是这次在页面上改的。 */
+const chosenCwd = ref('')
+const workdir = computed(() => chosenCwd.value
+  || (sessionId.value ? props.cwd || props.info.cwd : readStorage(CWD_KEY) || props.info.cwd))
+const workdirName = computed(() => workdir.value.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || workdir.value)
+/** Claude Code 的会话按目录存放，已有会话只能在原目录里接着聊。 */
+const cwdLocked = computed(() => !!sessionId.value && !!props.info.cwd_fixed)
+const cwdOpen = ref(false)
+const cwdDraft = ref('')
+function openCwd() { cwdDraft.value = workdir.value; cwdOpen.value = true }
+function applyCwd() {
+  const next = cwdDraft.value.trim()
+  cwdOpen.value = false
+  if (!next || next === workdir.value) return
+  chosenCwd.value = next
+  if (!sessionId.value) writeStorage(CWD_KEY, next)
+}
+/** 发给后端的目录：只有页面上改过、或新会话用了记住的目录时才带上，其余交给后端按会话决定。 */
+const runCwd = () => chosenCwd.value || (sessionId.value ? '' : readStorage(CWD_KEY))
 const modeOptions = computed(() => Object.entries(props.info.permission_modes))
 
 // ---------- 模型与思考强度：选择按 AI 记住；模型不支持记住的强度时回到该模型的默认 ----------
@@ -103,6 +170,7 @@ function appendItems(list: ChatItem[], at?: number) {
     }
     if (item.kind === 'tool') items.value.push({ key: nextKey(), ...item })
     else if (item.kind === 'image') pushImage(items.value, item.src, nextKey)
+    else if (item.kind === 'user' && item.text.startsWith(GOAL_CONTINUE_HEAD)) items.value.push({ key: nextKey(), kind: 'note', text: '↻ 目标还没完成，自动继续推进', ts })
     else if (item.kind === 'user') pushUser(items.value, { key: nextKey(), kind: 'user', text: item.text, ts, mid: item.mid })
     else if (item.kind === 'text') {
       const live = liveItem('text')
@@ -226,7 +294,7 @@ function onEvent(event: RunEvent) {
       const cost = event.total_cost_usd ? ` · $${event.total_cost_usd.toFixed(4)}` : ''
       // Codex 不报耗时与费用，报 token 用量。
       const usage = event.duration_ms ? ` · ${event.num_turns} 轮 · ${seconds}s${cost}`
-        : event.tokens?.input ? ` · 输入 ${event.tokens.input} / 输出 ${event.tokens.output ?? 0} tokens` : ''
+        : event.tokens?.input ? ` · 输入 ${formatChineseCompactNumber(event.tokens.input)} / 输出 ${formatChineseCompactNumber(event.tokens.output ?? 0)} tokens` : ''
       if (event.is_error) items.value.push({ key: nextKey(), kind: 'result', error: true, text: `${event.result || event.subtype}（${seconds}s）` })
       else {
         // 成功时不单独占一行：轮数、费用并入最终回复的悬停信息。
@@ -235,9 +303,19 @@ function onEvent(event: RunEvent) {
       }
       break
     }
-    case 'error':
-      items.value.push({ key: nextKey(), kind: 'error', text: event.message })
+    case 'goal':
+      goal.value = event.goal
       break
+    case 'suggestion':
+      suggestion.value = event.text
+      break
+    case 'error': {
+      const retry = /^\s*(Reconnecting|Retrying)\b/i.test(event.message)
+      const last = items.value[items.value.length - 1]
+      if (retry && last?.kind === 'error' && last.retry) last.text = event.message
+      else items.value.push({ key: nextKey(), kind: 'error', text: event.message, retry })
+      break
+    }
     case 'done':
       run.value = null
       settleLive()
@@ -277,10 +355,14 @@ function attach(summary: RunSummary, after: number) {
 async function openSession(id: string | null) {
   detach()
   sessionId.value = id
+  chosenCwd.value = ''
+  goal.value = null
+  suggestion.value = ''
   items.value = []
   historyStart.value = 0
   if (!id) return
   loadingHistory.value = true
+  void loadGoal(id)
   try {
     const [history, runs] = await Promise.all([api.chatItems(ai, id), api.listRuns(ai)])
     if (sessionId.value !== id) return
@@ -338,8 +420,10 @@ function onDrop(event: DragEvent) {
   if (event.dataTransfer?.files.length) void addFiles(Array.from(event.dataTransfer.files))
 }
 
-/** 运行中发的消息：能并入这一轮的直接交给 AI，否则（Codex、这一轮正在收尾）攒着，等这轮结束自动作为新一轮发出。 */
-const queued = ref<{ text: string; attachments: Attachment[] }[]>([])
+/** 运行中发的消息一律先排队（显示在输入框上方，可编辑、删除）；这一轮结束后自动发出队列第 1 条。
+ *  支持执行中追加的 AI（Claude Code）可以点「引导」把某条直接并入正在运行的这一轮。 */
+interface Queued { key: string; text: string; ready: Pending[] }
+const queued = ref<Queued[]>([])
 const draft = ref(false)
 function onDraftChange() { draft.value = !!sender.value?.getModelValue().text.trim() }
 
@@ -347,66 +431,86 @@ async function submit() {
   const text = sender.value?.getModelValue().text.trim() ?? ''
   if (uploading.value) { ElMessage.warning('附件还在上传'); return }
   const ready = pending.value.filter(p => p.uploaded)
-  if ((!text && !ready.length) || starting.value) return
-  const attachments = ready.map(p => p.uploaded!)
-  if (run.value) {
-    const current = run.value
-    let merged = false
-    if (props.info.steerable) {
-      try { merged = (await api.steerRun(ai, current.run_id, text, attachments)).ok }
-      catch (error) { ElMessage.error(errorMessage(error)); return }
-    }
-    if (!merged) queued.value.push({ text, attachments })
-    echoSent(text, ready, merged ? undefined : '这一轮结束后自动发送')
+  if (!text && !ready.length) return
+  if (run.value || starting.value || queued.value.length) {
+    queued.value.push({ key: nextKey(), text, ready })
+    sender.value?.clear()
+    draft.value = false
+    pending.value = []
+    void flushQueued()
     return
   }
+  await send(text, ready, true)
+}
+
+/** 开始新的一轮；发出去的消息显示在列表里。fromInput：直接从输入框发的，发出后清空输入框。 */
+async function send(text: string, ready: Pending[], fromInput = false) {
   starting.value = true
+  suggestion.value = ''
   try {
-    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, attachments,
-      model.value, effort.value)
-    echoSent(text, ready)
+    const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
+      model.value, effort.value, runCwd())
+    echoSent(text, ready, fromInput)
     attach(summary, 0)
     emit('changed')
+    return true
   } catch (error) {
     ElMessage.error(errorMessage(error))
+    return false
   } finally {
     starting.value = false
   }
 }
 
-/** 发出的消息先显示在列表里，清空输入框和待发附件。 */
-function echoSent(text: string, ready: Pending[], note?: string) {
+/** 发出的消息显示在列表里；从输入框发的同时清空输入框和待发附件（排队里发出的不动正在写的草稿）。 */
+function echoSent(text: string, ready: Pending[], fromInput = false) {
   lastActivity = Date.now()
-  sender.value?.clear()
-  draft.value = false
   const images = ready.flatMap(p => p.kind === 'image' && p.preview ? [p.preview] : [])
   const files = ready.flatMap(p => p.kind === 'file' && p.uploaded ? [{ path: p.uploaded.path, name: p.uploaded.name, size: p.uploaded.size }] : [])
   if (text || files.length || images.length) {
     items.value.push({ key: nextKey(), kind: 'user', text, ts: lastActivity, images, files })
   }
-  // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
-  pending.value = []
-  if (note) ElMessage.info(note)
+  if (fromInput) {
+    sender.value?.clear()
+    draft.value = false
+    // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
+    pending.value = []
+  }
   void scrollToBottom(true)
 }
 
-/** 这一轮结束：攒着的消息合成一条作为新一轮发出。 */
+/** 这一轮结束（或没在运行）：发出队列第 1 条，其余继续排着，等下一轮结束再发。 */
 async function flushQueued() {
-  if (!queued.value.length || run.value || starting.value) return
-  const batch = queued.value
-  queued.value = []
-  starting.value = true
-  try {
-    const summary = await api.startRun(ai, batch.map(q => q.text).filter(Boolean).join('\n\n'), sessionId.value,
-      permissionMode.value, batch.flatMap(q => q.attachments), model.value, effort.value)
-    lastActivity = Date.now()
-    attach(summary, 0)
-  } catch (error) {
-    ElMessage.error(`排队的消息没发出去：${errorMessage(error)}`)
-  } finally {
-    starting.value = false
-  }
+  const first = queued.value[0]
+  if (!first || run.value || starting.value) return
+  queued.value = queued.value.slice(1)
+  if (!await send(first.text, first.ready)) queued.value = [first, ...queued.value]
 }
+
+/** 引导：把排队的这条直接并入正在运行的这一轮。 */
+async function steerQueued(item: Queued) {
+  if (!run.value) return
+  try {
+    const merged = (await api.steerRun(ai, run.value.run_id, item.text, item.ready.map(p => p.uploaded!))).ok
+    if (!merged) { ElMessage.info('这一轮正在收尾，已留在队列里'); return }
+    queued.value = queued.value.filter(q => q !== item)
+    echoSent(item.text, item.ready)
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+/** 编辑：取回输入框（连同附件），改完再发就重新排到队尾。 */
+async function editQueued(item: Queued) {
+  queued.value = queued.value.filter(q => q !== item)
+  pending.value = [...pending.value, ...item.ready]
+  // 外层的 clear / setText 不等编辑器完成，连着调会互相覆盖；直接用编辑器实例按顺序 await，按行放回文字
+  const editor = sender.value?.getSender()
+  if (!editor) return
+  await editor.reset()
+  if (item.text) await editor.setChatNode(item.text.split('\n').map(line => [{ type: 'Write' as const, text: line }]))
+  editor.focus('end')
+  onDraftChange()
+}
+function removeQueued(item: Queued) { queued.value = queued.value.filter(q => q !== item) }
 
 async function stop() {
   if (!run.value) return
@@ -464,8 +568,8 @@ onBeforeUnmount(() => controller?.abort())
         </div>
         <div v-if="!sessionId && !items.length && !running" class="welcome">
           <h2>本机 {{ info.label }}</h2>
-          <p v-if="ai === 'codex'">工作目录 <code>{{ info.cwd }}</code>。与 Codex 桌面应用共用会话：那边的会话在这里能看到、能接着聊；另外可以用灵网工具直接联系其他设备。</p>
-          <p v-else>工作目录 <code>{{ info.cwd }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
+          <p v-if="ai === 'codex'">工作目录 <code>{{ workdir }}</code>。与 Codex 桌面应用共用会话：那边的会话在这里能看到、能接着聊；另外可以用灵网工具直接联系其他设备。</p>
+          <p v-else>工作目录 <code>{{ workdir }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
         </div>
         <template v-for="block in blocks" :key="block.key">
           <div v-if="'steps' in block" class="process" :class="{ open: openProcesses.has(block.key) }">
@@ -485,13 +589,28 @@ onBeforeUnmount(() => controller?.abort())
       </div>
 
       <footer
-        class="composer" :class="{ dragging }"
+        class="composer" :class="{ dragging }" @keydown.capture="acceptSuggestion"
         @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="onDrop"
       >
         <PermissionCard
           v-for="request in permissions" :key="request.request_id"
           :request="request" :busy="answering" @answer="reply => answer(request, reply)"
         />
+        <div v-if="goal" class="goal" :class="goal.status" :title="goalTip">
+          <span class="goal-status">目标 · {{ GOAL_STATUS[goal.status] ?? goal.status }}</span>
+          <span class="goal-text">{{ goal.objective }}</span>
+          <span v-if="goal.tokens_used" class="goal-used">{{ formatChineseCompactNumber(goal.tokens_used) }} tokens</span>
+        </div>
+        <div v-if="queued.length" class="queue">
+          <div v-for="(item, index) in queued" :key="item.key" class="queued">
+            <span class="queued-no">{{ index + 1 }}</span>
+            <span class="queued-text" :title="item.text">{{ item.text || '（附件）' }}</span>
+            <span v-if="item.ready.length" class="queued-files">📎{{ item.ready.length }}</span>
+            <button v-if="info.steerable && run" class="queued-btn" title="并入正在运行的这一轮" @click="steerQueued(item)">引导</button>
+            <button class="queued-btn" title="取回输入框修改，再发重新排队" @click="editQueued(item)">编辑</button>
+            <button class="queued-btn" title="移出队列" @click="removeQueued(item)">✕</button>
+          </div>
+        </div>
         <div v-if="pending.length" class="pending">
           <div v-for="item in pending" :key="item.key" class="pending-item" :class="{ failed: item.failed }" :title="item.name">
             <img v-if="item.preview" :src="item.preview" alt="" />
@@ -503,20 +622,32 @@ onBeforeUnmount(() => controller?.abort())
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
         <XSender
           ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="true"
-          :placeholder="running ? (info.steerable ? `运行中也可以发，消息会交给 ${info.label} 并入这一轮` : '运行中也可以发，这一轮结束后自动发送') : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
+          :placeholder="running ? '运行中也可以发，先排队，这一轮结束后自动发出' : suggestion ? `${suggestion}（Tab 填入）` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
           @submit="submit" @cancel="stop" @change="onDraftChange" @paste-file="onPasteFile"
         >
           <template #prefix>
             <el-button size="small" class="attach" title="添加图片或文件" @click="fileInput?.click()">＋</el-button>
-            <el-select :model-value="permissionMode" size="small" class="mode" :disabled="running" @update:model-value="changeMode">
+            <el-select :model-value="permissionMode" size="small" class="mode" :style="fitWidth(info.permission_modes[permissionMode] ?? '')" :disabled="running" @update:model-value="changeMode">
               <el-option v-for="[mode, label] in modeOptions" :key="mode" :value="mode" :label="label" />
             </el-select>
+            <el-popover :visible="cwdOpen" placement="top-start" :width="420" @update:visible="(v: boolean) => !v && applyCwd()">
+              <template #reference>
+                <button class="cwd" :title="workdir" @click="cwdOpen ? applyCwd() : openCwd()">{{ workdirName }}</button>
+              </template>
+              <div class="cwd-edit">
+                <el-input
+                  v-model="cwdDraft" size="small" :readonly="cwdLocked || running" placeholder="本机目录的完整路径，回车生效"
+                  @keydown.enter.prevent="applyCwd" @keydown.esc="cwdDraft = workdir; cwdOpen = false"
+                />
+                <p v-if="cwdLocked" class="cwd-note">{{ info.label }} 的会话按目录存放，换目录请新建会话</p>
+              </div>
+            </el-popover>
             <div v-if="models.length" class="model-picks">
-              <el-select :model-value="model" size="small" class="model" :disabled="running" title="模型" @update:model-value="changeModel">
+              <el-select :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" :disabled="running" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
               <el-select
-                :model-value="effort" size="small" class="effort" :disabled="running" title="思考强度"
+                :model-value="effort" size="small" class="effort" :style="fitWidth(effortLabel(effort))" :disabled="running" title="思考强度"
                 :placeholder="effortLabel('')" @update:model-value="changeEffort"
               >
                 <el-option v-for="e in effortOptions" :key="e" :value="e" :label="effortLabel(e)" />
@@ -577,8 +708,25 @@ onBeforeUnmount(() => controller?.abort())
 .remove:hover { background: #f56c6c; }
 .attach.el-button { width: 28px; height: 28px; margin-right: 2px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #606266; font-size: 18px; font-weight: 400; }
 .attach.el-button:hover { background: #f2f3f5; color: #303133; }
-.mode { width: 116px; }
-.model { width: 112px; }
-.effort { width: 96px; }
+.cwd { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border: 0; border-radius: 6px; background: none; color: #606266; font: inherit; font-size: 12px; cursor: pointer; }
+.cwd:hover { background: #f2f3f5; color: #303133; }
+.cwd-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cwd-edit .el-input { flex: 1; }
+.cwd-note { margin: 0; flex-basis: 100%; color: #909399; font-size: 12px; }
+.goal { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 8px; background: #f0f9eb; font-size: 12px; color: #606266; }
+.goal.paused, .goal.blocked, .goal.usage_limited, .goal.budget_limited { background: #fdf6ec; }
+.goal.complete { background: #f4f4f5; }
+.goal-status { flex: none; color: #67c23a; font-weight: 600; }
+.goal.paused .goal-status, .goal.blocked .goal-status, .goal.usage_limited .goal-status, .goal.budget_limited .goal-status { color: #e6a23c; }
+.goal.complete .goal-status { color: #909399; }
+.goal-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-used { flex: none; color: #909399; }
+.queue { display: flex; flex-direction: column; gap: 2px; }
+.queued { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 8px; background: #f5f7fa; font-size: 13px; color: #606266; }
+.queued-no { flex: none; color: #c0c4cc; font-size: 12px; font-variant-numeric: tabular-nums; }
+.queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-files { flex: none; color: #909399; font-size: 12px; }
+.queued-btn { flex: none; padding: 1px 6px; border: 0; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
+.queued-btn:hover { background: #e9ecf1; color: #303133; }
 @keyframes spin { to { transform: rotate(360deg) } }
 </style>
