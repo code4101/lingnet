@@ -29,6 +29,8 @@ MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), 
           ("claude-fable-5-1", "Fable 5.1")]
 #: 已出结果但追加的消息还没被 AI 读到时，最多再等这么久没有任何新消息就结束。
 ECHO_GRACE = 30
+#: 追加的消息已回显（进了 AI 的队列）但不一定答过：结果后再等这么久，AI 接着答就跟到那一轮结果。
+ANSWER_GRACE = 15
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 # ---------- 消息归一化：实时消息与历史会话共用同一种 item 结构 ----------
@@ -205,10 +207,11 @@ class ClaudeRun(Run):
                 await client.query(self.content(self.prompt, self.attachments) if self.attachments else self.prompt)
                 messages = client.receive_messages().__aiter__()
                 echoed = 0
+                steers_at_close = -1  # 第一次出结果时已追加的条数；-1 表示还没出过结果
                 while True:
                     try:
                         # 还有追加的消息没被 AI 读到时，结果之后多等一会儿；它若一直不来（未回显）就照常结束。
-                        wait = ECHO_GRACE if self._closing else None
+                        wait = (ANSWER_GRACE if echoed > self._steers else ECHO_GRACE) if self._closing else None
                         message = await asyncio.wait_for(messages.__anext__(), wait)
                     except (StopAsyncIteration, asyncio.TimeoutError):
                         self._accepting = False
@@ -220,11 +223,15 @@ class ClaudeRun(Run):
                         continue
                     self.handle(message)
                     if isinstance(message, ResultMessage):
-                        if echoed > self._steers or not self._steers:
+                        # 回显只说明追加的消息进了队列：这一轮快结束时才到的，AI 会在结果之后另答一轮，
+                        # 结果一到就关客户端会把那一轮连同进程一起掐掉（消息进了记录却没回复）。
+                        # 等的那一轮已出结果、期间没有新追加的，就不必再等。
+                        if not self._steers or self._steers == steers_at_close:
                             self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
                             break
                         # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
                         self._closing = True
+                        steers_at_close = self._steers
         finally:
             self._accepting = False
             self.client = None

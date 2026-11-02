@@ -18,6 +18,8 @@ const live = ref<Record<'web' | 'terminal' | 'auto', Session[]>>({ web: [], term
 const historyList = ref<Session[]>([])
 const historyMore = ref(true)
 const historyLoading = ref(false)
+/** 各 AI 的历史条目数，随会话概览一起刷新，不用展开历史。 */
+const historyCounts = ref<Record<string, number>>({})
 const query = ref('')
 /** 历史按来源开关：CC、CX 各一个，默认只看 CC；记住选择。 */
 const AI_SHORT: Record<string, string> = { 'claude-code': 'CC', codex: 'CX' }
@@ -60,6 +62,9 @@ const mirror = computed(() => current.value && (current.value.group === 'termina
 
 // ---------- 分组 ----------
 
+/** 历史标题的数字：当前勾选的 AI 合计。 */
+const historyTotal = computed(() => historyAis.value.reduce((sum, ai) => sum + (historyCounts.value[ai] ?? 0), 0))
+
 type Key = SessionGroup
 const opened = ref(new Set<Key>(['web', 'terminal']))
 const groups = computed(() => {
@@ -83,6 +88,7 @@ async function refresh() {
     const view = await api.sessions()
     terminalLabel.value = view.terminal_label
     live.value = { web: view.web, terminal: view.terminal, auto: view.auto }
+    historyCounts.value = view.history_counts ?? {}
     // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。
     if (selected.value.id && !current.value && historyList.value.length) void loadHistory(true)
   } catch (error) { console.warn(errorMessage(error)) }
@@ -188,7 +194,17 @@ function onDrop(target: Session) {
 
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const title = (s: Session) => s.name || s.id.slice(0, 8)
-const aiMark = (s: Session) => s.ai === 'codex' ? 'CX' : ''
+const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
+/** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间（今天 时:分、昨天、月-日、年-月）。 */
+const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
+function shortStamp(ms: number) {
+  if (!ms) return ''
+  const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
+  if (d.toDateString() === now.toDateString()) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (d.toDateString() === new Date(now.getTime() - 86400000).toDateString()) return '昨天'
+  return d.getFullYear() === now.getFullYear() ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : `${String(d.getFullYear()).slice(2)}-${pad(d.getMonth() + 1)}`
+}
+const rowTip = (s: Session) => [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.updated_at ? formatStamp(s.updated_at) : '', s.cwd].filter(Boolean).join('\n')
 
 /** 手机下拉：value 用 ai/id。 */
 const mobileValue = computed(() => selected.value.id ? `${selected.value.ai}/${selected.value.id}` : '')
@@ -237,11 +253,11 @@ onBeforeUnmount(() => {
       <div class="list">
         <section v-for="g in groups" :key="g.key" class="group" :class="[g.key, { expanded: g.expanded }]">
           <div class="group-head" @click="toggle(g.key)">
-            {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
+            {{ g.label }}<span class="count">{{ g.key === 'history' ? historyTotal : g.items.length }}</span>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
             <span v-if="g.key === 'web'" class="adds">
               <button
-                v-for="b in backends" :key="b.id" class="add" :class="{ on: !selected.id && currentInfo?.id === b.id }"
+                v-for="b in backends" :key="b.id" class="add" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
                 :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click.stop="startNew(b.id)"
               >+{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
             </span>
@@ -249,9 +265,9 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="g.expanded && g.key === 'history'" class="filter">
               <button
-                v-for="b in backends" :key="b.id" class="chip" :class="{ on: historyAis.includes(b.id) }"
+                v-for="b in backends" :key="b.id" class="chip" :class="[`ai-${b.id}`, { on: historyAis.includes(b.id) }]"
                 :title="b.label" @click="toggleAi(b.id)"
-              >{{ AI_SHORT[b.id] ?? b.label }}</button>
+              >{{ AI_SHORT[b.id] ?? b.label }} {{ historyCounts[b.id] ?? 0 }}</button>
               <input v-model="query" class="search" placeholder="搜索名称、目录" @input="onSearch">
           </div>
           <div v-if="g.expanded" class="group-body" @scroll.passive="g.key === 'history' && onListScroll($event)">
@@ -261,21 +277,23 @@ onBeforeUnmount(() => {
             >
               <a
                 :href="hrefOf(s)" class="row"
-                :class="{ active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) }"
-                :title="[s.cwd, STATUS[s.status]].filter(Boolean).join('\n')"
+                :class="[`ai-${s.ai}`, { active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) }]"
+                :title="rowTip(s)"
                 :draggable="g.key === 'web'"
                 @click="onPick($event, s)" @dblclick.prevent="startRename(s)"
                 @dragstart="onDragStart(s)" @dragover.prevent @drop.prevent="onDrop(s)" @dragend="dragging = ''"
               >
-                <span class="dot" :class="s.status" />
                 <input
                   v-if="renaming === keyOf(s)" :ref="(el: unknown) => { renameInput = el as HTMLInputElement }"
                   v-model="renameDraft" class="rename" maxlength="200"
                   @click.prevent.stop @keydown="onRenameKey($event, s)" @blur="saveName(s)"
                 >
                 <span v-else class="name">{{ title(s) }}</span>
-                <span v-if="aiMark(s)" class="mark">{{ aiMark(s) }}</span>
-                <span v-if="g.key === 'history' || g.key === 'auto'" class="time">{{ formatStamp(s.updated_at) }}</span>
+                <span class="state" :class="s.status">
+                  <span v-if="running(s)" class="spin" />
+                  <span v-else-if="s.status === 'waiting'" class="ask" />
+                  <template v-else>{{ shortStamp(s.updated_at) }}</template>
+                </span>
               </a>
               <template #dropdown>
                 <el-dropdown-menu class="sessions-context-menu">
@@ -297,7 +315,7 @@ onBeforeUnmount(() => {
         <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
           <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
             <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
-              <span class="option"><span class="dot" :class="s.status" />{{ title(s) }}<span v-if="aiMark(s)" class="mark">{{ aiMark(s) }}</span></span>
+              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><span v-if="running(s)" class="spin" /><span v-else-if="s.status === 'waiting'" class="ask" /><template v-else>{{ shortStamp(s.updated_at) }}</template></span></span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -331,29 +349,31 @@ onBeforeUnmount(() => {
 .chevron { flex: none; width: 12px; margin-left: auto; text-align: center; }
 .adds + .chevron { margin-left: 4px; }
 .adds { margin-left: auto; display: flex; gap: 2px; }
-.add { padding: 0 5px; border: 0; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
-.add:hover { background: #ecf5ff; color: #409eff; }
-.add.on { color: #409eff; }
+.add { padding: 0 5px; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 12px; cursor: pointer; }
+.add { color: var(--ai, #909399); }
+.add:hover { background: color-mix(in srgb, var(--ai, #409eff) 10%, transparent); }
+.add.on { font-weight: 600; background: color-mix(in srgb, var(--ai, #409eff) 10%, transparent); }
 .add:disabled { color: #dcdfe6; cursor: default; background: none; }
-.filter { display: flex; align-items: center; gap: 4px; margin: 2px 0 4px; }
+.filter { display: flex; align-items: center; gap: 4px; margin: 2px 4px 4px 0; }
 .chip { flex: none; padding: 1px 6px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #c0c4cc; font: inherit; font-size: 11px; cursor: pointer; }
-.chip.on { border-color: #409eff; color: #409eff; background: #ecf5ff; }
+.chip.on { border-color: var(--ai, #409eff); color: var(--ai, #409eff); background: color-mix(in srgb, var(--ai, #409eff) 8%, #fff); }
 .search { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; font-size: 12px; outline: none; }
 .search:focus { border-color: #409eff; }
 .row-menu { display: block; }
 :global(.sessions-context-menu) { width: max-content; }
-.row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
+.row { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }
 .row.drop { outline: 1px dashed #c0c4cc; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
-.mark { flex: none; padding: 0 4px; border-radius: 3px; background: #f0f2f5; color: #909399; font-size: 10px; }
-.time { flex: none; color: #909399; font-variant-numeric: tabular-nums; }
-.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c0c4cc; }
-.dot.busy, .dot.shell { background: #e6a23c; animation: pulse 1.2s ease-in-out infinite; }
-.dot.waiting { background: #f56c6c; }
-.dot.idle { background: #67c23a; }
+/* 右侧状态列定宽右对齐：时间、转圈、等审批共用一格；颜色区分 AI，标题保持黑色留给以后的业务分类。 */
+.state { flex: none; width: 34px; display: flex; justify-content: flex-end; align-items: center; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ai, #a8abb2); }
+.ai-claude-code { --ai: #d97757; }
+.ai-codex { --ai: #4a7fd1; }
+.state.closed { opacity: .55; }
+.spin { width: 9px; height: 9px; border: 1.5px solid transparent; border-top-color: var(--ai, #409eff); border-right-color: var(--ai, #409eff); border-radius: 50%; animation: spin .8s linear infinite; }
+.ask { width: 7px; height: 7px; border-radius: 50%; background: #f56c6c; animation: pulse 1.2s ease-in-out infinite; }
 .hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .main > :last-child { flex: 1; min-height: 0; }
@@ -362,4 +382,5 @@ onBeforeUnmount(() => {
 .new-icon { flex: none; width: 32px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font-size: 16px; cursor: pointer; }
 .option { display: flex; align-items: center; gap: 6px; }
 @keyframes pulse { 50% { opacity: .35 } }
+@keyframes spin { to { transform: rotate(360deg) } }
 </style>

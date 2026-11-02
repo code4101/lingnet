@@ -155,8 +155,10 @@ export interface Session {
   /** 终端组能往终端里打字 */
   control: boolean
 }
-/** terminal_label 为空表示本机没有终端组。 */
-export interface SessionsView { terminal_label: string; web: Session[]; terminal: Session[]; auto: Session[] }
+/** terminal_label 为空表示本机没有终端组；history_counts 为各 AI 的历史条目数。 */
+export interface SessionsView {
+  terminal_label: string; web: Session[]; terminal: Session[]; auto: Session[]; history_counts: Record<string, number>
+}
 
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
 export type TerminalPart = { text: string } | { path: string }

@@ -103,7 +103,7 @@ class Sessions:
         names = self.store.session_names()
         terminal, others = self._live()
         terminal_ids = {item["session_id"] for item in terminal}
-        _, by_key = self._entries()
+        entries, by_key = self._entries()
 
         def live_item(item: dict[str, Any], group: str) -> dict[str, Any]:
             key = (TERMINAL_AI, item["session_id"])
@@ -123,8 +123,15 @@ class Sessions:
             web.append(self._web_item(ai, sid, row["created_at"], by_key, names))
         auto = [live_item(item, "auto") for item in others if (TERMINAL_AI, item["session_id"]) not in web_keys]
         auto.sort(key=lambda item: item["updated_at"], reverse=True)
+        # 历史条目数按 AI 分开：直接数缓存的索引，去掉三个活组，不用打开历史
+        active = web_keys | {(TERMINAL_AI, item["session_id"]) for item in terminal + others}
+        counts = dict.fromkeys(self.chats, 0)
+        for entry in entries:
+            if (entry["ai"], entry["id"]) not in active:
+                counts[entry["ai"]] += 1
         return {"terminal_label": self.terminals.label, "web": web,
-                "terminal": [live_item(item, "terminal") for item in terminal], "auto": auto}
+                "terminal": [live_item(item, "terminal") for item in terminal], "auto": auto,
+                "history_counts": counts}
 
     def _web_item(self, ai: str, sid: str, created_at: float, by_key: dict[tuple[str, str], dict[str, Any]],
                   names: dict[tuple[str, str], str]) -> dict[str, Any]:

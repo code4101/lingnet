@@ -81,6 +81,7 @@ def test_groups_are_exclusive_with_priority(client, local):
     assert view["terminal_label"] == "iTerm2"
     assert ids(view["terminal"]) == ["both"] and ids(view["web"]) == ["web-auto", "web-only"]
     assert ids(view["auto"]) == ["auto-only"]
+    assert view["history_counts"]["claude-code"] == 2  # 历史条目数不用打开历史：old、newer
     term, auto = view["terminal"][0], view["auto"][0]
     assert (term["group"], term["status"], term["control"], term["pid"]) == ("terminal", "busy", True, ME)
     assert (auto["control"], auto["pid"], auto["status"]) == (False, 1, "idle")
