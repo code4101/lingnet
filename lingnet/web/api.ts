@@ -339,6 +339,12 @@ export function createApi(binding: LingnetHostBinding) {
       for (const file of files) form.append('files', file, file.name || 'pasted.png')
       return data(http.post<Attachment[]>(`${ADMIN}/chat/uploads`, form, { timeout: 120_000 }))
     },
+    /** 对话里发过的附件原件（预览、重新下载），带登录头取回。 */
+    async chatUploadBlob(path: string) {
+      const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/chat/uploads/file?path=${encodeURIComponent(path)}`, { headers: binding.authHeaders() })
+      if (!response.ok) throw new Error(response.status === 404 ? '附件不存在或已清理' : `取回附件失败：HTTP ${response.status}`)
+      return response.blob()
+    },
     steerRun: (ai: string, runId: string, prompt: string, attachments: Attachment[] = []) =>
       data(http.post<{ ok: boolean }>(`${ADMIN}/chat/${ai}/runs/${runId}/messages`, { prompt, attachments })),
     interruptRun: (ai: string, runId: string) => http.post(`${ADMIN}/chat/${ai}/runs/${runId}/interrupt`),

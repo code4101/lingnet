@@ -1,5 +1,5 @@
 import type { ChatItem } from '../api'
-import type { DisplayItem } from './display'
+import { splitFileNote, type DisplayItem } from './display'
 import { formatDuration } from './time'
 
 /** 消息流的折叠规则：本机对话与终端镜像共用。 */
@@ -96,8 +96,12 @@ export function pushImage(items: DisplayItem[], src: string, nextKey: () => stri
   items.push({ key: nextKey(), kind: 'image', src })
 }
 
-/** 提问文字收下紧挨在它前面、还没归属的图片。 */
+/** 提问文字收下紧挨在它前面、还没归属的图片；文末的文件附件清单拆成 files。 */
 export function pushUser(items: DisplayItem[], user: UserItem) {
+  if (!user.files) {
+    const { text, files } = splitFileNote(user.text)
+    if (files.length) user = { ...user, text, files }
+  }
   const images: string[] = []
   for (let last = items[items.length - 1]; last?.kind === 'image'; last = items[items.length - 1]) {
     images.unshift(last.src)

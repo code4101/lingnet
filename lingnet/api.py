@@ -10,6 +10,7 @@ import asyncio
 import json
 import shutil
 import time
+from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
@@ -791,6 +792,15 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             except ChatError as exc:
                 raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
         return saved
+
+    @router.get("/chat/uploads/file")
+    def chat_upload_file(path: str):
+        """取回对话里发过的附件（页面预览、重新下载），只认本节点上传目录里的文件。"""
+        root = next(iter(chats.values())).uploads_dir().resolve()
+        target = Path(path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "附件不存在或已清理")
+        return FileResponse(target, filename=target.name.split("-", 1)[-1])
 
     @router.get("/chat/{ai}/sessions")
     def chat_sessions(ai: str, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):

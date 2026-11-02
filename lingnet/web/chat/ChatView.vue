@@ -409,9 +409,9 @@ function echoSent(text: string, ready: Pending[], note?: string) {
   sender.value?.clear()
   draft.value = false
   const images = ready.flatMap(p => p.kind === 'image' && p.preview ? [p.preview] : [])
-  const files = ready.filter(p => p.kind === 'file').map(p => `📎 ${p.name}`)
+  const files = ready.flatMap(p => p.kind === 'file' && p.uploaded ? [{ path: p.uploaded.path, name: p.uploaded.name, size: p.uploaded.size }] : [])
   if (text || files.length || images.length) {
-    items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity, images })
+    items.value.push({ key: nextKey(), kind: 'user', text, ts: lastActivity, images, files })
   }
   // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
   pending.value = []

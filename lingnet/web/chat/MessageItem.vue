@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Bubble } from 'vue-element-plus-x'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import './markdown.css'
 
-import type { DisplayItem } from './display'
+import { errorMessage, formatSize, useApi } from '../api'
+import type { DisplayItem, FileRef } from './display'
 import FeedbackBar from './FeedbackBar.vue'
 import { useFeedback } from './feedback'
 import ThinkingBlock from './ThinkingBlock.vue'
@@ -18,11 +20,12 @@ const props = defineProps<{ item: DisplayItem; turnEnd?: boolean; running?: bool
 const feedback = useFeedback()
 const mid = computed(() => feedback && (props.item.kind === 'user' || props.item.kind === 'text') ? props.item.mid : undefined)
 
-/** 提问的文字和图片是一条消息：文中 [Image #n] 是图片的入口，桌面悬停预览，点一下在气泡里展开、再点收起（手机没有悬停，只靠点）。 */
+/** 提问的文字、图片和文件是一条消息：图片直接显示缩略图，点开看大图（可缩放、下载）；文中 [Image #n] 悬停预览、点一下也打开大图。
+ *  文件显示成卡片，浏览器能直接看的（图片、PDF、文本）点开在新标签预览，其余点开即下载；右侧按钮总是下载原件。 */
 const user = computed(() => {
   const item = props.item
-  if (item.kind === 'user') return { text: item.text, images: item.images ?? [] }
-  return item.kind === 'image' ? { text: '', images: [item.src] } : undefined
+  if (item.kind === 'user') return { text: item.text, images: item.images ?? [], files: item.files ?? [] }
+  return item.kind === 'image' ? { text: '', images: [item.src], files: [] as FileRef[] } : undefined
 })
 type Piece = { text: string } | { image: number; label: string }
 const pieces = computed<Piece[]>(() => {
@@ -34,15 +37,46 @@ const pieces = computed<Piece[]>(() => {
     if (/^\[Image #\d+\]$/.test(part) && used < images.length) pieces.push({ image: used++, label: part })
     else if (part) pieces.push({ text: part })
   }
-  // 文中没写标签的图片（网页上直接发的）排在开头。
-  const rest: Piece[] = images.slice(used).map((_, k) => ({ image: used + k, label: `[Image #${used + k + 1}]` }))
-  return rest.length && pieces.length ? [...rest, { text: ' ' }, ...pieces] : [...rest, ...pieces]
+  return pieces
 })
-const open = ref<number[]>([])
-const toggle = (i: number) => {
-  open.value = open.value.includes(i) ? open.value.filter(n => n !== i) : [...open.value, i].sort((a, b) => a - b)
-}
 const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
+
+const viewing = ref(-1)
+const viewIndex = ref(0)
+function view(i: number) { viewing.value = i; viewIndex.value = i }
+function save(href: string, name: string) {
+  Object.assign(document.createElement('a'), { href, download: name }).click()
+}
+function saveImage(i: number) {
+  const src = user.value?.images[i]
+  if (!src) return
+  const ext = /^data:image\/(\w+)/.exec(src)?.[1]?.replace('jpeg', 'jpg') ?? 'png'
+  save(src, `image-${i + 1}.${ext}`)
+}
+
+// 浏览器能安全直接打开的类型；html、svg 等会执行脚本的一律当纯文本看。
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i
+const TEXT_EXT = /\.(txt|md|markdown|json|jsonl|csv|tsv|log|py|js|mjs|ts|vue|ya?ml|toml|ini|cfg|conf|sh|bat|ps1|xml|html?|svg|sql|go|rs|java|kt|c|cc|cpp|h|hpp|css|scss|diff|patch)$/i
+const previewType = (name: string) =>
+  /\.pdf$/i.test(name) ? 'application/pdf'
+    : IMAGE_EXT.test(name) ? '' // 保留原类型
+      : TEXT_EXT.test(name) ? 'text/plain;charset=utf-8' : undefined
+const api = useApi()
+async function openFile(file: FileRef, download = false) {
+  const type = download ? undefined : previewType(file.name)
+  // 新标签要在点击当下打开，等取回文件再填地址，不会被拦截弹窗。
+  const tab = type === undefined ? null : window.open('', '_blank')
+  try {
+    const blob = await api.chatUploadBlob(file.path)
+    const url = URL.createObjectURL(type ? new Blob([blob], { type }) : blob)
+    if (tab) tab.location.href = url
+    else save(url, file.name)
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  } catch (error) {
+    tab?.close()
+    ElMessage.error(errorMessage(error))
+  }
+}
 
 const meta = computed(() => {
   const item = props.item
@@ -55,31 +89,42 @@ const meta = computed(() => {
   <div v-if="user" class="msg user-msg">
     <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
       <template #content>
-        <div class="user-text">
+        <div v-if="user.text" class="user-text">
           <template v-for="(piece, n) in pieces" :key="n">
             <el-popover
-              v-if="'image' in piece" :disabled="!canHover || open.includes(piece.image)"
+              v-if="'image' in piece" :disabled="!canHover"
               trigger="hover" placement="top" width="auto" :show-after="150" :persistent="false"
               :popper-style="{ padding: '3px' }"
             >
               <template #reference>
-                <button type="button" class="image-tag" :class="{ open: open.includes(piece.image) }" @click="toggle(piece.image)">
-                  {{ piece.label }}
-                </button>
+                <button type="button" class="image-tag" @click="view(piece.image)">{{ piece.label }}</button>
               </template>
               <img :src="user.images[piece.image]" alt="" class="peek" />
             </el-popover>
             <template v-else>{{ piece.text }}</template>
           </template>
         </div>
-        <div v-if="open.length" class="opened">
-          <el-image
-            v-for="i in open" :key="i" :src="user.images[i]" :preview-src-list="user.images" :initial-index="i"
-            fit="contain" class="opened-image" preview-teleported hide-on-click-modal
-          />
+        <div v-if="user.images.length" class="thumbs">
+          <img v-for="(src, i) in user.images" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
+        </div>
+        <div v-if="user.files.length" class="files">
+          <div v-for="file in user.files" :key="file.path" class="file-card">
+            <button type="button" class="file-open" :title="previewType(file.name) !== undefined ? '预览' : '下载'" @click="openFile(file)">
+              <span class="file-icon">📄</span>
+              <span class="file-name">{{ file.name }}</span>
+              <span class="file-size">{{ formatSize(file.size) }}</span>
+            </button>
+            <button type="button" class="file-save" title="下载" @click="openFile(file, true)">⤓</button>
+          </div>
         </div>
       </template>
     </Bubble>
+    <el-image-viewer
+      v-if="viewing >= 0" :url-list="user.images" :initial-index="viewing" teleported hide-on-click-modal
+      @switch="(i: number) => (viewIndex = i)" @close="viewing = -1"
+    >
+      <button type="button" class="viewer-save" title="下载" @click="saveImage(viewIndex)">⤓</button>
+    </el-image-viewer>
     <div class="foot end">
       <FeedbackBar v-if="mid" :mid="mid" align="end" />
       <span class="meta">{{ meta }}</span>
@@ -105,10 +150,24 @@ const meta = computed(() => {
   display: inline; padding: 0 4px; margin: 0 1px; border: none; border-radius: 4px; font: inherit;
   color: #409eff; background: rgba(64, 158, 255, .1); cursor: pointer;
 }
-.image-tag:hover, .image-tag.open { background: rgba(64, 158, 255, .2); }
+.image-tag:hover { background: rgba(64, 158, 255, .2); }
 .peek { display: block; max-width: min(480px, 70vw); max-height: 360px; border-radius: 3px; }
-.opened { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.opened-image { max-width: 100%; max-height: 360px; border-radius: 6px; cursor: zoom-in; }
+.thumbs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.user-text + .thumbs, .user-text + .files, .thumbs + .files { margin-top: 8px; }
+.thumb { display: block; max-width: min(240px, 100%); max-height: 160px; border-radius: 6px; cursor: zoom-in; background: #fff; }
+.files { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.file-card { display: flex; align-items: stretch; max-width: 100%; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; overflow: hidden; }
+.file-card button { border: 0; background: transparent; font: inherit; color: #303133; cursor: pointer; }
+.file-card button:hover { background: #f0f5ff; color: #409eff; }
+.file-open { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 8px; }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { flex: none; font-size: 12px; color: #909399; }
+.file-save { flex: none; padding: 0 8px; border-left: 1px solid #ebeef5 !important; font-size: 15px; }
+.viewer-save {
+  position: absolute; z-index: 1; top: 40px; right: 96px; width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: #606266; color: #fff; font-size: 22px; cursor: pointer; opacity: .8;
+}
+.viewer-save:hover { opacity: 1; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
 /* 渲染器把四周 16px 内边距写死在行内样式里，正文会比工具行、思考行缩进一截；去掉，并去掉首尾段落的外边距。 */

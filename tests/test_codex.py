@@ -151,3 +151,8 @@ def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
     bad = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "看看", "attachments": [{"path": str(outside)}]})
     assert bad.status_code == 409 and "附件不存在" in bad.json()["detail"]
     assert client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": " "}).status_code == 409
+    # 发过的附件可以取回预览、重新下载；上传目录外的路径一律 404。
+    got = client.get("/api/lingnet/admin/chat/uploads/file", headers=ADMIN, params={"path": text["path"]})
+    assert got.status_code == 200 and got.content == "你好".encode() and "a_b.txt" in got.headers["content-disposition"]
+    assert client.get("/api/lingnet/admin/chat/uploads/file", headers=ADMIN, params={"path": str(outside)}).status_code == 404
+    assert client.get("/api/lingnet/admin/chat/uploads/file", params={"path": text["path"]}).status_code == 403
