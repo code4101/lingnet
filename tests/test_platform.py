@@ -18,6 +18,18 @@ def test_windows_npm_shim_runs_script_with_node(tmp_path):
     assert command == [str(tmp_path / "node.exe"), str(script), "exec", "-c", 'a="x y"']
 
 
+def test_windows_unwraps_shim_pointing_to_native_exe(tmp_path):
+    exe = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    shim = tmp_path / "claude.CMD"
+    shim.write_text('CALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n')
+    assert WindowsPlatform().unwrap_exe_shim(str(shim)) == str(exe)
+    other = tmp_path / "other.cmd"
+    other.write_text("@echo hi\r\n")
+    assert WindowsPlatform().unwrap_exe_shim(str(other)) == str(other)
+
+
 def test_windows_leaves_exe_and_unknown_shims(tmp_path):
     shim = tmp_path / "other.cmd"
     shim.write_text("@echo hi\r\n")

@@ -202,7 +202,22 @@ class WindowsPlatform(Platform):
 
     def find_executable(self, name: str) -> str | None:
         candidates = (d / f"{name}{ext}" for d in self.search_dirs() for ext in self.EXTENSIONS)
-        return shutil.which(name) or next((str(p) for p in candidates if p.is_file()), None)
+        found = shutil.which(name) or next((str(p) for p in candidates if p.is_file()), None)
+        return self.unwrap_exe_shim(found) if found else None
+
+    #: npm 包装直接指向原生程序："%dp0%\node_modules\...\claude.exe"
+    NPM_SHIM_EXE = re.compile(r'"%~?dp0%?\\?([^"%]+?\.exe)"', re.IGNORECASE)
+
+    def unwrap_exe_shim(self, path: str) -> str:
+        """.cmd 包装若只是转调原生 .exe，就返回那个 .exe（claude-agent-sdk 拒绝经 cmd.exe 启动）。"""
+        if not path.lower().endswith((".cmd", ".bat")):
+            return path
+        try:
+            match = self.NPM_SHIM_EXE.search(Path(path).read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            return path
+        target = Path(path).parent.joinpath(*match.group(1).split("\\")) if match else None
+        return str(target) if target and target.is_file() else path
 
     def notify(self, title: str, body: str) -> None:
         return None
