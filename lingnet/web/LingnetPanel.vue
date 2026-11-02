@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, type PropType } from 'vue'
+import { computed, provide, ref, type PropType } from 'vue'
 
 import { API_KEY, createApi, type HttpClient } from './api'
-import ChatHub from './chat/ChatHub.vue'
 import CollabPanel from './CollabPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
 import MemoryPanel from './MemoryPanel.vue'
 import NodePanel from './NodePanel.vue'
 import SkillsPanel from './SkillsPanel.vue'
-import TerminalPanel from './TerminalPanel.vue'
+import SessionsPanel from './SessionsPanel.vue'
 
 /** 灵网页面：宿主传入自己的 http 客户端与鉴权头即可嵌入。 */
 // axios 实例本身是函数，运行时类型要同时允许 Function。
@@ -20,23 +19,11 @@ const props = defineProps({
 })
 const api = createApi(props)
 provide(API_KEY, api)
-const terminalHint = ref('')
-// 页签名标明本机终端版本，和其他设备的终端实现区分开。
-const terminalLabel = ref('终端')
-onMounted(async () => {
-  try {
-    const node = await api.getNode()
-    terminalLabel.value = `终端（${node.config.terminal_mode === 'iterm2' ? 'iTerm2版' : '普通版'}）`
-    terminalHint.value = node.config.terminal_mode === 'iterm2' ? '接管 iTerm2 里运行的 Claude Code 会话' : '本机运行的 Claude Code 会话'
-  } catch (error) { console.warn('读取设备终端版本失败', error) }
-})
-
-type Tab = 'chat' | 'terminal' | 'skills' | 'memory' | 'feedback' | 'collab' | 'messages' | 'node'
+type Tab = 'sessions' | 'skills' | 'memory' | 'feedback' | 'collab' | 'messages' | 'node'
 /** 三组：和本机 AI 对话、调教本机 AI、跟其他设备打交道。 */
 const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
-    { key: 'chat', label: '对话', hint: '在网页里直接和本机 Claude Code / Codex 对话' },
-    { key: 'terminal', label: terminalLabel.value, hint: terminalHint.value },
+    { key: 'sessions', label: '会话', hint: '本机 Claude Code / Codex 会话：网页、终端、自动、历史四组' },
   ],
   [
     { key: 'skills', label: '技能', hint: '本机 AI 装的 skill，可开关、查看、编辑' },
@@ -53,10 +40,12 @@ const KEYS = new Set<string>(GROUPS.value.flat().map(t => t.key))
 const TAB_KEY = 'lingnet:tab'
 /** 当前页签记在地址的 #，可收藏、可新标签打开；没有时用上次看的。 */
 function readTab(): Tab {
-  const hash = window.location.hash.slice(1)
+  // #sessions/<ai>/<id> 带着选中的会话；旧地址 #chat、#terminal 落到「会话」。
+  const hash = window.location.hash.slice(1).split('/')[0]!
+  if (hash === 'chat' || hash === 'terminal') return 'sessions'
   if (KEYS.has(hash)) return hash as Tab
   try { const saved = localStorage.getItem(TAB_KEY); if (saved && KEYS.has(saved)) return saved as Tab } catch { /* 隐私模式 */ }
-  return 'chat'
+  return 'sessions'
 }
 const tab = ref<Tab>(readTab())
 const visited = ref(new Set<Tab>([tab.value]))
@@ -65,7 +54,8 @@ function select(next: Tab) {
   tab.value = next
   visited.value.add(next)
   // 保留路由器写在 history.state 里的状态，只换地址的 #。
-  history.replaceState(history.state, '', `#${next}`)
+  // 已在这个页签的子地址（如 #sessions/<ai>/<id>）时不覆盖。
+  if (window.location.hash.slice(1).split('/')[0] !== next) history.replaceState(history.state, '', `#${next}`)
   try { localStorage.setItem(TAB_KEY, next) } catch { /* 隐私模式下忽略 */ }
 }
 
@@ -90,8 +80,7 @@ function onTab(event: MouseEvent, next: Tab) {
     </nav>
     <div class="body">
       <!-- 切换标签时保留各页状态（对话流、轮询），首次打开才挂载。 -->
-      <ChatHub v-if="visited.has('chat')" v-show="tab === 'chat'" />
-      <TerminalPanel v-if="visited.has('terminal')" v-show="tab === 'terminal'" />
+      <SessionsPanel v-if="visited.has('sessions')" v-show="tab === 'sessions'" />
       <SkillsPanel v-if="visited.has('skills')" v-show="tab === 'skills'" />
       <MemoryPanel v-if="visited.has('memory')" v-show="tab === 'memory'" />
       <FeedbackPanel v-if="visited.has('feedback')" v-show="tab === 'feedback'" />

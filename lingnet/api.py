@@ -699,8 +699,9 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         return sessions.overview()
 
     @router.get("/sessions/history")
-    def session_history(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=200), q: str = ""):
-        return sessions.history(offset, limit, q)
+    def session_history(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=200), q: str = "",
+                        ai: str = Query("", description="逗号分隔的 AI id，空为全部")):
+        return sessions.history(offset, limit, q, [x for x in ai.split(",") if x])
 
     @router.put("/sessions/web-order")
     def order_web_sessions(payload: WebOrder):

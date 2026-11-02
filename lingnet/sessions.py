@@ -154,12 +154,15 @@ class Sessions:
         keys |= {(row["ai"], row["session_id"]) for row in self.store.web_sessions()}
         return keys
 
-    def history(self, offset: int = 0, limit: int = 30, q: str = "") -> dict[str, Any]:
-        """历史组：按 updated_at 倒序分页；q 按名称 / 工作目录 / id 子串过滤（不区分大小写）。"""
+    def history(self, offset: int = 0, limit: int = 30, q: str = "", ais: list[str] | None = None) -> dict[str, Any]:
+        """历史组：按 updated_at 倒序分页；q 按名称 / 工作目录 / id 子串过滤（不区分大小写）；
+        ais 只列这些 AI 的会话（页面上 CC / CX 开关），空表示全部。"""
         entries, _ = self._entries()
         active = self._active_keys()
         names = self.store.session_names()
         entries = [entry for entry in entries if (entry["ai"], entry["id"]) not in active]
+        if ais:
+            entries = [entry for entry in entries if entry["ai"] in ais]
         needle = q.strip().lower()
         if needle:
             def hit(entry: dict[str, Any]) -> bool:

@@ -1,0 +1,355 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+import { errorMessage, useApi, type ChatInfo, type Session, type SessionGroup } from './api'
+import ChatView from './chat/ChatView.vue'
+import { formatStamp } from './chat/time'
+import TerminalView from './TerminalView.vue'
+
+/** 「会话」：本机 AI 会话分网页 / 终端 / 自动 / 历史四组，一个会话只在一组里，最终都归入历史。
+ *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。 */
+const api = useApi()
+const AI_KEY = 'lingnet:sessions:ai'
+
+const backends = ref<ChatInfo[]>([])
+const terminalLabel = ref('')
+const live = ref<Record<'web' | 'terminal' | 'auto', Session[]>>({ web: [], terminal: [], auto: [] })
+const historyList = ref<Session[]>([])
+const historyMore = ref(true)
+const historyLoading = ref(false)
+const query = ref('')
+/** 历史按来源开关：CC、CX 各一个，默认只看 CC；记住选择。 */
+const AI_SHORT: Record<string, string> = { 'claude-code': 'CC', codex: 'CX' }
+const HISTORY_AIS_KEY = 'lingnet:sessions:history-ais'
+const historyAis = ref<string[]>((() => {
+  try { const saved = JSON.parse(localStorage.getItem(HISTORY_AIS_KEY) || 'null'); if (Array.isArray(saved)) return saved } catch { /* 忽略 */ }
+  return ['claude-code']
+})())
+function toggleAi(ai: string) {
+  const next = historyAis.value.includes(ai) ? historyAis.value.filter(a => a !== ai) : [...historyAis.value, ai]
+  historyAis.value = next
+  try { localStorage.setItem(HISTORY_AIS_KEY, JSON.stringify(next)) } catch { /* 隐私模式 */ }
+  void loadHistory(true)
+}
+
+function readStorage(key: string) { try { return localStorage.getItem(key) || '' } catch { return '' } }
+function writeStorage(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* 隐私模式 */ } }
+
+/** 当前选中：会话（ai+id）；id 为空表示在某个 AI 下写新会话。 */
+const selected = ref<{ ai: string; id: string }>(parseHash())
+const newAi = ref(readStorage(AI_KEY))
+
+function parseHash() {
+  const [, ai = '', id = ''] = decodeURIComponent(window.location.hash.slice(1)).split('/')
+  return { ai, id }
+}
+function hrefOf(s: { ai: string; id: string }) { return `#sessions/${s.ai}/${encodeURIComponent(s.id)}` }
+function select(next: { ai: string; id: string }) {
+  selected.value = next
+  window.history.replaceState(window.history.state, '', next.id ? hrefOf(next) : '#sessions')
+}
+
+const all = computed(() => [...live.value.web, ...live.value.terminal, ...live.value.auto, ...historyList.value])
+const current = computed(() => selected.value.id
+  ? all.value.find(s => s.ai === selected.value.ai && s.id === selected.value.id) ?? null : null)
+const currentInfo = computed(() => backends.value.find(b => b.id === (current.value?.ai || selected.value.ai || newAi.value))
+  ?? backends.value[0])
+/** 右侧用哪种视图：终端、自动组镜像进程；其余（网页、历史、新会话、还没刷新到列表里的）都走本机对话。 */
+const mirror = computed(() => current.value && (current.value.group === 'terminal' || current.value.group === 'auto'))
+
+// ---------- 分组 ----------
+
+type Key = SessionGroup
+const opened = ref(new Set<Key>(['web', 'terminal']))
+const groups = computed(() => {
+  const list: { key: Key; label: string; items: Session[] }[] = [
+    { key: 'web', label: '网页', items: live.value.web },
+    ...(terminalLabel.value ? [{ key: 'terminal' as Key, label: terminalLabel.value, items: live.value.terminal }] : []),
+    { key: 'auto', label: '自动', items: live.value.auto },
+    { key: 'history', label: '历史', items: historyList.value },
+  ]
+  return list.map(g => ({ ...g, expanded: opened.value.has(g.key) || current.value?.group === g.key }))
+})
+function toggle(key: Key) {
+  const next = new Set(opened.value)
+  if (!next.delete(key)) { next.add(key); if (key === 'history' && !historyList.value.length) void loadHistory(true) }
+  opened.value = next
+}
+
+async function refresh() {
+  try {
+    const view = await api.sessions()
+    terminalLabel.value = view.terminal_label
+    live.value = { web: view.web, terminal: view.terminal, auto: view.auto }
+    // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。
+    if (selected.value.id && !current.value && historyList.value.length) void loadHistory(true)
+  } catch (error) { console.warn(errorMessage(error)) }
+}
+
+let historyTicket = 0
+async function loadHistory(reset = false) {
+  if (historyLoading.value && !reset) return
+  if (!reset && !historyMore.value) return
+  const ticket = ++historyTicket
+  // 两个都关掉就是空列表，不去请求（接口里空表示全部）。
+  if (!historyAis.value.length) { historyList.value = []; historyMore.value = false; return }
+  historyLoading.value = true
+  try {
+    const page = await api.sessionHistory(reset ? 0 : historyList.value.length, 30, query.value.trim(), historyAis.value)
+    if (ticket !== historyTicket) return
+    historyList.value = reset ? page.items : [...historyList.value, ...page.items.filter(s => !historyList.value.some(h => h.ai === s.ai && h.id === s.id))]
+    historyMore.value = page.has_more
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally { if (ticket === historyTicket) historyLoading.value = false }
+}
+let searchTimer = 0
+function onSearch() { clearTimeout(searchTimer); searchTimer = window.setTimeout(() => loadHistory(true), 250) }
+function onListScroll(event: Event) {
+  const el = event.target as HTMLElement
+  if (opened.value.has('history') && el.scrollHeight - el.scrollTop - el.clientHeight < 80) void loadHistory()
+}
+
+// ---------- 条目操作 ----------
+
+/** 普通点击就地切换；⌘/Ctrl/Shift/中键交给浏览器在新标签打开。 */
+function onPick(event: MouseEvent, s: Session) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  select({ ai: s.ai, id: s.id })
+}
+function startNew(ai?: string) {
+  if (ai) { newAi.value = ai; writeStorage(AI_KEY, ai) }
+  select({ ai: newAi.value || backends.value[0]?.id || '', id: '' })
+}
+/** 新会话拿到 id、或一轮开始结束：刷新列表并选中它。 */
+async function onSession(id: string) {
+  const ai = currentInfo.value?.id || ''
+  select({ ai, id })
+  await refresh()
+}
+
+async function action(command: string, s: Session) {
+  if (command === 'copy-id' || command === 'copy-cwd') {
+    try {
+      await navigator.clipboard.writeText(command === 'copy-id' ? s.id : s.cwd)
+      ElMessage.success(command === 'copy-id' ? '已复制会话 ID' : '已复制工作目录')
+    } catch { ElMessage.error('复制失败，请检查浏览器剪贴板权限') }
+  } else if (command === 'rename') void startRename(s)
+  else if (command === 'close') {
+    try {
+      await api.closeSession(s.ai, s.id)
+      await refresh()
+      if (opened.value.has('history') || historyList.value.length) await loadHistory(true)
+    } catch (error) { ElMessage.error(errorMessage(error)) }
+  }
+}
+
+const renaming = ref('')
+const renameDraft = ref('')
+const renameInput = ref<HTMLInputElement>()
+const keyOf = (s: Session) => `${s.ai}/${s.id}`
+async function startRename(s: Session) {
+  renaming.value = keyOf(s)
+  renameDraft.value = s.name
+  await nextTick()
+  renameInput.value?.focus()
+  renameInput.value?.select()
+}
+function onRenameKey(event: KeyboardEvent, s: Session) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') { event.preventDefault(); void saveName(s) }
+  else if (event.key === 'Escape') { event.preventDefault(); renaming.value = '' }
+}
+async function saveName(s: Session) {
+  if (renaming.value !== keyOf(s)) return
+  const name = renameDraft.value.trim()
+  renaming.value = ''
+  if (!name || name === s.name) return
+  try {
+    const result = await api.renameSession(s.ai, s.id, name)
+    s.name = result.name
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+/** 网页组拖动排序。 */
+const dragging = ref('')
+function onDragStart(s: Session) { dragging.value = keyOf(s) }
+function onDrop(target: Session) {
+  const from = live.value.web.findIndex(s => keyOf(s) === dragging.value)
+  const to = live.value.web.findIndex(s => keyOf(s) === keyOf(target))
+  dragging.value = ''
+  if (from < 0 || to < 0 || from === to) return
+  const list = [...live.value.web]
+  list.splice(to, 0, ...list.splice(from, 1))
+  live.value = { ...live.value, web: list }
+  api.orderWebSessions(list.map(s => s.id)).catch(error => ElMessage.error(errorMessage(error)))
+}
+
+const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
+const title = (s: Session) => s.name || s.id.slice(0, 8)
+const aiMark = (s: Session) => s.ai === 'codex' ? 'CX' : ''
+
+/** 手机下拉：value 用 ai/id。 */
+const mobileValue = computed(() => selected.value.id ? `${selected.value.ai}/${selected.value.id}` : '')
+function onMobilePick(value: string) {
+  const [ai = '', ...rest] = value.split('/')
+  select({ ai, id: rest.join('/') })
+}
+
+const narrow = ref(false)
+let media: MediaQueryList | undefined
+const syncNarrow = () => { narrow.value = !!media?.matches }
+let timer = 0
+function onHash() {
+  const next = parseHash()
+  if (window.location.hash.startsWith('#sessions')) selected.value = next
+}
+
+onMounted(async () => {
+  media = window.matchMedia('(max-width: 768px)')
+  syncNarrow()
+  media.addEventListener('change', syncNarrow)
+  window.addEventListener('hashchange', onHash)
+  try { backends.value = await api.chatBackends() } catch (error) { ElMessage.error(errorMessage(error)) }
+  if (!backends.value.some(b => b.id === newAi.value)) newAi.value = backends.value[0]?.id || ''
+  await refresh()
+  // 地址里选中的是历史会话：先把历史拉出来，列表里才找得到它。
+  if (selected.value.id && !current.value) await loadHistory(true)
+  if (!selected.value.ai) {
+    const first = live.value.web[0] ?? live.value.terminal[0]
+    if (first) select({ ai: first.ai, id: first.id })
+    else startNew()
+  }
+  timer = window.setInterval(refresh, 3000)
+})
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  media?.removeEventListener('change', syncNarrow)
+  window.removeEventListener('hashchange', onHash)
+})
+</script>
+
+<template>
+  <div class="sessions-panel" :class="{ narrow }">
+    <aside v-if="!narrow" class="side">
+      <div class="list" @scroll.passive="onListScroll">
+        <template v-for="g in groups" :key="g.key">
+          <div class="group-head" @click="toggle(g.key)">
+            {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
+            <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
+            <span v-if="g.key === 'web'" class="adds">
+              <button
+                v-for="b in backends" :key="b.id" class="add" :class="{ on: !selected.id && currentInfo?.id === b.id }"
+                :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click.stop="startNew(b.id)"
+              >+{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
+            </span>
+            <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
+          </div>
+          <template v-if="g.expanded">
+            <div v-if="g.key === 'history'" class="filter">
+              <button
+                v-for="b in backends" :key="b.id" class="chip" :class="{ on: historyAis.includes(b.id) }"
+                :title="b.label" @click="toggleAi(b.id)"
+              >{{ AI_SHORT[b.id] ?? b.label }}</button>
+              <input v-model="query" class="search" placeholder="搜索名称、目录" @input="onSearch">
+            </div>
+            <el-dropdown
+              v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" class="row-menu"
+              @command="(c: string) => action(c, s)"
+            >
+              <a
+                :href="hrefOf(s)" class="row"
+                :class="{ active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) }"
+                :title="[s.cwd, STATUS[s.status]].filter(Boolean).join('\n')"
+                :draggable="g.key === 'web'"
+                @click="onPick($event, s)" @dblclick.prevent="startRename(s)"
+                @dragstart="onDragStart(s)" @dragover.prevent @drop.prevent="onDrop(s)" @dragend="dragging = ''"
+              >
+                <span class="dot" :class="s.status" />
+                <input
+                  v-if="renaming === keyOf(s)" :ref="(el: unknown) => { renameInput = el as HTMLInputElement }"
+                  v-model="renameDraft" class="rename" maxlength="200"
+                  @click.prevent.stop @keydown="onRenameKey($event, s)" @blur="saveName(s)"
+                >
+                <span v-else class="name">{{ title(s) }}</span>
+                <span v-if="aiMark(s)" class="mark">{{ aiMark(s) }}</span>
+                <span v-if="g.key === 'history' || g.key === 'auto'" class="time">{{ formatStamp(s.updated_at) }}</span>
+              </a>
+              <template #dropdown>
+                <el-dropdown-menu class="sessions-context-menu">
+                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
+                  <el-dropdown-item command="copy-cwd" :disabled="!s.cwd">复制工作目录</el-dropdown-item>
+                  <el-dropdown-item v-if="g.key === 'web'" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <p v-if="g.key === 'history' && historyLoading" class="hint">加载中…</p>
+          </template>
+        </template>
+      </div>
+    </aside>
+
+    <section class="main">
+      <div v-if="narrow" class="picker">
+        <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
+          <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
+            <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
+              <span class="option"><span class="dot" :class="s.status" />{{ title(s) }}<span v-if="aiMark(s)" class="mark">{{ aiMark(s) }}</span></span>
+            </el-option>
+          </el-option-group>
+        </el-select>
+        <button class="new-icon" title="新会话" @click="startNew()">＋</button>
+      </div>
+      <TerminalView v-if="mirror && current" :session="current" />
+      <ChatView
+        v-else-if="currentInfo" :key="currentInfo.id" :info="currentInfo"
+        :session-id="selected.id || null" :run-id="current?.run_id ?? null"
+        @session="onSession" @changed="refresh"
+      />
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.sessions-panel { flex: 1; min-height: 0; display: flex; background: #fff; }
+.side { width: 230px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
+.list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+.group-head { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.group-head:hover { color: #606266; }
+.count { color: #c0c4cc; }
+.chevron { margin-left: auto; }
+.adds + .chevron { margin-left: 4px; }
+.adds { margin-left: auto; display: flex; gap: 2px; }
+.add { padding: 0 5px; border: 0; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
+.add:hover { background: #ecf5ff; color: #409eff; }
+.add.on { color: #409eff; }
+.add:disabled { color: #dcdfe6; cursor: default; background: none; }
+.filter { display: flex; align-items: center; gap: 4px; margin: 2px 0 4px; }
+.chip { flex: none; padding: 1px 6px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #c0c4cc; font: inherit; font-size: 11px; cursor: pointer; }
+.chip.on { border-color: #409eff; color: #409eff; background: #ecf5ff; }
+.search { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; font-size: 12px; outline: none; }
+.search:focus { border-color: #409eff; }
+.row-menu { display: block; }
+:global(.sessions-context-menu) { width: max-content; }
+.row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
+.row:hover { background: #f0f2f5; }
+.row.active { background: #e8f1fd; }
+.row.drop { outline: 1px dashed #c0c4cc; }
+.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
+.mark { flex: none; padding: 0 4px; border-radius: 3px; background: #f0f2f5; color: #909399; font-size: 10px; }
+.time { flex: none; color: #909399; font-variant-numeric: tabular-nums; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c0c4cc; }
+.dot.busy, .dot.shell { background: #e6a23c; animation: pulse 1.2s ease-in-out infinite; }
+.dot.waiting { background: #f56c6c; }
+.dot.idle { background: #67c23a; }
+.hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.main > :last-child { flex: 1; min-height: 0; }
+.picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }
+.picker-select { flex: 1; min-width: 0; }
+.new-icon { flex: none; width: 32px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font-size: 16px; cursor: pointer; }
+.option { display: flex; align-items: center; gap: 6px; }
+@keyframes pulse { 50% { opacity: .35 } }
+</style>

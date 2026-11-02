@@ -276,8 +276,8 @@ export function createApi(binding: LingnetHostBinding) {
 
     sessions: () => data(http.get<SessionsView>(`${ADMIN}/sessions`)),
     /** 历史组：按时间倒序分页，q 按名称/工作目录/id 过滤。 */
-    sessionHistory: (offset = 0, limit = 30, q = '') =>
-      data(http.get<{ items: Session[]; has_more: boolean }>(`${ADMIN}/sessions/history`, { params: { offset, limit, q } })),
+    sessionHistory: (offset = 0, limit = 30, q = '', ais: string[] = []) =>
+      data(http.get<{ items: Session[]; has_more: boolean }>(`${ADMIN}/sessions/history`, { params: { offset, limit, q, ai: ais.join(',') } })),
     /** 网页会话移入历史；运行中返回 409。 */
     closeSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/close`)),
     renameSession: (ai: string, id: string, name: string) =>
