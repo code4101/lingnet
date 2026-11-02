@@ -12,24 +12,26 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS terminal_deleted (
-    session_id TEXT PRIMARY KEY
-);
 CREATE TABLE IF NOT EXISTS terminal_requests (
     request_id TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL,
     status TEXT NOT NULL,
     result TEXT NOT NULL DEFAULT 'null'
 );
--- 灵网终端显示名按 CC 会话 id 保存；不改写 CC 自己管理的登记和记录文件。
-CREATE TABLE IF NOT EXISTS terminal_names (
-    session_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL
+-- 「会话」网页组：网页上新建或在历史里追问过、还没关闭的本机对话会话；position 是用户拖动的顺序。
+CREATE TABLE IF NOT EXISTS web_sessions (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    position REAL NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (ai, session_id)
 );
-CREATE TABLE IF NOT EXISTS terminal_sessions (
-    session_id TEXT PRIMARY KEY,
-    snapshot TEXT NOT NULL,
-    manual INTEGER NOT NULL DEFAULT 0
+-- 灵网显示名按 AI + 会话 id 保存，任何组都可改；不改写 CC / Codex 自己的记录文件。
+CREATE TABLE IF NOT EXISTS session_names (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (ai, session_id)
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -172,7 +174,6 @@ class Store:
             db.executescript(SCHEMA)
             # Keep old receipts readable; never guess the provider of an old thread.
             for table, fields in {
-                "terminal_sessions": {"manual": "INTEGER NOT NULL DEFAULT 0"},
                 "sessions": {"runtime_threads": "TEXT NOT NULL DEFAULT '{}'", "peer_ref": "TEXT NOT NULL DEFAULT ''"},
                 "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''",
                           "owner": "TEXT NOT NULL DEFAULT ''"},
@@ -182,6 +183,10 @@ class Store:
                 for name, declaration in fields.items():
                     if name not in existing:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+            # 旧版终端显示名（只有 CC 会话）并入按 AI 区分的显示名表；旧表留着不删，重复执行无副作用。
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='terminal_names'").fetchone():
+                db.execute("INSERT OR IGNORE INTO session_names(ai, session_id, name) "
+                           "SELECT 'claude-code', session_id, name FROM terminal_names")
 
     def _connect(self) -> sqlite3.Connection:
         # 轮次在后台线程执行，每次操作单独开连接。
@@ -212,45 +217,36 @@ class Store:
 
     # ---------- 会话 ----------
 
-    def terminal_names(self) -> dict[str, str]:
-        return {row['session_id']: row['name'] for row in self._all('SELECT session_id, name FROM terminal_names')}
+    def web_sessions(self) -> list[dict[str, Any]]:
+        """网页组，按用户拖动的顺序。"""
+        return self._all('SELECT ai, session_id, created_at FROM web_sessions ORDER BY position, created_at')
 
-    def remember_terminals(self, items: list[dict[str, Any]]) -> None:
-        """记录交互终端入口；CC 进程退出或登记被清理后仍可找回历史。"""
+    def add_web_session(self, ai: str, session_id: str) -> None:
+        """登记进网页组，排最后；已登记的不动顺序。"""
         with self._connect() as conn:
-            conn.executemany('INSERT INTO terminal_sessions(session_id, snapshot, manual) SELECT ?, ?, ? '
-                             'WHERE NOT EXISTS(SELECT 1 FROM terminal_deleted WHERE session_id=?) '
-                             'ON CONFLICT(session_id) DO UPDATE SET snapshot=excluded.snapshot, '
-                             'manual=MAX(terminal_sessions.manual, excluded.manual) '
-                             'WHERE snapshot != excluded.snapshot OR terminal_sessions.manual < excluded.manual',
-                             [(item['session_id'], json.dumps(item, ensure_ascii=False), int(bool(item.get('manual'))), item['session_id'])
-                              for item in items if item['session_id']])
+            conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at) '
+                         'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM web_sessions', (ai, session_id, time.time()))
 
-    def terminal_sessions(self) -> list[dict[str, Any]]:
-        return [json.loads(row['snapshot']) for row in self._all('SELECT snapshot FROM terminal_sessions')]
-
-    def remember_manual_terminal(self, item: dict[str, Any]) -> None:
-        """用户新建入口先于启动落盘；人工会话没有过期/自动清理策略。
-
-        后续进程扫描只更新 snapshot，不能覆盖 manual 标记或删除这一行。
-        """
+    def remove_web_session(self, ai: str, session_id: str) -> None:
         with self._connect() as conn:
-            conn.execute('INSERT INTO terminal_sessions(session_id, snapshot, manual) VALUES (?, ?, 1) '
-                         'ON CONFLICT(session_id) DO UPDATE SET snapshot=excluded.snapshot, manual=1',
-                         (item['session_id'], json.dumps(item, ensure_ascii=False)))
+            conn.execute('DELETE FROM web_sessions WHERE ai=? AND session_id=?', (ai, session_id))
 
-    def manual_terminal_ids(self) -> set[str]:
-        return {row['session_id'] for row in self._all('SELECT session_id FROM terminal_sessions WHERE manual=1')}
-
-    def deleted_terminal_ids(self) -> set[str]:
-        return {row['session_id'] for row in self._all('SELECT session_id FROM terminal_deleted')}
-
-    def delete_terminal_entry(self, session_id: str) -> None:
-        """用户显式移除列表入口，保留 CC 进程和原始记录；墓碑阻止扫描重新添加。"""
+    def order_web_sessions(self, ids: list[str]) -> None:
+        """按给出的会话 id 重排网页组；没列出的保持原相对顺序排在后面。"""
+        rank = {sid: index for index, sid in enumerate(dict.fromkeys(ids))}
+        rows = self.web_sessions()
+        rows.sort(key=lambda row: rank.get(row['session_id'], len(rank)))
         with self._connect() as conn:
-            conn.execute('INSERT OR IGNORE INTO terminal_deleted(session_id) VALUES (?)', (session_id,))
-            conn.execute('DELETE FROM terminal_sessions WHERE session_id=?', (session_id,))
-            conn.execute('DELETE FROM terminal_names WHERE session_id=?', (session_id,))
+            conn.executemany('UPDATE web_sessions SET position=? WHERE ai=? AND session_id=?',
+                             [(index + 1, row['ai'], row['session_id']) for index, row in enumerate(rows)])
+
+    def session_names(self) -> dict[tuple[str, str], str]:
+        return {(row['ai'], row['session_id']): row['name'] for row in self._all('SELECT ai, session_id, name FROM session_names')}
+
+    def rename_session(self, ai: str, session_id: str, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute('INSERT INTO session_names(ai, session_id, name) VALUES (?, ?, ?) '
+                         'ON CONFLICT(ai, session_id) DO UPDATE SET name=excluded.name', (ai, session_id, name))
 
     def claim_terminal_request(self, request_id: str, fingerprint: str) -> dict[str, Any]:
         """原子认领一次提交；先落盘再写终端，重启/超时不能重放不确定的按键。"""
@@ -269,11 +265,6 @@ class Store:
         with self._connect() as conn:
             conn.execute('UPDATE terminal_requests SET status=?, result=? WHERE request_id=?',
                          (status, json.dumps(result, ensure_ascii=False), request_id))
-
-    def rename_terminal(self, session_id: str, name: str) -> None:
-        with self._connect() as conn:
-            conn.execute('INSERT INTO terminal_names(session_id, name) VALUES (?, ?) '
-                         'ON CONFLICT(session_id) DO UPDATE SET name=excluded.name', (session_id, name))
 
     def create_session(self, **fields: Any) -> dict[str, Any]:
         now = time.time()

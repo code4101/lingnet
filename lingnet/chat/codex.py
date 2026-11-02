@@ -278,6 +278,33 @@ class CodexChat(ChatBackend):
                     break
         return cwd, first
 
+    def __init__(self, node: Any):
+        super().__init__(node)
+        #: 会话文件 → (修改时间, 工作目录, 首句)；文件没变就不重读
+        self._peeks: dict[Path, tuple[float, str, str]] = {}
+
+    def index(self) -> list[dict[str, Any]]:
+        # 只按文件修改时间排序；名称、工作目录要读文件开头，留给 fill 按需补
+        names = self._names()
+        return [{"id": session_id, "updated_at": int(path.stat().st_mtime * 1000), "name": names.get(session_id) or None,
+                 "cwd": None, "path": path} for session_id, path in self._files().items()]
+
+    def fill(self, entry: dict[str, Any]) -> dict[str, Any]:
+        if entry.get("cwd") is None:
+            path: Path = entry["path"]
+            try:
+                mtime = path.stat().st_mtime
+                cached = self._peeks.get(path)
+                if not cached or cached[0] != mtime:
+                    cached = (mtime, *self._peek(path))
+                    self._peeks[path] = cached
+                cwd, first = cached[1], cached[2]
+            except OSError:
+                cwd, first = "", ""
+            entry["cwd"] = cwd
+            entry["name"] = entry.get("name") or first[:80] or entry["id"]
+        return entry
+
     def session_cwd(self, session_id: str | None) -> str:
         """续接时回到会话原来的工作目录（桌面应用的会话各有各的目录），新会话用节点的工作目录。"""
         path = self._files().get(session_id or "")

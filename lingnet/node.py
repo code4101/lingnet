@@ -27,6 +27,7 @@ from lingnet.runtime import RUNTIMES, RunRequest, Runtime, create_runtime
 from lingnet.runtime.base import Steering
 from lingnet.skills import Skills
 from lingnet.store import Store, owner_alive
+from lingnet.sessions import Sessions
 from lingnet.terminals import Terminals
 
 PROTOCOL_VERSION = "v1"
@@ -80,8 +81,6 @@ class Node:
         self.dir = Path(host.lingnet_dir())
         self.dir.mkdir(parents=True, exist_ok=True)
         self.config_store = ConfigStore(self.dir, host.node_defaults(), node_id=host.node_id())
-        # 版本由设备部署绑定，不是用户可切换的会话/节点偏好。
-        self.terminal_mode = self.config_store.defaults['terminal_mode']
         self.store = Store(self.dir / "lingnet.db")
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -96,7 +95,11 @@ class Node:
         self.messenger = Messenger(self.store, self.config_store, self.dir, identity=self.requester,
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
-        self.terminals = Terminals(store=self.store, config=self.config, mode=self.terminal_mode)
+        self.terminals = Terminals(store=self.store)
+        # 本机对话（Claude Code、Codex……）与「会话」分组汇总
+        from lingnet.chat import create_chats
+        self.chats = create_chats(self)
+        self.sessions = Sessions(self.terminals, self.chats, self.store)
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
         self.memories = Memories(projects=projects)
@@ -105,19 +108,12 @@ class Node:
     # ---------- 配置与身份 ----------
 
     def config(self) -> dict[str, Any]:
-        return {**self.config_store.node(), 'terminal_mode': self.terminal_mode}
+        return self.config_store.node()
 
     def runtime(self, config: dict[str, Any] | None = None) -> Runtime:
         return create_runtime((config or self.config())["runtime"], self.platform)
 
     def _validate(self, key: str, value: Any) -> Any:
-        if key == 'terminal_mode':
-            if value != self.terminal_mode:
-                raise LingnetError('终端版本由当前设备部署绑定，不能在节点设置中切换')
-            if value not in ('local', 'iterm2'):
-                raise LingnetError(f'未知终端版本：{value}')
-            if value == 'iterm2' and self.terminals.platform != 'darwin':
-                raise LingnetError('iTerm2 联动版只支持 macOS，当前设备请选择普通版')
         if key == "runtime" and value not in RUNTIMES:
             raise LingnetError(f"未知运行时：{value}")
         if key == "role" and value not in ROLES:

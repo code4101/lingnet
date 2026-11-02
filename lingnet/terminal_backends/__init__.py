@@ -1,16 +1,17 @@
-"""两种显式版本：普通版默认；iTerm2 联动版必须主动选择，不按 macOS 自动启用。"""
-from .base import TerminalBackend, TerminalKind
-from .local import LocalBackend
+"""终端组适配器：按平台自动选，不做配置。darwin → iTerm2，win32 → 控制台，其他系统没有终端组。"""
+from __future__ import annotations
+
+from .base import TerminalBackend
+from .console import ConsoleBackend
 from .iterm2 import ITerm2Backend
-from lingnet.errors import LingnetError
 
 
-def create_backend(kind: str, platform: str) -> TerminalBackend:
-    if kind == 'local':
-        return LocalBackend(platform)
-    if kind == 'iterm2':
+def create_backend(platform: str) -> TerminalBackend | None:
+    if platform == 'darwin':
         return ITerm2Backend(platform)
-    raise LingnetError(f'未知终端版本：{kind}')
+    if platform == 'win32':
+        return ConsoleBackend(platform)
+    return None
 
 
-__all__ = ['TerminalBackend', 'TerminalKind', 'create_backend']
+__all__ = ['ConsoleBackend', 'ITerm2Backend', 'TerminalBackend', 'create_backend']

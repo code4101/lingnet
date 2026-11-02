@@ -24,7 +24,6 @@ export interface NodeConfig {
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
   inbox_dir: string; share_files: boolean; remote_control: boolean
-  terminal_mode: TerminalKind
 }
 /** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
 export interface NodeExport { lingnet: number; node_id: string; name: string; host: string; url: string; token: string }
@@ -130,7 +129,6 @@ export interface ChatInfo {
   steerable?: boolean
 }
 export interface ChatModel { id: string; label: string; efforts: string[]; default_effort: string }
-export interface ChatSession { session_id: string; title: string; last_modified: number; git_branch?: string | null; cwd?: string; active_run_id?: string | null }
 export interface RunSummary {
   run_id: string; ai: string; session_id: string | null; done: boolean; prompt: string; permission_mode: PermissionMode
   pending_permissions: PermissionRequest[]; event_count: number
@@ -139,25 +137,27 @@ export interface RunSummary {
 export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
 
-export type TerminalKind = 'local' | 'iterm2'
-export interface TerminalBackendInfo {
-  kind: TerminalKind; label: string; available: boolean; supported: boolean; modes: TerminalKind[]
+// ---------- 会话（网页 / 终端 / 自动 / 历史 四组互斥） ----------
+
+export type SessionAi = 'claude-code' | 'codex'
+export type SessionGroup = 'web' | 'terminal' | 'auto' | 'history'
+export type SessionStatus = 'busy' | 'idle' | 'waiting' | 'shell' | 'closed'
+export interface Session {
+  ai: SessionAi; id: string; group: SessionGroup
+  /** 显示名：灵网重命名 > CC 自定义标题/摘要/首句；Codex thread_name/首句 */
+  name: string; cwd: string
+  /** 毫秒 */
+  updated_at: number; status: SessionStatus
+  /** 网页组正在跑的 SDK run */
+  run_id: string | null
+  /** 终端、自动组的 CC 进程 */
+  pid: number | null
+  /** 终端组能往终端里打字 */
+  control: boolean
 }
-/** 公共会话内容；交互传输由版本判别字段 backend 限定。 */
-interface TerminalSessionBase {
-  pid: number; session_id: string; name: string; cwd: string; status: string; waiting_for: string
-  updated_at: number; started_at: number; version: string; entrypoint: string
-  /** 不在终端里（程序拉起的、标签已关掉的），列表里收进「后台」。 */
-  background: boolean
-  /** 进程已退出，记录仍保留。 */
-  history?: boolean
-  /** 用户在普通版新建，入口持久保留，不随进程退出移除。 */
-  manual?: boolean
-}
-export type TerminalSession = TerminalSessionBase & (
-  | { backend: 'local'; control: '' | 'console' | 'pty'; iterm: '' }
-  | { backend: 'iterm2'; control: '' | 'iterm'; iterm: string }
-)
+/** terminal_label 为空表示本机没有终端组。 */
+export interface SessionsView { terminal_label: string; web: Session[]; terminal: Session[]; auto: Session[] }
+
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
 export type TerminalPart = { text: string } | { path: string }
 export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' | 'left' | 'right' | 'ctrl-c' | 'backspace'
@@ -274,11 +274,15 @@ export function createApi(binding: LingnetHostBinding) {
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     },
 
-    terminals: () => data(http.get<{ available: boolean; backend: TerminalBackendInfo; items: TerminalSession[] }>(`${ADMIN}/terminals`)),
-    /** 按节点显式选择的版本新建：普通版直接启动 CC；iTerm2 版联动其默认 Profile。 */
-    terminalCreate: (parts: TerminalPart[], requestId?: string) => data(http.post<TerminalSession>(`${ADMIN}/terminals`, { parts, request_id: requestId }, { timeout: 60_000 })),
-    terminalRename: (id: string, name: string) => data(http.post<{ session_id: string; name: string }>(`${ADMIN}/terminals/${id}/rename`, { name })),
-    terminalDelete: (id: string) => http.delete(`${ADMIN}/terminals/${id}`),
+    sessions: () => data(http.get<SessionsView>(`${ADMIN}/sessions`)),
+    /** 历史组：按时间倒序分页，q 按名称/工作目录/id 过滤。 */
+    sessionHistory: (offset = 0, limit = 30, q = '') =>
+      data(http.get<{ items: Session[]; has_more: boolean }>(`${ADMIN}/sessions/history`, { params: { offset, limit, q } })),
+    /** 网页会话移入历史；运行中返回 409。 */
+    closeSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/close`)),
+    renameSession: (ai: string, id: string, name: string) =>
+      data(http.post<{ name: string }>(`${ADMIN}/sessions/${ai}/${id}/rename`, { name })),
+    orderWebSessions: (ids: string[]) => data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/web-order`, { ids })),
     /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
     terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>
       data(http.get<{ items: ChatItem[]; offset: number; start?: number }>(`${ADMIN}/terminals/${id}/items`, { params: page })),
@@ -322,13 +326,10 @@ export function createApi(binding: LingnetHostBinding) {
     },
 
     chatBackends: () => data(http.get<ChatInfo[]>(`${ADMIN}/chat`)),
-    chatSessions: (ai: string, offset = 0, limit = 50) =>
-      data(http.get<{ items: ChatSession[]; has_more: boolean }>(`${ADMIN}/chat/${ai}/sessions`, { params: { offset, limit } })),
     /** 从末尾往前分页：不传 before 取最近一页，传上一页的 start 取更早的一页。 */
     chatItems: (ai: string, id: string, before?: number) =>
       data(http.get<{ items: ChatItem[]; start: number; total: number }>(`${ADMIN}/chat/${ai}/sessions/${id}/messages`,
         { params: before === undefined ? {} : { before } })),
-    deleteChatSession: (ai: string, id: string) => http.delete(`${ADMIN}/chat/${ai}/sessions/${id}`),
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
     startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
       model = '', effort = '') =>

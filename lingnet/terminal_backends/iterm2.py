@@ -1,13 +1,10 @@
-"""iTerm2 联动专用版：镜像 iTerm2 里已有的 CC 标签（顺序、标题、AppleScript 输入）。
-
-只认领、不新开：从灵网新建或恢复的会话在后台无界面终端里跑，不在 iTerm2 开标签。
-"""
+"""macOS 终端组：镜像 iTerm2 里已有的 CC 标签（顺序、标题、AppleScript 输入）。只认领、不新开标签。"""
 from __future__ import annotations
 import subprocess
 import re
 import time
 from typing import Any
-from lingnet.errors import LingnetError, NotDelivered
+from lingnet.errors import LingnetError, NotDelivered, NotInTerminal
 from .base import TerminalBackend
 
 # 按 iTerm2 会话 id 找到会话后执行动作；参数走 argv，文字里有引号、换行都不用转义。
@@ -86,29 +83,22 @@ def _iterm_sessions(pids: list[int]) -> dict[int, str]:
 
 
 class ITerm2Backend(TerminalBackend):
-    kind = "iterm2"
-    label = "iTerm2 联动版"
+    label = "iTerm2"
 
     def __init__(self, platform: str):
         super().__init__(platform)
         self._order = (0.0, [])
 
-    def supported(self) -> bool:
-        return self.platform == "darwin"
-
     def decorate(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not self.supported():
-            for item in items:
-                item.update(iterm='', control='', background=True)
-            return items
         iterm = _iterm_sessions([item["pid"] for item in items])
-        tabs = self.order()
+        # 没有一个 CC 在 iTerm2 里时不问 iTerm2（AppleScript 会把没开的 iTerm2 拉起来）
+        tabs = self.order() if iterm else []
         order = {uuid: index for index, (uuid, _) in enumerate(tabs)}
         titles = dict(tabs)
         for item in items:
             uuid = iterm.get(item["pid"], "")
             live = uuid in order and item["entrypoint"] in ("cli", "")
-            item.update(iterm=uuid if live else "", control="iterm" if live else "", background=not live)
+            item.update(iterm=uuid if live else "", control="iterm" if live else "")
             title = _tab_title(titles.get(uuid, ""))
             item["name"] = title if title not in GENERIC_TITLES else item["name"] or title
         return sorted(items, key=lambda item: (order.get(item["iterm"], len(order)), item["started_at"]))
@@ -129,7 +119,7 @@ class ITerm2Backend(TerminalBackend):
 
     def control(self, item, action, parts, submit):
         if item["control"] != "iterm":
-            raise NotDelivered("这个会话没有关联到 iTerm2 标签，只能查看")
+            raise NotInTerminal("这个会话不在终端里")
         result = self.osascript(SCRIPT, [item["iterm"], action, "1" if submit else "0", *parts])
         if result == "missing":
             raise NotDelivered("iTerm2 里找不到这个会话的窗口")

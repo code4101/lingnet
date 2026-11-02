@@ -1,41 +1,27 @@
-"""终端版本契约：版本选择独立于操作系统，传输细节由各适配器承担。
+"""终端组适配器契约：认领本机人工开的交互式 CC（在终端里的），并能往里打字、读屏幕。
 
-版本只决定怎么认领、操作已经在跑的 CC（iTerm2 版镜像其标签）；灵网自己拉起的 CC（新建、恢复已结束的会话）
-一律交给普通版在后台无界面终端里跑，见 LocalBackend.open。
+灵网不自己拉起 CC；不在终端里的活进程（SDK、委托、程序拉起的）归「自动」组，只能查看。
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import shutil
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
-TerminalKind = Literal['local', 'iterm2']
-TerminalControl = Literal['', 'console', 'pty', 'iterm']
-
-
-class TerminalDescription(TypedDict):
-    kind: TerminalKind
-    label: str
-    available: bool
-    supported: bool
+#: 条目的 control：能往哪种终端里打字；空串表示不在终端里。
+TerminalControl = Literal['', 'console', 'iterm']
 
 
 class TerminalBackend(ABC):
-    kind: TerminalKind
+    #: 页面上终端组的名字
     label: str
 
     def __init__(self, platform: str):
         self.platform = platform
 
     @abstractmethod
-    def supported(self) -> bool: ...
-
-    def describe(self) -> TerminalDescription:
-        return {'kind': self.kind, 'label': self.label, 'supported': self.supported(),
-                'available': self.supported() and bool(shutil.which('claude'))}
+    def decorate(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """给每个活着的 CC 条目填 control（在终端里才非空），并按终端里的顺序排好返回。"""
 
     @abstractmethod
-    def decorate(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def control(self, item: dict[str, Any], action: str, parts: list[str], submit: bool) -> str: ...
+    def control(self, item: dict[str, Any], action: str, parts: list[str], submit: bool) -> str:
+        """action：screen 读屏幕；type 依次粘贴 parts，submit 时最后回车。"""

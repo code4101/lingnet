@@ -81,6 +81,9 @@ class Run(ABC):
         self._changed = asyncio.Event()
 
     def emit(self, event: dict[str, Any]) -> None:
+        if event.get("type") == "session" and event.get("session_id"):
+            # 新会话一拿到 id 就登记进「会话」的网页组
+            self.backend.claim(event["session_id"])
         event["seq"] = len(self.events)
         event["ts"] = int(time.time() * 1000)
         self.events.append(event)
@@ -204,6 +207,25 @@ class ChatBackend(ABC):
     def sessions(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         """历史会话（按最近修改倒序分页）：session_id、title、last_modified（毫秒）、git_branch、cwd、active_run_id。"""
 
+    def index(self) -> list[dict[str, Any]]:
+        """本机这个 AI 的全部会话（不限工作目录），按最近修改倒序：id、updated_at（毫秒）、name、cwd。
+        name / cwd 读起来费事的可以给 None，由 fill 按需补上。"""
+        return []
+
+    def fill(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """补全 index 条目里留空的 name / cwd（原地修改并返回）。"""
+        return entry
+
+    def lookup(self, session_id: str) -> dict[str, Any] | None:
+        """index 缓存里还没有的会话（刚新建的）单独查一次，格式同 index 条目；查不到为 None。"""
+        return None
+
+    def claim(self, session_id: str) -> None:
+        """把会话登记进「会话」的网页组（已在则不动顺序）。"""
+        sessions = getattr(self.node, "sessions", None)
+        if sessions is not None:
+            sessions.add_web(self.id, session_id)
+
     @abstractmethod
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         """一个历史会话的全部消息条目。"""
@@ -251,9 +273,14 @@ class ChatBackend(ABC):
         self.check_model(model, effort)
         if session_id:
             self.ensure_idle(session_id)
+            sessions = getattr(self.node, "sessions", None)
+            if sessions is not None and sessions.in_terminal(self.id, session_id):
+                raise ChatError("这个会话正在终端里运行，请在那边发")
         run = self.run_class(self, prompt, session_id, permission_mode, self.check_attachments(attachments or []),
                              model, effort)
         self.runs[run.id] = run
+        if session_id:
+            self.claim(session_id)  # 恢复已有会话：立即移入网页组
         run.task = asyncio.create_task(run.run())
         return run
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from lingnet.api import admin_router, peer_router
-from lingnet.chat import create_chats
 from lingnet.host import Host, ServiceHost
 from lingnet.node import Node
 from lingnet.platform import Platform
@@ -23,7 +22,7 @@ class Lingnet:
     def __init__(self, host: Host, platform: Platform | None = None, *, v1_alias: bool = True,
                  service: dict | None = None):
         self.node = Node(host, platform)
-        self.chats = create_chats(self.node)
+        self.chats = self.node.chats
         self.v1_alias = v1_alias
         self.service = service
 

@@ -34,8 +34,6 @@ NODE_DEFAULTS: dict[str, Any] = {
     # 各设备都是用户本人的，访问边界靠本机令牌（泄露时在配置页重新生成）。
     "permission_mode": "bypassPermissions",
     "cwd": str(Path.home()),
-    # 产品版本与操作系统分离：普通版默认；只有主动配置才联动 iTerm2。
-    "terminal_mode": "local",
     "timeout_seconds": 900,
     "notify": True,
     # 其他设备发来的文件存放处。
@@ -90,6 +88,8 @@ class ConfigStore:
         self.node_path = directory / "node.json"
         self.peers_path = directory / "peers.json"
         self.defaults = {**NODE_DEFAULTS, **(defaults or {})}
+        # 旧宿主配置里的 terminal_mode 已废弃（终端组按平台自动选），忽略
+        self.defaults.pop("terminal_mode", None)
         self._lock = threading.Lock()
 
     # ---------- 本节点 ----------

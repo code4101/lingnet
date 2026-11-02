@@ -34,7 +34,7 @@ const dirty = computed(() => !!view.value && Object.entries(form).some(([key, va
 
 function fill(next: NodeView) {
   view.value = next
-  const { node_id: _id, token: _token, enabled: _enabled, terminal_mode: _terminalMode, ...editable } = next.config
+  const { node_id: _id, token: _token, enabled: _enabled, ...editable } = next.config
   Object.assign(form, editable)
 }
 
@@ -197,7 +197,6 @@ defineExpose({ reload: load })
             <el-option v-for="rt in runtimes" :key="rt.id" :value="rt.id" :label="rt.label" />
           </el-select>
           <span class="muted" :class="{ bad: !runtime?.available }">{{ runtime?.available ? runtime.executable : '本机未找到' }}</span>
-          <span class="muted">终端：{{ view.config.terminal_mode === 'iterm2' ? 'iTerm2 版' : '普通版' }}</span>
         </div>
       </div>
 

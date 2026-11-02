@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
 import 'x-markdown-vue/style'
 
 import {
   errorMessage, useApi,
-  type Attachment, type ChatInfo, type ChatItem, type ChatSession, type PermissionAnswer, type PermissionMode, type PermissionRequest,
+  type Attachment, type ChatInfo, type ChatItem, type PermissionAnswer, type PermissionMode, type PermissionRequest,
   type RunEvent, type RunSummary,
 } from '../api'
 import type { DisplayItem } from './display'
@@ -18,17 +18,17 @@ import { adoptMessageIds } from './messageIds'
 import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './transcript'
 import { provideFeedback } from './feedback'
 
-/** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
-const props = defineProps<{ info: ChatInfo; backends: ChatInfo[] }>()
-const emit = defineEmits<{ switch: [ai: string] }>()
+/** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
+ *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
+const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null }>()
+/** session：新会话拿到 id（外层刷新列表并选中它）；changed：一轮开始或结束，外层可提前刷新状态。 */
+const emit = defineEmits<{ session: [id: string]; changed: [] }>()
 const api = useApi()
 const ai = props.info.id
-
 
 const MODE_KEY = `lingnet:chat:${ai}:permission-mode`
 const MODEL_KEY = `lingnet:chat:${ai}:model`
 const EFFORT_KEY = `lingnet:chat:${ai}:effort`
-const SESSION_KEY = `lingnet:chat:${ai}:session`
 
 function readStorage(key: string) {
   try { return localStorage.getItem(key) || '' } catch { return '' }
@@ -37,8 +37,7 @@ function writeStorage(key: string, value: string) {
   try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key) } catch { /* 隐私模式下忽略 */ }
 }
 
-const sessions = ref<ChatSession[]>([])
-const sessionId = ref<string | null>(readStorage(SESSION_KEY) || null)
+const sessionId = ref<string | null>(props.sessionId)
 // 本机 Claude Code、Codex 的消息可以点赞点踩（按会话记录里的消息 id 关联）。
 if (ai === 'claude-code' || ai === 'codex') provideFeedback(ai, sessionId)
 const items = ref<DisplayItem[]>([])
@@ -51,6 +50,8 @@ const loadingHistory = ref(false), starting = ref(false), answering = ref(false)
 const sender = shallowRef<InstanceType<typeof XSender>>()
 const scroller = ref<HTMLElement>()
 let controller: AbortController | undefined
+/** 本页接上过的最近一个 run：外层列表里它结束时不必重新加载。 */
+let attachedRun = ''
 let seq = 0
 
 const running = computed(() => !!run.value || starting.value)
@@ -157,36 +158,8 @@ async function scrollToBottom(force = false) {
   scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
 }
 
-const PAGE = 50
-const hasMoreSessions = ref(false), loadingSessions = ref(false)
 /** 历史会话的起点下标；大于 0 表示前面还有更早的消息没加载。 */
 const historyStart = ref(0), loadingEarlier = ref(false)
-
-/** 重新拉取会话列表（保留已经翻到的页数）。 */
-async function refreshSessions() {
-  try {
-    const page = await api.chatSessions(ai, 0, Math.min(Math.max(PAGE, sessions.value.length), 200))
-    sessions.value = page.items
-    hasMoreSessions.value = page.has_more
-  } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-
-/** 会话列表滚到底部时加载下一页；本地会话可能有成百上千个，不一次读完。 */
-async function loadMoreSessions() {
-  if (!hasMoreSessions.value || loadingSessions.value) return
-  loadingSessions.value = true
-  try {
-    const page = await api.chatSessions(ai, sessions.value.length, PAGE)
-    const known = new Set(sessions.value.map(s => s.session_id))
-    sessions.value.push(...page.items.filter(s => !known.has(s.session_id)))
-    hasMoreSessions.value = page.has_more
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally { loadingSessions.value = false }
-}
-
-function onSessionScroll(event: Event) {
-  const el = event.target as HTMLElement
-  if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) void loadMoreSessions()
-}
 
 /** 长会话先显示最近一页，往前按需加载，保持当前阅读位置不跳动。 */
 async function loadEarlier() {
@@ -223,8 +196,7 @@ function onEvent(event: RunEvent) {
     case 'session':
       if (sessionId.value !== event.session_id) {
         sessionId.value = event.session_id
-        writeStorage(SESSION_KEY, event.session_id)
-        void refreshSessions()
+        emit('session', event.session_id)
       }
       if (run.value) run.value.session_id = event.session_id
       break
@@ -270,7 +242,7 @@ function onEvent(event: RunEvent) {
       run.value = null
       settleLive()
       permissions.value = []
-      void refreshSessions()
+      emit('changed')
       void adoptIds(event.session_id || sessionId.value)
       void flushQueued()
       break
@@ -292,6 +264,7 @@ function attach(summary: RunSummary, after: number) {
   controller?.abort()
   const current = new AbortController()
   controller = current
+  attachedRun = summary.run_id
   run.value = summary
   permissions.value = [...summary.pending_permissions]
   api.streamRun(ai, summary.run_id, after, onEvent, current.signal).catch(error => {
@@ -304,7 +277,6 @@ function attach(summary: RunSummary, after: number) {
 async function openSession(id: string | null) {
   detach()
   sessionId.value = id
-  writeStorage(SESSION_KEY, id ?? '')
   items.value = []
   historyStart.value = 0
   if (!id) return
@@ -317,9 +289,7 @@ async function openSession(id: string | null) {
     const active = runs.find(r => r.session_id === id)
     if (active) attach(active, active.event_count)
   } catch (error) {
-    // 记住的会话可能已在别处删除：静默回到新会话。
-    if (sessionId.value === id) { sessionId.value = null; writeStorage(SESSION_KEY, '') }
-    if (!errorMessage(error).includes('不存在')) ElMessage.error(errorMessage(error))
+    if (sessionId.value === id) ElMessage.error(errorMessage(error))
   } finally {
     loadingHistory.value = false
   }
@@ -396,6 +366,7 @@ async function submit() {
       model.value, effort.value)
     echoSent(text, ready)
     attach(summary, 0)
+    emit('changed')
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -455,19 +426,6 @@ async function answer(request: PermissionRequest, reply: PermissionAnswer) {
   }
 }
 
-async function removeSession(session: ChatSession) {
-  try {
-    await ElMessageBox.confirm(`删除会话「${session.title}」？此操作会删除 ${props.info.label} 本地会话记录。`, '删除会话', { type: 'warning' })
-  } catch { return }
-  try {
-    await api.deleteChatSession(ai, session.session_id)
-    if (sessionId.value === session.session_id) await openSession(null)
-    await refreshSessions()
-  } catch (error) {
-    ElMessage.error(errorMessage(error))
-  }
-}
-
 function changeMode(mode: PermissionMode) {
   permissionMode.value = mode
   writeStorage(MODE_KEY, mode)
@@ -484,73 +442,27 @@ function toggleProcess(key: string) {
   openProcesses.value = next
 }
 
-function formatTime(ms: number) {
-  const date = new Date(ms)
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleDateString([], { month: '2-digit', day: '2-digit' })
-}
-
-onMounted(async () => {
-  await refreshSessions()
-  await openSession(sessionId.value)
+/** 外层切换会话；自己拿到新 id 时外层回传的是同一个，不重开。 */
+watch(() => props.sessionId, id => { if (id !== sessionId.value) void openSession(id) })
+/** 列表显示这个会话有 run 而本页没接上（别处发起的）：重新加载并接上；别处的 run 结束了也重新加载补全消息。 */
+watch(() => props.runId, (next, previous) => {
+  if (!sessionId.value || starting.value || loadingHistory.value) return
+  if (next && !run.value) void openSession(sessionId.value)
+  else if (!next && previous && previous !== attachedRun && !run.value) void openSession(sessionId.value)
 })
+
+onMounted(() => openSession(sessionId.value))
 onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
   <div class="lingnet-chat">
-    <aside class="sessions">
-      <el-select :model-value="ai" class="ai-select" @update:model-value="(v: string) => v !== ai && emit('switch', v)">
-        <el-option v-for="b in backends" :key="b.id" :value="b.id" :label="b.label" :disabled="!b.available">
-          {{ b.label }}<span v-if="!b.available" class="missing">未安装</span>
-        </el-option>
-      </el-select>
-      <el-button type="primary" plain class="new-chat" @click="openSession(null)">＋ 新会话</el-button>
-      <div class="session-list" @scroll.passive="onSessionScroll">
-        <div
-          v-for="s in sessions" :key="s.session_id"
-          class="session" :class="{ active: s.session_id === sessionId }"
-          :title="[s.title, s.git_branch, s.cwd !== info.cwd ? s.cwd : ''].filter(Boolean).join('\n')"
-          @click="s.session_id !== sessionId && openSession(s.session_id)"
-        >
-          <span class="session-time">{{ formatTime(s.last_modified) }}</span>
-          <span v-if="s.active_run_id" class="live" title="运行中" />
-          <span class="session-title">{{ s.title }}</span>
-          <button class="delete" title="删除" @click.stop="removeSession(s)">✕</button>
-        </div>
-        <p v-if="!sessions.length" class="empty">暂无会话</p>
-        <p v-else-if="hasMoreSessions" class="empty">
-          <el-button link size="small" :loading="loadingSessions" @click="loadMoreSessions">加载更多</el-button>
-        </p>
-      </div>
-    </aside>
-
     <section class="chat">
-      <!-- 手机：会话栏收成一排，选 AI、选会话、新建 -->
-      <div class="mobile-picker">
-        <el-select :model-value="ai" class="mobile-ai" @update:model-value="(v: string) => v !== ai && emit('switch', v)">
-          <el-option v-for="b in backends" :key="b.id" :value="b.id" :label="b.label" :disabled="!b.available" />
-        </el-select>
-        <el-select
-          :model-value="sessionId || undefined" class="mobile-session" placeholder="新会话"
-          @update:model-value="(id: string) => id !== sessionId && openSession(id)"
-        >
-          <el-option v-for="s in sessions" :key="s.session_id" :value="s.session_id" :label="s.title">
-            <span class="option"><span class="option-title">{{ s.title }}</span><span class="session-time">{{ formatTime(s.last_modified) }}</span></span>
-          </el-option>
-          <template v-if="hasMoreSessions" #footer>
-            <el-button link size="small" :loading="loadingSessions" @click="loadMoreSessions">加载更多</el-button>
-          </template>
-        </el-select>
-        <button class="mobile-new" title="新会话" @click="openSession(null)">＋</button>
-      </div>
-
       <div ref="scroller" v-loading="loadingHistory" class="messages">
         <div v-if="historyStart > 0" class="earlier">
           <el-button link size="small" :loading="loadingEarlier" @click="loadEarlier">加载更早的消息（还有 {{ historyStart }} 条）</el-button>
         </div>
-        <div v-if="!items.length && !running && !loadingHistory" class="welcome">
+        <div v-if="!sessionId && !items.length && !running" class="welcome">
           <h2>本机 {{ info.label }}</h2>
           <p v-if="ai === 'codex'">工作目录 <code>{{ info.cwd }}</code>。与 Codex 桌面应用共用会话：那边的会话在这里能看到、能接着聊；另外可以用灵网工具直接联系其他设备。</p>
           <p v-else>工作目录 <code>{{ info.cwd }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
@@ -619,22 +531,7 @@ onBeforeUnmount(() => controller?.abort())
 
 <style scoped>
 .lingnet-chat { flex: 1; min-height: 0; display: flex; background: #fff; }
-.sessions { width: 240px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
-.new-chat { margin: 0 12px 10px; }
-.ai-select { margin: 12px 12px 8px; width: auto; }
-.missing { margin-left: 6px; font-size: 11px; color: #c0c4cc; }
-.session-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
-.session { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; }
-.session:hover { background: #f0f2f5; }
-.session.active { background: #e6f0fc; }
-.session-time { flex: none; color: #909399; font-variant-numeric: tabular-nums; }
-.session-title { flex: 1; min-width: 0; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.delete { visibility: hidden; border: 0; background: transparent; color: #909399; cursor: pointer; padding: 0 2px; }
-.session:hover .delete { visibility: visible; }
-.delete:hover { color: #f56c6c; }
-.live { width: 7px; height: 7px; border-radius: 50%; background: #e6a23c; flex: none; }
 .earlier { align-self: center; }
-.empty { color: #909399; font-size: 12px; text-align: center; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px max(16px, calc((100% - 880px) / 2)); display: flex; flex-direction: column; gap: 10px; }
 /* 消息多了会超出可视高度，竖向 flex 默认会压缩子项（工具卡片被压到只剩边框），一律保持原高、交给滚动。 */
@@ -683,14 +580,4 @@ onBeforeUnmount(() => controller?.abort())
 .model { width: 112px; }
 .effort { width: 96px; }
 @keyframes spin { to { transform: rotate(360deg) } }
-.mobile-picker { display: none; }
-@media (max-width: 768px) {
-  .sessions { display: none; }
-  .mobile-picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }
-  .mobile-ai { width: 112px; flex: none; }
-  .mobile-session { flex: 1; min-width: 0; }
-  .mobile-new { flex: none; width: 32px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font-size: 16px; cursor: pointer; }
-  .option { display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 48px); }
-  .option-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-}
 </style>

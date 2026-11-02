@@ -1,0 +1,200 @@
+"""「会话」汇总：本机 Claude Code / Codex 会话分四组，同一会话同一时刻只在一组里（互斥）。
+
+- terminal 终端：本机人工开的交互式 CC（Mac 上 iTerm2 标签，Windows 上控制台窗口），自动与本机对齐；
+- web 网页：网页上新建、或在历史里追问过的会话（SDK 驱动），灵网登记，用户显式关闭才移入历史；
+- auto 自动：其余还活着的 CC 进程（SDK、委托、程序拉起的），进程退出即落入历史；
+- history 历史：本机全部会话（所有项目目录）去掉上面三组的。
+
+优先级：终端 > 网页 > 自动 > 历史。显示名可在任何组改，按 AI + 会话 id 存在灵网库里。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+
+from lingnet.errors import Conflict, LingnetError
+from lingnet.store import Store
+from lingnet.terminals import Terminals
+
+if TYPE_CHECKING:
+    from lingnet.chat import ChatBackend
+
+#: 全部历史会话的扫描结果缓存这么久（秒）；上千个会话扫一次要零点几秒
+INDEX_TTL = 30
+#: 终端组只有 Claude Code
+TERMINAL_AI = "claude-code"
+GROUPS = ("web", "terminal", "auto", "history")
+
+log = logging.getLogger(__name__)
+
+
+def check_name(name: str) -> str:
+    name = name.strip()
+    if not name or len(name) > 200 or any(ord(c) < 32 for c in name):
+        raise LingnetError("名称须为 1–200 个字符，不能含换行或控制字符")
+    return name
+
+
+class Sessions:
+    def __init__(self, terminals: Terminals, chats: dict[str, ChatBackend], store: Store):
+        self.terminals = terminals
+        self.chats = chats
+        self.store = store
+        self._index: tuple[float, list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]]] = (0.0, [], {})
+        self._index_lock = threading.Lock()
+
+    # ---------- 历史索引 ----------
+
+    def _entries(self) -> tuple[list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+        """全部 AI 的会话合并按 updated_at 倒序，带缓存；返回（列表, (ai, id) → 条目）。"""
+        with self._index_lock:
+            stamp, entries, by_key = self._index
+            if time.monotonic() - stamp < INDEX_TTL:
+                return entries, by_key
+            entries = []
+            for ai, chat in self.chats.items():
+                try:
+                    found = chat.index()
+                except Exception:  # noqa: BLE001 - 一个 AI 扫描失败不影响其他 AI 的历史
+                    log.warning("%s 会话扫描失败", ai, exc_info=True)
+                    continue
+                entries.extend({**entry, "ai": ai} for entry in found)
+            entries.sort(key=lambda entry: entry.get("updated_at") or 0, reverse=True)
+            by_key = {(entry["ai"], entry["id"]): entry for entry in entries}
+            self._index = (time.monotonic(), entries, by_key)
+            return entries, by_key
+
+    def invalidate(self) -> None:
+        with self._index_lock:
+            self._index = (0.0, [], {})
+
+    def _fill(self, entry: dict[str, Any]) -> dict[str, Any]:
+        chat = self.chats.get(entry["ai"])
+        return chat.fill(entry) if chat else entry
+
+    def _check_ai(self, ai: str) -> None:
+        if ai not in self.chats:
+            raise LookupError(f"本机没有这个 AI：{ai}")
+
+    # ---------- 分组 ----------
+
+    def _live(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """活着的 CC 进程分成（在终端里的, 其他的），同一会话 id 只留一个（在终端里的优先）。"""
+        terminal, others, seen = [], [], set()
+        for item in self.terminals.list():  # 在终端里的排在前面
+            sid = item["session_id"]
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            (terminal if item["control"] else others).append(item)
+        return terminal, others
+
+    def in_terminal(self, ai: str, session_id: str) -> bool:
+        """会话正在终端组里（活着的终端标签 / 控制台窗口）。"""
+        return ai == TERMINAL_AI and any(item["session_id"] == session_id for item in self._live()[0])
+
+    def add_web(self, ai: str, session_id: str) -> None:
+        self.store.add_web_session(ai, session_id)
+
+    def overview(self) -> dict[str, Any]:
+        names = self.store.session_names()
+        terminal, others = self._live()
+        terminal_ids = {item["session_id"] for item in terminal}
+        _, by_key = self._entries()
+
+        def live_item(item: dict[str, Any], group: str) -> dict[str, Any]:
+            key = (TERMINAL_AI, item["session_id"])
+            known = by_key.get(key) or {}
+            return {"ai": TERMINAL_AI, "id": item["session_id"], "group": group,
+                    "name": names.get(key) or item["name"] or known.get("name") or item["session_id"],
+                    "cwd": item["cwd"] or known.get("cwd") or "", "updated_at": item["updated_at"] or 0,
+                    "status": item["status"] or "idle", "run_id": None, "pid": item["pid"],
+                    "control": group == "terminal" and bool(item["control"])}
+
+        web, web_keys = [], set()
+        for row in self.store.web_sessions():
+            ai, sid = row["ai"], row["session_id"]
+            if (ai == TERMINAL_AI and sid in terminal_ids) or ai not in self.chats:
+                continue
+            web_keys.add((ai, sid))
+            web.append(self._web_item(ai, sid, row["created_at"], by_key, names))
+        auto = [live_item(item, "auto") for item in others if (TERMINAL_AI, item["session_id"]) not in web_keys]
+        auto.sort(key=lambda item: item["updated_at"], reverse=True)
+        return {"terminal_label": self.terminals.label, "web": web,
+                "terminal": [live_item(item, "terminal") for item in terminal], "auto": auto}
+
+    def _web_item(self, ai: str, sid: str, created_at: float, by_key: dict[tuple[str, str], dict[str, Any]],
+                  names: dict[tuple[str, str], str]) -> dict[str, Any]:
+        chat = self.chats[ai]
+        entry = by_key.get((ai, sid))
+        if entry is None:
+            # 缓存之后才新建的会话：单独查一次，查不到（记录还没落盘）就先用登记时间和本轮提问
+            try:
+                entry = chat.lookup(sid)
+            except Exception:  # noqa: BLE001
+                entry = None
+        entry = self._fill(entry) if entry else {}
+        runs = [run for run in chat.runs.values() if run.session_id == sid]
+        active = next((run for run in runs if not run.done), None)
+        latest = max((run.events[-1]["ts"] for run in runs if run.events), default=0)
+        prompt = next((run.prompt for run in runs if run.prompt), "")
+        return {"ai": ai, "id": sid, "group": "web",
+                "name": names.get((ai, sid)) or entry.get("name") or prompt[:80] or sid,
+                "cwd": entry.get("cwd") or "",
+                "updated_at": max(entry.get("updated_at") or 0, latest, int(created_at * 1000)),
+                "status": "busy" if active else "idle", "run_id": active.id if active else None,
+                "pid": None, "control": False}
+
+    def _active_keys(self) -> set[tuple[str, str]]:
+        terminal, others = self._live()
+        keys = {(TERMINAL_AI, item["session_id"]) for item in terminal + others}
+        keys |= {(row["ai"], row["session_id"]) for row in self.store.web_sessions()}
+        return keys
+
+    def history(self, offset: int = 0, limit: int = 30, q: str = "") -> dict[str, Any]:
+        """历史组：按 updated_at 倒序分页；q 按名称 / 工作目录 / id 子串过滤（不区分大小写）。"""
+        entries, _ = self._entries()
+        active = self._active_keys()
+        names = self.store.session_names()
+        entries = [entry for entry in entries if (entry["ai"], entry["id"]) not in active]
+        needle = q.strip().lower()
+        if needle:
+            def hit(entry: dict[str, Any]) -> bool:
+                self._fill(entry)
+                name = names.get((entry["ai"], entry["id"])) or entry.get("name") or ""
+                return any(needle in str(text).lower() for text in (name, entry.get("cwd") or "", entry["id"]))
+            entries = [entry for entry in entries if hit(entry)]
+        page = entries[offset:offset + limit]
+        items = []
+        for entry in page:
+            self._fill(entry)
+            items.append({"ai": entry["ai"], "id": entry["id"], "group": "history",
+                          "name": names.get((entry["ai"], entry["id"])) or entry.get("name") or entry["id"],
+                          "cwd": entry.get("cwd") or "", "updated_at": entry.get("updated_at") or 0,
+                          "status": "closed", "run_id": None, "pid": None, "control": False})
+        return {"items": items, "has_more": len(entries) > offset + limit}
+
+    # ---------- 操作 ----------
+
+    def close(self, ai: str, session_id: str) -> None:
+        """网页会话移入历史；正在运行时不能关。不在网页组里的视为已关闭。"""
+        self._check_ai(ai)
+        if session_id in self.chats[ai].active_runs():
+            raise Conflict("会话正在运行，请等这一轮结束或先停止再关闭")
+        self.store.remove_web_session(ai, session_id)
+        # 刚关的会话要以最新的修改时间出现在历史里
+        self.invalidate()
+
+    def rename(self, ai: str, session_id: str, name: str) -> dict[str, str]:
+        self._check_ai(ai)
+        name = check_name(name)
+        if not session_id or len(session_id) > 200:
+            raise LingnetError("会话 id 无效")
+        self.store.rename_session(ai, session_id, name)
+        return {"name": name}
+
+    def order_web(self, ids: list[str]) -> None:
+        self.store.order_web_sessions(ids)

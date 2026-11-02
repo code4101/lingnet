@@ -2,7 +2,7 @@
 
 用官方 claude-agent-sdk 驱动本机 claude，使用 Claude Code 原生系统提示词与 user/project/local 设置，不追加提示词；
 额外挂上灵网工具，对话中可以直接联系其他设备。工具审批（can_use_tool）转成事件交给页面决定。
-会话即 Claude Code 自身的会话文件（按工作目录区分）。
+会话即 Claude Code 自身的会话文件：新会话在节点工作目录里开，接着聊已有会话时回到它原来的工作目录。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any
 from claude_agent_sdk import (
     AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow, PermissionResultDeny,
     ResultMessage, StreamEvent, SystemMessage, TextBlock, ThinkingBlock, ToolPermissionContext, ToolResultBlock,
-    ToolUseBlock, UserMessage, delete_session, get_session_messages, list_sessions,
+    ToolUseBlock, UserMessage, delete_session, get_session_info, get_session_messages, list_sessions,
 )
 from claude_agent_sdk._internal.sessions import _read_session_file
 
@@ -146,7 +146,7 @@ class ClaudeRun(Run):
         if not executable:
             raise RuntimeError("本机未找到 Claude Code CLI（claude）")
         return ClaudeAgentOptions(
-            cwd=self.backend.workdir(),
+            cwd=self.backend.session_cwd(self.session_id),
             cli_path=executable,
             # 使用 Claude Code 原生系统提示词与 user/project/local 设置，与终端里运行 claude 一致。
             system_prompt={"type": "preset", "preset": "claude_code"},
@@ -275,6 +275,25 @@ class ClaudeChat(ChatBackend):
             "active_run_id": active.get(info.session_id),
         } for info in list_sessions(directory=self.workdir(), limit=limit, offset=offset, include_worktrees=False)]
 
+    @staticmethod
+    def _entry(info: Any) -> dict[str, Any]:
+        return {"id": info.session_id, "updated_at": info.last_modified, "cwd": info.cwd or "",
+                "name": info.custom_title or info.summary or info.first_prompt or info.session_id}
+
+    def index(self) -> list[dict[str, Any]]:
+        # 不带 directory：扫全部项目目录（上千个会话约零点几秒，调用方缓存）
+        return [self._entry(info) for info in list_sessions()]
+
+    def lookup(self, session_id: str) -> dict[str, Any] | None:
+        info = get_session_info(session_id)
+        return self._entry(info) if info else None
+
+    def session_cwd(self, session_id: str | None) -> str:
+        """接着聊已有会话时回到它原来的工作目录（会话可能是别的项目里开的），新会话用节点的工作目录。"""
+        info = get_session_info(session_id) if session_id else None
+        cwd = info.cwd if info else ""
+        return cwd if cwd and Path(cwd).is_dir() else self.workdir()
+
     def models(self) -> list[dict[str, Any]]:
         listed = dict(MODELS)
         default = self.default_model()
@@ -294,7 +313,7 @@ class ClaudeChat(ChatBackend):
     def _timestamps(self, session_id: str) -> dict[str, int]:
         """SDK 返回的历史消息不带时间，从会话文件里按 uuid 取。"""
         stamps: dict[str, int] = {}
-        for line in (_read_session_file(session_id, self.workdir()) or "").splitlines():
+        for line in (_read_session_file(session_id, None) or "").splitlines():
             try:
                 record = json.loads(line)
             except ValueError:
@@ -306,7 +325,8 @@ class ClaudeChat(ChatBackend):
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         stamps = self._timestamps(session_id)
-        for message in get_session_messages(session_id, directory=self.workdir()):
+        # 不限工作目录：任何项目里的会话都能读
+        for message in get_session_messages(session_id, directory=None):
             if message.parent_tool_use_id or message.type not in ("user", "assistant"):
                 continue
             ts = stamps.get(message.uuid)
@@ -324,4 +344,4 @@ class ClaudeChat(ChatBackend):
 
     def remove_session(self, session_id: str) -> None:
         self.ensure_idle(session_id)
-        delete_session(session_id, directory=self.workdir())
+        delete_session(session_id, directory=None)
