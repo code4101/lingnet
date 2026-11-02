@@ -21,9 +21,12 @@ const props = defineProps({
 const api = createApi(props)
 provide(API_KEY, api)
 const terminalHint = ref('')
+// 页签名标明本机终端版本，和其他设备的终端实现区分开。
+const terminalLabel = ref('终端')
 onMounted(async () => {
   try {
     const node = await api.getNode()
+    terminalLabel.value = `终端（${node.config.terminal_mode === 'iterm2' ? 'iTerm2版' : '普通版'}）`
     terminalHint.value = node.config.terminal_mode === 'iterm2' ? '接管 iTerm2 里运行的 Claude Code 会话' : '本机运行的 Claude Code 会话'
   } catch (error) { console.warn('读取设备终端版本失败', error) }
 })
@@ -33,7 +36,7 @@ type Tab = 'chat' | 'terminal' | 'skills' | 'memory' | 'feedback' | 'collab' | '
 const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
     { key: 'chat', label: '对话', hint: '在网页里直接和本机 Claude Code / Codex 对话' },
-    { key: 'terminal', label: '终端', hint: terminalHint.value },
+    { key: 'terminal', label: terminalLabel.value, hint: terminalHint.value },
   ],
   [
     { key: 'skills', label: '技能', hint: '本机 AI 装的 skill，可开关、查看、编辑' },
