@@ -64,16 +64,13 @@ def test_restart_waits_until_idle(service, tmp_path, monkeypatch):
     assert exited.wait(5)
 
 
-def test_terminal_version_is_bound_to_host_not_node_preference(service, tmp_path):
+def test_legacy_terminal_mode_is_ignored(service, tmp_path):
     client = TestClient(service.app)
     admin = {"Authorization": f"Bearer {ConfigStore(tmp_path).admin_token()}"}
-    # 即使旧 node.json 存过其他版本，也不能覆盖设备部署绑定。
+    # 旧 node.json / 页面还带着 terminal_mode：不再出现在配置里，也不报错
     service.lingnet.node.config_store.save_node({'terminal_mode': 'iterm2'})
-    assert client.get('/api/lingnet/admin/node', headers=admin).json()['config']['terminal_mode'] == 'local'
-    response = client.put('/api/lingnet/admin/node', headers=admin, json={'terminal_mode': 'iterm2'})
-    assert response.status_code == 400
-    assert '设备部署绑定' in response.json()['detail']
-    assert service.lingnet.node.terminals.describe()['kind'] == 'local'
+    assert 'terminal_mode' not in client.get('/api/lingnet/admin/node', headers=admin).json()['config']
+    assert client.put('/api/lingnet/admin/node', headers=admin, json={'terminal_mode': 'iterm2'}).status_code == 200
 
 
 def test_terminal_input_endpoint_retries_do_not_write_twice(service, tmp_path, monkeypatch):

@@ -31,12 +31,9 @@ CC 终端           lingnet/terminals.py  公共会话、历史、名称和消�
 业务逻辑只依赖三个抽象基类（`Host`、`Platform`、`Runtime`），平台差异、AI 底层差异、宿主差异都收在实现类里。
 新增一种系统就是写一个 `Platform`；新增一种 AI 就是写一个 `Runtime`（登记到 `RUNTIMES`）和一个 `ChatBackend`（登记到 `CHAT_BACKENDS`）。
 
-终端版本由宿主部署配置 `terminal_mode` 固定绑定，不提供页面或节点 API 切换：默认 `local`（普通版），
-Windows 使用本地控制台，macOS/Linux 使用系统 PTY 和 pyte，从页面直接启动本地 CC；
-`iterm2`（macOS 专用联动版）才使用 iTerm2 标签顺序、标题、默认 Profile 和 AppleScript。
-已有 Mac iTerm2 宿主应在 `host.node_defaults()` 或 `host.json` 的 `node_defaults` 中明确设置 `terminal_mode: "iterm2"`。
-CodeYun 固定普通版，CodeHub Mac 固定 iTerm2 版；页面页签显示绑定版本，历史 node.json 偏好不能覆盖宿主绑定。
-普通版不控制外部 POSIX 终端中未由灵网创建的 CC，只能查看其记录；Windows 可连接已有 CC 控制台。
+「会话」页把本机对话和本机 CC 进程分成网页、终端、自动、历史四组（见 `lingnet/sessions.py`）。
+终端组按平台自动选适配器：macOS 镜像 iTerm2 标签，Windows 附着控制台窗口，其他系统没有终端组；灵网不自己拉起 CC，
+网页上新建、恢复会话都经本机对话（SDK）在会话原工作目录里运行。
 
 ## 安装到宿主
 

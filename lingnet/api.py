@@ -11,7 +11,7 @@ import json
 import shutil
 import time
 from pathlib import Path
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
-from lingnet.errors import LingnetError, PeerError, Uncertain
+from lingnet.errors import Conflict, LingnetError, PeerError, Uncertain
 from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
 from lingnet.roles import ROLES
@@ -68,7 +68,6 @@ class NodeUpdate(BaseModel):
     model: Optional[str] = None
     permission_mode: Optional[str] = None
     cwd: Optional[str] = None
-    terminal_mode: Optional[Literal['local', 'iterm2']] = None
     timeout_seconds: Optional[int] = None
     notify: Optional[bool] = None
     inbox_dir: Optional[str] = None
@@ -169,59 +168,12 @@ class TerminalKey(BaseModel):
     key: str
 
 
-class TerminalRename(BaseModel):
+class SessionRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
-class TerminalCreate(BaseModel):
-    request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
-    #: 第一个问题，格式同 TerminalInput.parts
-    parts: list[dict[str, str]] = Field(default_factory=list)
-
-
-class TerminalSessionBase(BaseModel):
-    pid: int
-    session_id: str
-    name: str
-    cwd: str
-    status: str
-    waiting_for: str
-    updated_at: int
-    started_at: int
-    version: str
-    entrypoint: str
-    background: bool
-    history: bool = False
-    manual: bool = False
-
-
-class LocalTerminalSession(TerminalSessionBase):
-    backend: Literal['local']
-    control: Literal['', 'console', 'pty']
-    iterm: Literal[''] = ''
-
-
-class ITerm2TerminalSession(TerminalSessionBase):
-    backend: Literal['iterm2']
-    control: Literal['', 'iterm']
-    iterm: str
-
-
-TerminalSession = Annotated[Union[LocalTerminalSession, ITerm2TerminalSession], Field(discriminator='backend')]
-
-
-class TerminalBackendInfo(BaseModel):
-    kind: Literal['local', 'iterm2']
-    label: str
-    available: bool
-    supported: bool
-    modes: list[Literal['local', 'iterm2']]
-
-
-class TerminalList(BaseModel):
-    available: bool
-    backend: TerminalBackendInfo
-    items: list[TerminalSession]
+class WebOrder(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
 class Attachment(BaseModel):
@@ -286,7 +238,7 @@ def _call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc).strip("'\"")) from exc
-    except Uncertain as exc:  # 页面据此让用户确认后换新编号重发
+    except (Uncertain, Conflict) as exc:  # Uncertain：页面据此让用户确认后换新编号重发
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except (LingnetError, RuntimeError_) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -649,8 +601,6 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
-    # ---------- CC 终端：普通版 / iTerm2 联动版 ----------
-
     skills = node.skills
 
     @router.get("/skills")
@@ -740,24 +690,35 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         _call(feedback.delete, feedback_id)
         return {"ok": True}
 
-    terminals = node.terminals
+    # ---------- 会话：网页 / 终端 / 自动 / 历史 四组汇总 ----------
 
-    @router.get("/terminals", response_model=TerminalList)
-    def list_terminals():
-        return {"available": terminals.available(), "backend": terminals.describe(), "items": terminals.list(include_closed=True)}
+    sessions = node.sessions
 
-    @router.post("/terminals", response_model=TerminalSession)
-    def create_terminal(payload: TerminalCreate):
-        return _call(terminals.create, payload.parts, payload.request_id)
+    @router.get("/sessions")
+    def list_sessions():
+        return sessions.overview()
 
-    @router.post("/terminals/{session_id}/rename")
-    def rename_terminal(session_id: str, payload: TerminalRename):
-        return _call(terminals.rename, session_id, payload.name)
+    @router.get("/sessions/history")
+    def session_history(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=200), q: str = ""):
+        return sessions.history(offset, limit, q)
 
-    @router.delete("/terminals/{session_id}")
-    def delete_terminal(session_id: str):
-        _call(terminals.delete, session_id)
+    @router.put("/sessions/web-order")
+    def order_web_sessions(payload: WebOrder):
+        sessions.order_web(payload.ids)
         return {"ok": True}
+
+    @router.post("/sessions/{ai}/{session_id}/close")
+    def close_session(ai: str, session_id: str):
+        _call(sessions.close, ai, session_id)
+        return {"ok": True}
+
+    @router.post("/sessions/{ai}/{session_id}/rename")
+    def rename_session(ai: str, session_id: str, payload: SessionRename):
+        return _call(sessions.rename, ai, session_id, payload.name)
+
+    # ---------- CC 终端操作：终端组 / 自动组的会话 ----------
+
+    terminals = node.terminals
 
     @router.get("/terminals/{session_id}/items")
     def terminal_items(session_id: str, after: Optional[int] = Query(None, ge=0), before: Optional[int] = Query(None, ge=0)):
