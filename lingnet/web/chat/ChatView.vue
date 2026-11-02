@@ -533,10 +533,11 @@ onBeforeUnmount(() => controller?.abort())
 .lingnet-chat { flex: 1; min-height: 0; display: flex; background: #fff; }
 .earlier { align-self: center; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px max(16px, calc((100% - 880px) / 2)); display: flex; flex-direction: column; gap: 10px; }
+/* 版式左对齐：贴侧栏排，只限宽不居中 */
+.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; box-sizing: border-box; }
 /* 消息多了会超出可视高度，竖向 flex 默认会压缩子项（工具卡片被压到只剩边框），一律保持原高、交给滚动。 */
 .messages > * { flex-shrink: 0; }
-.welcome { margin: auto; text-align: center; color: #606266; max-width: 520px; }
+.welcome { color: #606266; max-width: 520px; }
 .welcome h2 { color: #303133; }
 .welcome code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; }
 /* 折叠的过程：一行灰字加分隔线，展开后中间文字照常显示，工具调用是灰色单行。 */
@@ -548,7 +549,7 @@ onBeforeUnmount(() => controller?.abort())
 .process-body > * { flex-shrink: 0; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
-.composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 6px max(16px, calc((100% - 880px) / 2)) 16px; }
+.composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 6px 16px 16px; max-width: 920px; box-sizing: border-box; }
 /* 输入框与 Codex 一致：大圆角卡片、浅边框和柔和阴影，聚焦时边框略加深，不用蓝色描边。 */
 .composer :deep(.elx-x-sender) { border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px #e5e6eb, 0 4px 16px rgba(15, 23, 42, .06); transition: box-shadow .15s; }
 .composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
