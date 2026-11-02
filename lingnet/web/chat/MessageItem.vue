@@ -60,6 +60,7 @@ const meta = computed(() => {
             <el-popover
               v-if="'image' in piece" :disabled="!canHover || open.includes(piece.image)"
               trigger="hover" placement="top" width="auto" :show-after="150" :persistent="false"
+              :popper-style="{ padding: '3px' }"
             >
               <template #reference>
                 <button type="button" class="image-tag" :class="{ open: open.includes(piece.image) }" @click="toggle(piece.image)">
@@ -105,7 +106,7 @@ const meta = computed(() => {
   color: #409eff; background: rgba(64, 158, 255, .1); cursor: pointer;
 }
 .image-tag:hover, .image-tag.open { background: rgba(64, 158, 255, .2); }
-.peek { display: block; max-width: min(480px, 70vw); max-height: 360px; }
+.peek { display: block; max-width: min(480px, 70vw); max-height: 360px; border-radius: 3px; }
 .opened { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .opened-image { max-width: 100%; max-height: 360px; border-radius: 6px; cursor: zoom-in; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
