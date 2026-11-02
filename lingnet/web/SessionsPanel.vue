@@ -333,7 +333,11 @@ onBeforeUnmount(() => {
             </el-option>
           </el-option-group>
         </el-select>
-        <button class="new-icon" title="新会话" @click="startNew()">＋</button>
+        <!-- 与侧栏一致：按 AI 各一个新建按钮 -->
+        <button
+          v-for="b in backends" :key="b.id" class="new-ai" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
+          :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
+        >+{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
       </div>
       <TerminalView v-if="mirror && current" :session="current" />
       <ChatView
@@ -393,7 +397,9 @@ onBeforeUnmount(() => {
 .main > :last-child { flex: 1; min-height: 0; }
 .picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }
 .picker-select { flex: 1; min-width: 0; }
-.new-icon { flex: none; width: 32px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #606266; font-size: 16px; cursor: pointer; }
+.new-ai { flex: none; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 35%, #fff); border-radius: 4px; background: #fff; color: var(--ai, #606266); font: inherit; font-size: 13px; cursor: pointer; }
+.new-ai.on { background: color-mix(in srgb, var(--ai, #409eff) 10%, #fff); font-weight: 600; }
+.new-ai:disabled { color: #dcdfe6; border-color: #ebeef5; cursor: default; }
 .option { display: flex; align-items: center; gap: 6px; }
 @keyframes pulse { 50% { opacity: .35 } }
 @keyframes spin { to { transform: rotate(360deg) } }
