@@ -173,7 +173,7 @@ class CodexRun(Run):
                                 mcp_servers=node.mcp_servers(node.new_trace()),
                                 images=[a["path"] for a in self.attachments if a["kind"] == "image"])
         self.proc = await asyncio.create_subprocess_exec(
-            *node.platform.resolve_command(command), cwd=self.backend.session_cwd(self.session_id),
+            *node.platform.resolve_command(command), cwd=self.cwd or self.backend.session_cwd(self.session_id),
             env=codex_env(executable), limit=16 * 1024 * 1024, **node.platform.popen_kwargs(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         self.proc.stdin.write(with_file_note(self.prompt, self.attachments).encode("utf-8"))

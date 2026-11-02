@@ -62,9 +62,6 @@ const mirror = computed(() => current.value && (current.value.group === 'termina
 
 // ---------- 分组 ----------
 
-/** 历史标题的数字：当前勾选的 AI 合计。 */
-const historyTotal = computed(() => historyAis.value.reduce((sum, ai) => sum + (historyCounts.value[ai] ?? 0), 0))
-
 type Key = SessionGroup
 const opened = ref(new Set<Key>(['web', 'terminal']))
 const groups = computed(() => {
@@ -136,10 +133,10 @@ async function onSession(id: string) {
 }
 
 async function action(command: string, s: Session) {
-  if (command === 'copy-id' || command === 'copy-cwd') {
+  if (command === 'copy-id') {
     try {
-      await navigator.clipboard.writeText(command === 'copy-id' ? s.id : s.cwd)
-      ElMessage.success(command === 'copy-id' ? '已复制会话 ID' : '已复制工作目录')
+      await navigator.clipboard.writeText(s.id)
+      ElMessage.success('已复制会话 ID')
     } catch { ElMessage.error('复制失败，请检查浏览器剪贴板权限') }
   } else if (command === 'rename') void startRename(s)
   else if (command === 'close') {
@@ -178,13 +175,30 @@ async function saveName(s: Session) {
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
-/** 网页组拖动排序。 */
+/** 网页组拖动排序。行本身是链接：拖动时只放自定义数据、清掉链接地址，
+ *  否则浏览器当成拖链接（Chrome 会缩小整页、弹出分屏放置区）。 */
+const DRAG_TYPE = 'application/x-lingnet-session'
 const dragging = ref('')
-function onDragStart(s: Session) { dragging.value = keyOf(s) }
+const dragOver = ref('')
+function onDragStart(event: DragEvent, s: Session) {
+  dragging.value = keyOf(s)
+  const data = event.dataTransfer
+  if (!data) return
+  data.clearData()
+  data.setData(DRAG_TYPE, keyOf(s))
+  data.effectAllowed = 'move'
+}
+function onDragOver(event: DragEvent, s: Session) {
+  if (!dragging.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOver.value = keyOf(s)
+}
+function onDragEnd() { dragging.value = ''; dragOver.value = '' }
 function onDrop(target: Session) {
   const from = live.value.web.findIndex(s => keyOf(s) === dragging.value)
   const to = live.value.web.findIndex(s => keyOf(s) === keyOf(target))
-  dragging.value = ''
+  onDragEnd()
   if (from < 0 || to < 0 || from === to) return
   const list = [...live.value.web]
   list.splice(to, 0, ...list.splice(from, 1))
@@ -253,7 +267,12 @@ onBeforeUnmount(() => {
       <div class="list">
         <section v-for="g in groups" :key="g.key" class="group" :class="[g.key, { expanded: g.expanded }]">
           <div class="group-head" @click="toggle(g.key)">
-            {{ g.label }}<span class="count">{{ g.key === 'history' ? historyTotal : g.items.length }}</span>
+            {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
+            <!-- 历史按 AI 各一个标签：显示条目数，点击开关这个来源 -->
+            <button
+              v-for="b in (g.key === 'history' ? backends : [])" :key="b.id" class="chip"
+              :class="[`ai-${b.id}`, { on: historyAis.includes(b.id) }]" :title="b.label" @click.stop="toggleAi(b.id)"
+            >{{ AI_SHORT[b.id] ?? b.label }} {{ historyCounts[b.id] ?? 0 }}</button>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
             <span v-if="g.key === 'web'" class="adds">
               <button
@@ -264,10 +283,6 @@ onBeforeUnmount(() => {
             <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
           </div>
           <div v-if="g.expanded && g.key === 'history'" class="filter">
-              <button
-                v-for="b in backends" :key="b.id" class="chip" :class="[`ai-${b.id}`, { on: historyAis.includes(b.id) }]"
-                :title="b.label" @click="toggleAi(b.id)"
-              >{{ AI_SHORT[b.id] ?? b.label }} {{ historyCounts[b.id] ?? 0 }}</button>
               <input v-model="query" class="search" placeholder="搜索名称、目录" @input="onSearch">
           </div>
           <div v-if="g.expanded" class="group-body" @scroll.passive="g.key === 'history' && onListScroll($event)">
@@ -277,11 +292,11 @@ onBeforeUnmount(() => {
             >
               <a
                 :href="hrefOf(s)" class="row"
-                :class="[`ai-${s.ai}`, { active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) }]"
+                :class="[`ai-${s.ai}`, { active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) && dragOver === keyOf(s) }]"
                 :title="rowTip(s)"
                 :draggable="g.key === 'web'"
                 @click="onPick($event, s)" @dblclick.prevent="startRename(s)"
-                @dragstart="onDragStart(s)" @dragover.prevent @drop.prevent="onDrop(s)" @dragend="dragging = ''"
+                @dragstart="onDragStart($event, s)" @dragover="onDragOver($event, s)" @drop.prevent="onDrop(s)" @dragend="onDragEnd"
               >
                 <input
                   v-if="renaming === keyOf(s)" :ref="(el: unknown) => { renameInput = el as HTMLInputElement }"
@@ -299,7 +314,6 @@ onBeforeUnmount(() => {
                 <el-dropdown-menu class="sessions-context-menu">
                   <el-dropdown-item command="rename">重命名</el-dropdown-item>
                   <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
-                  <el-dropdown-item command="copy-cwd" :disabled="!s.cwd">复制工作目录</el-dropdown-item>
                   <el-dropdown-item v-if="g.key === 'web'" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -324,7 +338,7 @@ onBeforeUnmount(() => {
       <TerminalView v-if="mirror && current" :session="current" />
       <ChatView
         v-else-if="currentInfo" :key="currentInfo.id" :info="currentInfo"
-        :session-id="selected.id || null" :run-id="current?.run_id ?? null"
+        :session-id="selected.id || null" :run-id="current?.run_id ?? null" :cwd="current?.cwd ?? ''"
         @session="onSession" @changed="refresh"
       />
     </section>
@@ -355,7 +369,7 @@ onBeforeUnmount(() => {
 .add.on { font-weight: 600; background: color-mix(in srgb, var(--ai, #409eff) 10%, transparent); }
 .add:disabled { color: #dcdfe6; cursor: default; background: none; }
 .filter { display: flex; align-items: center; gap: 4px; margin: 2px 4px 4px 0; }
-.chip { flex: none; padding: 1px 6px; border: 1px solid #dcdfe6; border-radius: 4px; background: #fff; color: #c0c4cc; font: inherit; font-size: 11px; cursor: pointer; }
+.chip { flex: none; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 25%, #fff); border-radius: 4px; background: #fff; color: color-mix(in srgb, var(--ai, #909399) 45%, #fff); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer; }
 .chip.on { border-color: var(--ai, #409eff); color: var(--ai, #409eff); background: color-mix(in srgb, var(--ai, #409eff) 8%, #fff); }
 .search { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; font-size: 12px; outline: none; }
 .search:focus { border-color: #409eff; }

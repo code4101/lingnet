@@ -227,6 +227,26 @@ def test_run_passes_model_and_effort(client, lingnet, fake_claude):
         assert response.status_code == 409
 
 
+
+def test_run_uses_chosen_cwd(client, lingnet, fake_claude, tmp_path, monkeypatch):
+    info = client.get("/api/lingnet/admin/chat", headers=ADMIN).json()[0]
+    assert info["cwd_fixed"] is True
+    body = {"prompt": "hi", "permission_mode": "bypassPermissions"}
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={**body, "cwd": str(tmp_path)}).json()
+    list(events(client, run["run_id"]))
+    assert fake_claude[0].options.cwd == str(tmp_path.resolve())
+    # 不存在的目录、相对路径都拒绝
+    for bad in (str(tmp_path / "nope"), "relative/dir"):
+        assert client.post(f"{URL}/runs", headers=ADMIN, json={**body, "cwd": bad}).status_code == 409
+    # CC 已有会话不能换目录，原目录照常
+    backend = lingnet.node.chats["claude-code"]
+    monkeypatch.setattr(backend, "session_cwd", lambda sid: str(tmp_path) if sid else backend.workdir())
+    other = tmp_path / "other"
+    other.mkdir()
+    response = client.post(f"{URL}/runs", headers=ADMIN, json={**body, "session_id": "s1", "cwd": str(other)})
+    assert response.status_code == 409 and "新建会话" in response.json()["detail"]
+    assert backend.run_cwd("s1", str(tmp_path)) == str(tmp_path.resolve())
+
 def test_session_items_carry_time_and_thinking_duration(lingnet, monkeypatch):
     def message(uuid, kind, content):
         return SessionMessage(type=kind, uuid=uuid, session_id="s1", message={"content": content}, parent_tool_use_id=None)

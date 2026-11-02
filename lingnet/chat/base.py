@@ -72,6 +72,8 @@ class Run(ABC):
         #: 本轮指定的模型与思考强度，空串表示用 AI 自己的默认设置。
         self.model = model
         self.effort = effort
+        #: 本轮的工作目录，由 start_run 定下（页面指定的，或会话原来的 / 节点默认的）。
+        self.cwd = ""
         self.events: list[dict[str, Any]] = []
         self.done = False
         self.finished_at = 0.0
@@ -166,6 +168,8 @@ class ChatBackend(ABC):
     #: 权限模式及页面上的说明，第一个之外的默认值见 default_mode。
     permission_modes: dict[str, str] = {}
     default_mode: str = ""
+    #: 会话按工作目录存放（Claude Code）：已有会话只能在原目录里接着聊。
+    cwd_fixed = False
     run_class: type[Run]
 
     def __init__(self, node: Node):
@@ -180,7 +184,8 @@ class ChatBackend(ABC):
 
     def info(self) -> dict[str, Any]:
         executable = self.executable()
-        return {"id": self.id, "label": self.label, "cwd": self.workdir(), "executable": executable or "",
+        return {"id": self.id, "label": self.label, "cwd": self.workdir(), "cwd_fixed": self.cwd_fixed,
+                "executable": executable or "",
                 "available": bool(executable), "permission_modes": self.permission_modes,
                 "default_mode": self.default_mode, "models": self.models(), "default_model": self.default_model(),
                 "steerable": self.run_class.steerable}
@@ -262,8 +267,21 @@ class ChatBackend(ABC):
                             "media_type": media_type, "kind": "image" if media_type in IMAGE_TYPES else "file"})
         return checked
 
+    def run_cwd(self, session_id: str | None, cwd: str = "") -> str:
+        """本轮的工作目录：页面指定了就用它（须是本机已有的目录），否则会话原来的目录或节点默认目录。"""
+        if not cwd.strip():
+            return self.session_cwd(session_id)
+        path = Path(cwd.strip()).expanduser()
+        if not path.is_absolute() or not path.is_dir():
+            raise ChatError(f"工作目录不存在：{cwd}")
+        resolved = str(path.resolve())
+        if session_id and self.cwd_fixed and resolved != str(Path(self.session_cwd(session_id)).resolve()):
+            raise ChatError(f"{self.label} 的会话按工作目录存放，已有会话不能换目录，请新建会话")
+        return resolved
+
     def start_run(self, prompt: str, session_id: str | None, permission_mode: str | None,
-                  attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = "") -> Run:
+                  attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = "",
+                  cwd: str = "") -> Run:
         self._prune()
         permission_mode = permission_mode or self.default_mode
         if permission_mode not in self.permission_modes:
@@ -271,6 +289,7 @@ class ChatBackend(ABC):
         if not self.executable():
             raise ChatError(f"本机未找到 {self.label}")
         self.check_model(model, effort)
+        workdir = self.run_cwd(session_id, cwd)
         if session_id:
             self.ensure_idle(session_id)
             sessions = getattr(self.node, "sessions", None)
@@ -278,6 +297,7 @@ class ChatBackend(ABC):
                 raise ChatError("这个会话正在终端里运行，请在那边发")
         run = self.run_class(self, prompt, session_id, permission_mode, self.check_attachments(attachments or []),
                              model, effort)
+        run.cwd = workdir
         self.runs[run.id] = run
         if session_id:
             self.claim(session_id)  # 恢复已有会话：立即移入网页组

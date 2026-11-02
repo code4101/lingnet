@@ -3,7 +3,8 @@ export type DisplayItem =
   // mid：消息 id（来自会话记录），有它才能标注反馈；images：随这条消息发的图片，按文中 [Image #n] 的出现顺序对应；
   // files：随这条消息发的其他文件（存在 AI 所在节点的上传目录里，可预览、重新下载）。
   | { key: string; kind: 'user'; text: string; ts?: number; mid?: string; images?: string[]; files?: FileRef[] }
-  | { key: string; kind: 'error'; text: string }
+  /** retry：AI 自己在重连（Reconnecting... n/5），连续几次合成一行、灰色显示，不当错误。 */
+  | { key: string; kind: 'error'; text: string; retry?: boolean }
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）；usage：本轮轮数与费用。
   | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number; usage?: string; mid?: string }
   // startedAt：开始等待思考的时间，思考中计时；base：接续上一段思考时之前几段的文字。

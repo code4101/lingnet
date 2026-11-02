@@ -121,6 +121,8 @@ export type RunEvent = { seq: number; ts: number } & (
 
 export interface ChatInfo {
   id: string; label: string; cwd: string; executable: string; available: boolean
+  /** 会话按工作目录存放（Claude Code）：已有会话不能换目录。 */
+  cwd_fixed?: boolean
   /** 权限模式 → 页面上的说明，顺序即下拉顺序。 */
   permission_modes: Record<string, string>; default_mode: string
   /** 可选模型；efforts 为该模型支持的思考强度，default_effort 为空表示交给 AI 自己决定。 */
@@ -334,9 +336,9 @@ export function createApi(binding: LingnetHostBinding) {
         { params: before === undefined ? {} : { before } })),
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
     startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
-      model = '', effort = '') =>
+      model = '', effort = '', cwd = '') =>
       data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`,
-        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort })),
+        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd })),
     uploadFiles: (files: File[]) => {
       const form = new FormData()
       for (const file of files) form.append('files', file, file.name || 'pasted.png')

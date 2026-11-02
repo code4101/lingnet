@@ -142,6 +142,7 @@ const meta = computed(() => {
   />
   <ToolCard v-else-if="item.kind === 'tool'" :name="item.name" :input="item.input" :result="item.result" :running="running" />
   <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
+  <div v-else-if="item.kind === 'error' && item.retry" class="retry-line" :title="item.text">↻ {{ item.text }}</div>
   <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
 </template>
 
@@ -183,4 +184,5 @@ const meta = computed(() => {
 .msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback:has(.editor) { opacity: 1; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
+.retry-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b1b3b8; font-size: 12px; }
 </style>

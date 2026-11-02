@@ -148,7 +148,7 @@ class ClaudeRun(Run):
         if not executable:
             raise RuntimeError("本机未找到 Claude Code CLI（claude）")
         return ClaudeAgentOptions(
-            cwd=self.backend.session_cwd(self.session_id),
+            cwd=self.cwd or self.backend.session_cwd(self.session_id),
             cli_path=executable,
             # 使用 Claude Code 原生系统提示词与 user/project/local 设置，与终端里运行 claude 一致。
             system_prompt={"type": "preset", "preset": "claude_code"},
@@ -269,6 +269,7 @@ class ClaudeChat(ChatBackend):
     permission_modes = {"default": "逐项审批", "acceptEdits": "自动接受编辑", "plan": "计划模式", "auto": "自动模式",
                         "bypassPermissions": "跳过所有审批"}
     default_mode = "bypassPermissions"
+    cwd_fixed = True
     run_class = ClaudeRun
 
     def sessions(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
