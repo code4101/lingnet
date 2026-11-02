@@ -29,18 +29,23 @@ const pid = ref<number | null>(Number(readStorage(PID_KEY)) || null)
 const current = computed(() => sessions.value.find(s => s.pid === pid.value) ?? null)
 // 终端里的 CC 会话就是 Claude Code 会话记录，消息同样可以点赞点踩。
 provideFeedback('claude-code', computed(() => current.value?.session_id || null))
-/** 来源决定分组，运行状态只决定状态点；人工任务列表始终在前，不随进程退出移组。 */
-const manualTasks = computed(() => sessions.value.filter(s => s.manual))
-const automatedTasks = computed(() => sessions.value.filter(s => !s.manual))
-const showAutomated = ref(false)
-const sessionGroups = computed(() => [
-  { key: 'manual', label: '手动任务', count: manualTasks.value.length, expanded: true, items: manualTasks.value },
-  { key: 'automated', label: '自动 / 委托', count: automatedTasks.value.length,
-    expanded: showAutomated.value || (!!current.value && !current.value.manual),
-    items: showAutomated.value || (current.value && !current.value.manual) ? automatedTasks.value : [] },
-])
-function toggleGroup(key: string) {
-  if (key === 'automated') showAutomated.value = !showAutomated.value
+/** 列表三组，各有一种排序：
+ *  运行中——手动开的、还在终端里的，顺序同终端标签（iTerm2 标签栏 / 普通版按开启先后），不显示时间；
+ *  已结束——手动开的、进程已退出的，按结束时间倒序，默认收起；
+ *  自动 / 委托——程序拉起的，不论死活，默认收起。来源决定是不是手动，运行状态只决定状态点颜色。 */
+type GroupKey = 'running' | 'ended' | 'automated'
+const groupOf = (s: TerminalSession): GroupKey => !s.manual ? 'automated' : s.history ? 'ended' : 'running'
+const GROUP_LABEL: Record<GroupKey, string> = { running: '运行中', ended: '已结束', automated: '自动 / 委托' }
+const opened = ref(new Set<GroupKey>(['running']))
+const sessionGroups = computed(() => (['running', 'ended', 'automated'] as GroupKey[]).map(key => {
+  const all = sessions.value.filter(s => groupOf(s) === key)
+  const expanded = opened.value.has(key) || (!!current.value && groupOf(current.value) === key)
+  return { key, label: GROUP_LABEL[key], count: all.length, expanded, all, items: expanded ? all : [] }
+}).filter(group => group.count))
+function toggleGroup(key: GroupKey) {
+  const next = new Set(opened.value)
+  if (!next.delete(key)) next.add(key)
+  opened.value = next
 }
 const items = ref<DisplayItem[]>([])
 const loading = ref(false)
@@ -499,8 +504,7 @@ onBeforeUnmount(() => {
       <button v-if="available" class="new-session" :class="{ active: composingNew }" :title="newSessionTitle" @click="startNew">＋ 新建会话</button>
       <div class="session-list">
         <template v-for="group in sessionGroups" :key="group.key">
-          <div v-if="group.key === 'manual'" class="group-head manual-head">{{ group.label }} {{ group.count }}</div>
-          <button v-else-if="group.count" class="group-head" @click="toggleGroup(group.key)">
+          <button class="group-head" @click="toggleGroup(group.key)">
             {{ group.label }} {{ group.count }}<span class="chevron">{{ group.expanded ? '⌄' : '›' }}</span>
           </button>
           <el-dropdown v-for="s in group.items" :key="s.session_id" trigger="contextmenu" class="session-menu"
@@ -515,7 +519,7 @@ onBeforeUnmount(() => {
               v-model="renameDraft" class="session-name-input" aria-label="会话名称" maxlength="200" :disabled="savingName"
               @click.stop @dblclick.stop @keydown="onRenameKey" @blur="saveName">
             <span v-else class="session-title">{{ s.name || s.session_id.slice(0, 8) }}</span>
-            <span class="session-time">{{ ago(s.updated_at) }}</span>
+            <span v-if="group.key !== 'running'" class="session-time">{{ ago(s.updated_at) }}</span>
           </div>
           <template #dropdown>
             <el-dropdown-menu class="terminal-context-menu">
@@ -534,12 +538,9 @@ onBeforeUnmount(() => {
       <div v-if="narrow" class="picker">
         <el-select :model-value="pid ?? undefined" placeholder="选择终端" class="picker-select" @update:model-value="(value: number) => select(value)">
           <template #prefix><span v-if="current" class="dot" :class="current.status" /></template>
-          <el-option v-for="s in manualTasks" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
-            <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span class="session-time">{{ ago(s.updated_at) }}</span></span>
-          </el-option>
-          <el-option-group v-if="automatedTasks.length" label="自动 / 委托">
-            <el-option v-for="s in automatedTasks" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
-              <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span class="session-time">{{ ago(s.updated_at) }}</span></span>
+          <el-option-group v-for="group in sessionGroups" :key="group.key" :label="group.label">
+            <el-option v-for="s in group.all" :key="s.pid" :value="s.pid" :label="s.name || s.session_id.slice(0, 8)">
+              <span class="option"><span class="dot" :class="s.status" />{{ s.name || s.session_id.slice(0, 8) }}<span v-if="group.key !== 'running'" class="session-time">{{ ago(s.updated_at) }}</span></span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -608,7 +609,6 @@ onBeforeUnmount(() => {
 .terminal { flex: 1; min-height: 0; display: flex; background: #fff; }
 .sessions { width: 220px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
 .session-list { flex: 1; overflow-y: auto; padding: 8px; }
-.manual-head { cursor: default; font-weight: 500; color: #606266; }
 .session-menu { display: block; }
 :global(.terminal-context-menu) { width: max-content; }
 .session { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; }
