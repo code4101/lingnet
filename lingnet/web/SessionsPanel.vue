@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import { errorMessage, useApi, type ChatInfo, type Session, type SessionGroup } from './api'
 import ChatView from './chat/ChatView.vue'
@@ -69,7 +69,8 @@ const groups = computed(() => {
     { key: 'auto', label: '自动', items: live.value.auto },
     { key: 'history', label: '历史', items: historyList.value },
   ]
-  return list.map(g => ({ ...g, expanded: opened.value.has(g.key) || current.value?.group === g.key }))
+  // 只按用户的展开操作：每次打开时自动、历史都是折叠的，选中的会话在里面也不自动展开。
+  return list.map(g => ({ ...g, expanded: opened.value.has(g.key) }))
 })
 function toggle(key: Key) {
   const next = new Set(opened.value)
