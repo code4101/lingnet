@@ -2,6 +2,8 @@
 
 版本选择使用 terminal_mode：local（默认普通版）或 iterm2（macOS 专用联动版）。
 操作系统只决定普通版的底层传输，不决定产品版本；适配器位于 terminal_backends/。
+两块分开：版本只负责认领、操作已在跑的 CC；灵网自己拉起的 CC（新建会话、给已结束会话发消息时的后台恢复）
+一律由普通版在后台无界面终端里跑，iTerm2 版不为它们开标签。
 """
 
 from __future__ import annotations
@@ -147,6 +149,10 @@ def _page(path: Path, end: int) -> tuple[int, list[dict[str, Any]]]:
     return 0, merge_thinking([item for _, found in lines for item in found])
 
 
+class NotRunning(LookupError):
+    """会话没有在跑的 CC 进程（已结束）；发消息时据此后台恢复。"""
+
+
 def paste(text: str) -> str:
     return f"{ESC}[200~{text}{ESC}[201~"
 
@@ -171,14 +177,23 @@ class Terminals:
         self._backend_lock = threading.Lock()
         self._history_cache: tuple[float, list[Any]] = (0.0, [])
         self._history_lock = threading.Lock()
+        self._resume_lock = threading.Lock()
 
-    @property
-    def backend(self) -> TerminalBackend:
-        kind = self.mode or self.config().get('terminal_mode', 'local')
+    def _get(self, kind: str) -> TerminalBackend:
         with self._backend_lock:
             if kind not in self._backends:
                 self._backends[kind] = create_backend(kind, self.platform)
             return self._backends[kind]
+
+    @property
+    def backend(self) -> TerminalBackend:
+        """所选版本：决定怎么认领、操作已在跑的 CC。"""
+        return self._get(self.mode or self.config().get('terminal_mode', 'local'))
+
+    @property
+    def launcher(self) -> TerminalBackend:
+        """灵网自己拉起 CC 用的普通版（后台无界面终端），与所选版本无关。"""
+        return self._get('local')
 
     def describe(self) -> dict[str, Any]:
         return {**self.backend.describe(), 'modes': [self.backend.kind]}
@@ -209,7 +224,14 @@ class Terminals:
         backend = self.backend
         for item in items:
             item['backend'] = backend.kind
-        return self._with_history(backend.decorate(items), include_closed)
+        items = backend.decorate(items)
+        if backend.kind != 'local':
+            # 灵网在后台拉起的 CC 不在所选版本的终端里，由普通版的 PTY 操作。
+            owned = self.launcher.owned()
+            for item in items:
+                if item['pid'] in owned:
+                    item.update(backend='local', control='pty', background=False, iterm='')
+        return self._with_history(items, include_closed)
 
     def _with_history(self, items: list[dict[str, Any]], include_closed: bool) -> list[dict[str, Any]]:
         deleted = self.store.deleted_terminal_ids() if self.store else set()
@@ -299,7 +321,7 @@ class Terminals:
         for item in self.list():
             if item["session_id"] == session_id:
                 return item
-        raise LookupError("这个会话不在运行（可能已退出或换了会话）")
+        raise NotRunning("这个会话不在运行（可能已退出或换了会话）")
 
     def transcript(self, session_id: str) -> Path:
         path = self._paths.get(session_id)
@@ -337,34 +359,62 @@ class Terminals:
         return result
 
     def create(self, parts: list[dict[str, str]], request_id: str | None = None) -> dict[str, Any]:
-        """按显式版本创建 CC。普通版用节点工作目录；iTerm2 版沿用其默认 Profile。"""
+        """在节点工作目录的后台终端里启动 CC（不论所选版本），再发第一个问题。"""
         if request_id:
             return self._submit_once(request_id, ['create', parts], lambda: self.create(parts))
-        backend = self.backend
-        if not backend.describe()['available']:
-            raise LingnetError(f"{backend.label}不可用：请检查本地 claude 命令与平台支持")
+        if not self.launcher.describe()['available']:
+            raise LingnetError("找不到本地 claude 命令，无法新建会话")
         folder = Path(self.config().get('cwd') or Path.home()).expanduser()
         if not folder.is_dir():
             raise LingnetError(f'工作目录不存在：{folder}')
-        session_id = str(uuid.uuid4()) if backend.kind == 'local' else None
-        if session_id and self.store:
+        session_id = str(uuid.uuid4())
+        if self.store:
             stamp = int(time.time() * 1000)
             self.store.remember_manual_terminal({
                 'session_id': session_id, 'name': '新会话', 'cwd': str(folder),
                 'backend': 'local', 'started_at': stamp, 'updated_at': stamp,
             })
-        # 普通版先保存独立会话身份，再启动 CC；启动超时、进程退出均不撤销入口。
-        token = backend.open(str(folder), session_id=session_id)
+        # 先保存独立会话身份，再启动 CC；启动超时、进程退出均不撤销入口。
+        found = self._launch(str(folder), session_id, resume=False)
+        if found is None:
+            raise LingnetError('已在后台启动 CC，但它没有按时登记，请检查 CC 启动状态')
+        if parts:
+            self._run(found, "type", self._pasted(parts), True)
+        return found
+
+    def _launch(self, cwd: str, session_id: str, resume: bool) -> dict[str, Any] | None:
+        """后台终端里启动 CC，等它登记后返回会话；超时返回 None。"""
+        token = self.launcher.open(cwd, session_id=session_id, resume=resume)
         deadline = time.monotonic() + NEW_WAIT
         while time.monotonic() < deadline:
             time.sleep(1)
-            found = next((item for item in self.list() if backend.matches(item, token)), None)
+            found = next((item for item in self.list() if self.launcher.matches(item, token)), None)
             if found:
-                time.sleep(1.5)
-                if parts:
-                    self.send(found['session_id'], parts)
+                time.sleep(1.5)  # 等 CC 画完输入框再粘贴
                 return found
-        raise LingnetError(f'{backend.label}已创建终端，但 CC 没有按时登记，请检查 CC 启动状态')
+        return None
+
+    def _resume(self, session_id: str) -> dict[str, Any]:
+        """已结束的会话收到新消息：在原工作目录后台恢复（claude --resume），不经过 iTerm2。"""
+        with self._resume_lock:
+            try:
+                return self.find(session_id)  # 并发的另一个请求已经恢复好了
+            except NotRunning:
+                pass
+            self.transcript(session_id)  # 没有记录就没法恢复
+            saved = next((item for item in self.list(include_closed=True) if item['session_id'] == session_id), None)
+            if saved is None:
+                raise LookupError('找不到这个终端会话')
+            folder = Path(saved.get('cwd') or self.config().get('cwd') or Path.home()).expanduser()
+            if self.store and saved.get('name') and saved['name'] != '新会话' and session_id not in self.store.terminal_names():
+                # 恢复后 CC 会重新登记标题；列表里看到的名字保持不变。
+                self.store.rename_terminal(session_id, saved['name'])
+            if not folder.is_dir():
+                raise NotDelivered(f'会话的工作目录已不存在：{folder}')
+            found = self._launch(str(folder), session_id, resume=True)
+            if found is None:
+                raise NotDelivered('后台恢复会话超时，CC 没有按时启动，消息没有发出')
+            return found
 
     # ---------- 内容 ----------
 
@@ -395,7 +445,10 @@ class Terminals:
     # ---------- 终端 ----------
 
     def _control(self, session_id: str, action: str, parts: list[str] | None = None, submit: bool = False) -> str:
-        return self.backend.control(self.find(session_id), action, parts or [], submit)
+        return self._run(self.find(session_id), action, parts or [], submit)
+
+    def _run(self, item: dict[str, Any], action: str, parts: list[str], submit: bool) -> str:
+        return self._get(item['backend']).control(item, action, parts, submit)
 
     def screen(self, session_id: str) -> dict[str, Any]:
         lines = self._control(session_id, "screen").splitlines()
@@ -404,15 +457,23 @@ class Terminals:
         return {"text": "\n".join(lines[-SCREEN_LINES:])}
 
     def send(self, session_id: str, parts: list[dict[str, str]], submit: bool = True, request_id: str | None = None) -> None:
-        """parts 按顺序：{"text": …} 括号粘贴文字，{"path": …} 粘贴图片文件路径（Claude Code 转成 [Image #N]）；submit 最后回车。"""
+        """parts 按顺序：{"text": …} 括号粘贴文字，{"path": …} 粘贴图片文件路径（Claude Code 转成 [Image #N]）；submit 最后回车。
+        会话已结束时先在后台恢复再发。"""
         if request_id:
             return self._submit_once(request_id, ['send', session_id, parts, submit],
                                      lambda: self.send(session_id, parts, submit))
-        pasted = [paste(path_text(part["path"], self.platform)) if part.get("path") else paste(part.get("text") or "")
-                  for part in parts if part.get("path") or part.get("text")]
+        pasted = self._pasted(parts)
         if not pasted and not submit:
             return
-        self._control(session_id, "type", pasted, submit)
+        try:
+            self._control(session_id, "type", pasted, submit)
+        except NotRunning:
+            self._resume(session_id)
+            self._control(session_id, "type", pasted, submit)
+
+    def _pasted(self, parts: list[dict[str, str]]) -> list[str]:
+        return [paste(path_text(part["path"], self.platform)) if part.get("path") else paste(part.get("text") or "")
+                for part in parts if part.get("path") or part.get("text")]
 
     def key(self, session_id: str, key: str) -> None:
         if key not in KEYS:

@@ -28,19 +28,24 @@ class LocalBackend(TerminalBackend):
         return self.platform in ('win32', 'darwin', 'linux')
 
     def decorate(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        owned = self._pty.pids() if self._pty else set()
+        owned = self.owned()
         for item in items:
             control = ('console' if item['entrypoint'] == 'cli' else '') if self.platform == 'win32' else (
                 'pty' if item['pid'] in owned else '')
             item.update(control=control, background=not control, iterm='')
         return sorted(items, key=lambda item: (item['background'], item['started_at']))
 
-    def open(self, cwd: str, session_id: str | None = None) -> dict[str, Any]:
+    def owned(self) -> set[int]:
+        """本服务在 PTY 里拉起、还连着的 CC 进程。"""
+        return self._pty.pids() if self._pty else set()
+
+    def open(self, cwd: str, session_id: str | None = None, resume: bool = False) -> dict[str, Any]:
+        """启动 CC：新会话用指定会话 ID；resume 时接着这个会话的记录继续（已结束会话的后台恢复）。"""
         exe = shutil.which('claude')
         if not exe:
             raise LingnetError('这台机器上找不到 claude 命令')
         session_id = session_id or str(uuid.uuid4())
-        args = ['--session-id', session_id]
+        args = ['--resume' if resume else '--session-id', session_id]
         if self.platform == 'win32':
             proc = subprocess.Popen([exe, *args], cwd=cwd, creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
             return {'pid': proc.pid, 'session_id': session_id}
@@ -53,8 +58,8 @@ class LocalBackend(TerminalBackend):
         return {'pid': self._pty.open(exe, cwd, args), 'session_id': session_id}
 
     def matches(self, item, token):
-        # Windows 的 claude.cmd 和实际 CC 可以是不同 PID；会话 ID 才是稳定身份。
-        return item['session_id'] == token['session_id']
+        # Windows 的 claude.cmd 和实际 CC 可以是不同 PID，会话 ID 是稳定身份；POSIX 的 PTY 进程就是 CC 本身。
+        return item['session_id'] == token['session_id'] or (self.platform != 'win32' and item['pid'] == token.get('pid'))
 
     def control(self, item, action, parts, submit):
         if item['control'] == 'console' and self.platform == 'win32':

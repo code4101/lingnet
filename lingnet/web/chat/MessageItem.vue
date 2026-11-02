@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Bubble } from 'vue-element-plus-x'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import './markdown.css'
@@ -18,6 +18,32 @@ const props = defineProps<{ item: DisplayItem; turnEnd?: boolean; running?: bool
 const feedback = useFeedback()
 const mid = computed(() => feedback && (props.item.kind === 'user' || props.item.kind === 'text') ? props.item.mid : undefined)
 
+/** 提问的文字和图片是一条消息：文中 [Image #n] 是图片的入口，桌面悬停预览，点一下在气泡里展开、再点收起（手机没有悬停，只靠点）。 */
+const user = computed(() => {
+  const item = props.item
+  if (item.kind === 'user') return { text: item.text, images: item.images ?? [] }
+  return item.kind === 'image' ? { text: '', images: [item.src] } : undefined
+})
+type Piece = { text: string } | { image: number; label: string }
+const pieces = computed<Piece[]>(() => {
+  if (!user.value) return []
+  const { text, images } = user.value
+  const pieces: Piece[] = []
+  let used = 0
+  for (const part of text.split(/(\[Image #\d+\])/)) {
+    if (/^\[Image #\d+\]$/.test(part) && used < images.length) pieces.push({ image: used++, label: part })
+    else if (part) pieces.push({ text: part })
+  }
+  // 文中没写标签的图片（网页上直接发的）排在开头。
+  const rest: Piece[] = images.slice(used).map((_, k) => ({ image: used + k, label: `[Image #${used + k + 1}]` }))
+  return rest.length && pieces.length ? [...rest, { text: ' ' }, ...pieces] : [...rest, ...pieces]
+})
+const open = ref<number[]>([])
+const toggle = (i: number) => {
+  open.value = open.value.includes(i) ? open.value.filter(n => n !== i) : [...open.value, i].sort((a, b) => a - b)
+}
+const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
+
 const meta = computed(() => {
   const item = props.item
   if (item.kind !== 'user' && item.kind !== 'text') return ''
@@ -26,19 +52,38 @@ const meta = computed(() => {
 </script>
 
 <template>
-  <div v-if="item.kind === 'user'" class="msg user-msg">
+  <div v-if="user" class="msg user-msg">
     <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
-      <template #content><div class="user-text">{{ item.text }}</div></template>
+      <template #content>
+        <div class="user-text">
+          <template v-for="(piece, n) in pieces" :key="n">
+            <el-popover
+              v-if="'image' in piece" :disabled="!canHover || open.includes(piece.image)"
+              trigger="hover" placement="top" width="auto" :show-after="150" :persistent="false"
+            >
+              <template #reference>
+                <button type="button" class="image-tag" :class="{ open: open.includes(piece.image) }" @click="toggle(piece.image)">
+                  {{ piece.label }}
+                </button>
+              </template>
+              <img :src="user.images[piece.image]" alt="" class="peek" />
+            </el-popover>
+            <template v-else>{{ piece.text }}</template>
+          </template>
+        </div>
+        <div v-if="open.length" class="opened">
+          <el-image
+            v-for="i in open" :key="i" :src="user.images[i]" :preview-src-list="user.images" :initial-index="i"
+            fit="contain" class="opened-image" preview-teleported hide-on-click-modal
+          />
+        </div>
+      </template>
     </Bubble>
     <div class="foot end">
       <FeedbackBar v-if="mid" :mid="mid" align="end" />
       <span class="meta">{{ meta }}</span>
     </div>
   </div>
-  <el-image
-    v-else-if="item.kind === 'image'" :src="item.src" :preview-src-list="[item.src]" fit="contain"
-    class="user-image" preview-teleported hide-on-click-modal
-  />
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
     <MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" />
     <div v-if="turnEnd" class="foot">
@@ -55,7 +100,14 @@ const meta = computed(() => {
 </template>
 
 <style scoped>
-.user-image { align-self: flex-end; max-width: min(360px, 60%); max-height: 240px; border-radius: 8px; border: 1px solid #e4e7ed; cursor: zoom-in; }
+.image-tag {
+  display: inline; padding: 0 4px; margin: 0 1px; border: none; border-radius: 4px; font: inherit;
+  color: #409eff; background: rgba(64, 158, 255, .1); cursor: pointer;
+}
+.image-tag:hover, .image-tag.open { background: rgba(64, 158, 255, .2); }
+.peek { display: block; max-width: min(480px, 70vw); max-height: 360px; }
+.opened { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.opened-image { max-width: 100%; max-height: 360px; border-radius: 6px; cursor: zoom-in; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
 /* 渲染器把四周 16px 内边距写死在行内样式里，正文会比工具行、思考行缩进一截；去掉，并去掉首尾段落的外边距。 */

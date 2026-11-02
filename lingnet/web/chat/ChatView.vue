@@ -15,7 +15,7 @@ import MessageItem from './MessageItem.vue'
 import PermissionCard from './PermissionCard.vue'
 import ToolGroup from './ToolGroup.vue'
 import { adoptMessageIds } from './messageIds'
-import { buildBlocks, turnEndKeys, type Block } from './transcript'
+import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './transcript'
 import { provideFeedback } from './feedback'
 
 /** 一个 AI 的本机对话；info 由外层按 AI 传入，切换 AI 时各自保留状态。 */
@@ -100,8 +100,9 @@ function appendItems(list: ChatItem[], at?: number) {
       if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error }
       continue
     }
-    if (item.kind === 'tool' || item.kind === 'image') items.value.push({ key: nextKey(), ...item })
-    else if (item.kind === 'user') items.value.push({ key: nextKey(), kind: 'user', text: item.text, ts, mid: item.mid })
+    if (item.kind === 'tool') items.value.push({ key: nextKey(), ...item })
+    else if (item.kind === 'image') pushImage(items.value, item.src, nextKey)
+    else if (item.kind === 'user') pushUser(items.value, { key: nextKey(), kind: 'user', text: item.text, ts, mid: item.mid })
     else if (item.kind === 'text') {
       const live = liveItem('text')
       if (live) Object.assign(live, { text: item.text, live: false, ts, mid: item.mid })
@@ -407,9 +408,11 @@ function echoSent(text: string, ready: Pending[], note?: string) {
   lastActivity = Date.now()
   sender.value?.clear()
   draft.value = false
-  for (const item of ready) if (item.kind === 'image' && item.preview) items.value.push({ key: nextKey(), kind: 'image', src: item.preview })
+  const images = ready.flatMap(p => p.kind === 'image' && p.preview ? [p.preview] : [])
   const files = ready.filter(p => p.kind === 'file').map(p => `📎 ${p.name}`)
-  if (text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity })
+  if (text || files.length || images.length) {
+    items.value.push({ key: nextKey(), kind: 'user', text: [text, ...files].filter(Boolean).join('\n'), ts: lastActivity, images })
+  }
   // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
   pending.value = []
   if (note) ElMessage.info(note)

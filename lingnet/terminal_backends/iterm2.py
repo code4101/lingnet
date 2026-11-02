@@ -1,4 +1,7 @@
-"""iTerm2 联动专用版：标签顺序、标题、AppleScript 输入均封装在此。"""
+"""iTerm2 联动专用版：镜像 iTerm2 里已有的 CC 标签（顺序、标题、AppleScript 输入）。
+
+只认领、不新开：从灵网新建或恢复的会话在后台无界面终端里跑，不在 iTerm2 开标签。
+"""
 from __future__ import annotations
 import subprocess
 import re
@@ -52,19 +55,6 @@ with timeout of 5 seconds
 end timeout
 return out
 """
-# 新建会话：在最前面的 iTerm2 窗口里按默认配置开新标签（配置里自己会启动 claude），不把 iTerm2 切到前台。
-NEW_SCRIPT = """
-with timeout of 8 seconds
-  tell application "iTerm2"
-    if (count of windows) is 0 then
-      return unique id of current session of (create window with default profile)
-    end if
-    tell current window to return unique id of current session of (create tab with default profile)
-  end tell
-end timeout
-"""
-#: 新会话等 Claude Code 启动登记的最长时间（秒）
-NEW_WAIT = 40
 
 def _tab_title(name: str) -> str:
     """iTerm2 标签标题「✳ hf 采集 (claude)」去掉前面的状态符号和末尾的「(claude)」。"""
@@ -136,17 +126,6 @@ class ITerm2Backend(TerminalBackend):
             pass
         self._order = (time.monotonic(), order)
         return order
-
-    def open(self, cwd: str, session_id: str | None = None) -> dict[str, Any]:
-        if not self.supported():
-            raise LingnetError("iTerm2 联动版只支持 macOS；其他平台请选择普通版")
-        uuid = self.osascript(NEW_SCRIPT, [])
-        self._order = (0.0, self._order[1])
-        return {"iterm": uuid}
-
-    def matches(self, item: dict[str, Any], token: dict[str, Any]) -> bool:
-        self._order = (0.0, self._order[1])
-        return item["iterm"] == token["iterm"]
 
     def control(self, item, action, parts, submit):
         if item["control"] != "iterm":

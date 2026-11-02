@@ -206,8 +206,6 @@ def test_explicit_iterm_mode_is_separate_and_rejects_windows(claude_dir):
     assert Terminals(claude_dir, platform='darwin', mode='iterm2').describe()['kind'] == 'iterm2'
     adapter = create_backend('iterm2', 'win32')
     assert not adapter.describe()['supported']
-    with pytest.raises(LingnetError, match='只支持 macOS'):
-        adapter.open(str(claude_dir))
     with pytest.raises(LingnetError, match='未知终端版本'):
         create_backend('auto', 'darwin')
 
@@ -240,7 +238,7 @@ def test_manual_creation_is_saved_before_launch_and_survives_failure(claude_dir,
     ids = []
     monkeypatch.setattr(LocalBackend, 'describe', lambda self: {'available': True})
 
-    def fail_launch(self, cwd, session_id=None):
+    def fail_launch(self, cwd, session_id=None, resume=False):
         assert session_id in store.manual_terminal_ids()  # 启动之前就已持久保存。
         ids.append(session_id)
         raise OSError('模拟启动失败')
@@ -344,7 +342,7 @@ def test_duplicate_new_session_request_returns_original_session(claude_dir, monk
     opened = []
     monkeypatch.setattr(LocalBackend, 'describe', lambda self: {'available': True})
     monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
-    def open_session(self, cwd, session_id=None):
+    def open_session(self, cwd, session_id=None, resume=False):
         opened.append(session_id)
         register(claude_dir, os.getpid(), session_id, entrypoint='cli')
         return {'session_id': session_id}
@@ -407,3 +405,58 @@ def test_explicit_manual_origin_survives_sdk_entrypoint_metadata(claude_dir):
                                     'cwd': str(claude_dir), 'started_at': 1, 'updated_at': 2})
     [item] = Terminals(claude_dir, platform='win32', store=store).list(include_closed=True)
     assert item['manual'] and item['background']
+
+
+def test_iterm_mode_creates_in_background_not_new_tab(claude_dir, monkeypatch):
+    """iTerm2 版只镜像已有标签；新建会话在后台终端里跑，可直接发消息。"""
+    from lingnet.terminal_backends.local import LocalBackend
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(LocalBackend, 'describe', lambda self: {'available': True})
+    monkeypatch.setattr(ITerm2Backend, 'order', lambda self: [])
+    monkeypatch.setattr(ITerm2Backend, 'control', lambda *a: pytest.fail('不该经过 iTerm2'))
+    typed = []
+    monkeypatch.setattr(LocalBackend, 'owned', lambda self: {os.getpid()})
+    monkeypatch.setattr(LocalBackend, 'control', lambda self, item, action, parts, submit: typed.append((item['session_id'], parts, submit)) or 'ok')
+
+    def open_session(self, cwd, session_id=None, resume=False):
+        assert not resume
+        register(claude_dir, os.getpid(), session_id, entrypoint='cli')
+        return {'pid': os.getpid(), 'session_id': session_id}
+
+    monkeypatch.setattr(LocalBackend, 'open', open_session)
+    t = Terminals(claude_dir, platform='darwin', mode='iterm2', store=Store(claude_dir / 'lingnet.db'),
+                  config=lambda: {'cwd': str(claude_dir)})
+    found = t.create([{'text': '你好'}])
+    assert found['backend'] == 'local' and found['control'] == 'pty' and found['manual']
+    assert typed == [(found['session_id'], [module.paste('你好')], True)]
+
+
+def test_send_to_ended_session_resumes_in_background(claude_dir, monkeypatch):
+    from lingnet.terminal_backends.local import LocalBackend
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
+    store = Store(claude_dir / 'lingnet.db')
+    sid = 'ended-1'
+    project = claude_dir / 'projects' / 'p'
+    project.mkdir(parents=True)
+    (project / f'{sid}.jsonl').write_text('')
+    store.remember_manual_terminal({'session_id': sid, 'name': '旧会话', 'cwd': str(claude_dir),
+                                    'backend': 'local', 'started_at': 1, 'updated_at': 2})
+    opened, typed = [], []
+    monkeypatch.setattr(LocalBackend, 'owned', lambda self: {os.getpid()} if opened else set())
+    monkeypatch.setattr(LocalBackend, 'control', lambda self, item, action, parts, submit: typed.append(parts) or 'ok')
+
+    def open_session(self, cwd, session_id=None, resume=False):
+        opened.append((cwd, session_id, resume))
+        register(claude_dir, os.getpid(), session_id, entrypoint='cli')
+        return {'pid': os.getpid(), 'session_id': session_id}
+
+    monkeypatch.setattr(LocalBackend, 'open', open_session)
+    t = Terminals(claude_dir, platform='darwin', mode='iterm2', store=store, config=lambda: {})
+    monkeypatch.setattr(ITerm2Backend, 'order', lambda self: [])
+    [item] = t.list(include_closed=True)
+    assert item['history']
+    t.send(sid, [{'text': '接着问'}], request_id='r1')
+    assert opened == [(str(claude_dir), sid, True)]
+    assert typed == [[module.paste('接着问')]]
+    [item] = t.list(include_closed=True)
+    assert not item.get('history') and item['control'] == 'pty' and item['name'] == '旧会话'

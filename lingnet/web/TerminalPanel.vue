@@ -14,15 +14,14 @@ import { TerminalSubmission } from './terminalSubmission'
 import { TerminalReadGate } from './terminalReadGate'
 import { TerminalSessionCache } from './terminalSessionCache'
 
-/** 两个显式版本共享消息界面：普通版连接本地 CC，iTerm2 版镜像其标签。 */
+/** 两个显式版本共享消息界面：普通版连接本地 CC，iTerm2 版镜像其标签。
+ *  从这里新建、或给已结束会话发消息，都在本机后台启动 CC，不在 iTerm2 开标签。 */
 const api = useApi()
 const PID_KEY = 'lingnet:terminal:pid'
 
 const available = ref(true)
 const backend = ref<TerminalBackendInfo>()
-const newSessionTitle = computed(() => backend.value?.kind === 'iterm2'
-  ? '按 iTerm2 默认配置新开标签，输入第一个问题后发送'
-  : '在节点工作目录启动本地 Claude Code，输入第一个问题后发送')
+const newSessionTitle = '在节点工作目录后台启动 Claude Code，输入第一个问题后发送'
 const sessions = ref<TerminalSession[]>([])
 const removedIds = new Set<string>()
 const pid = ref<number | null>(Number(readStorage(PID_KEY)) || null)
@@ -37,11 +36,20 @@ type GroupKey = 'running' | 'ended' | 'automated'
 const groupOf = (s: TerminalSession): GroupKey => !s.manual ? 'automated' : s.history ? 'ended' : 'running'
 const GROUP_LABEL: Record<GroupKey, string> = { running: '运行中', ended: '已结束', automated: '自动 / 委托' }
 const opened = ref(new Set<GroupKey>(['running']))
+/** 已结束、自动组展开后只列最近几条，往下点「更多」再加。 */
+const PAGE = 10
+const shown = ref<Record<GroupKey, number>>({ running: Infinity, ended: PAGE, automated: PAGE })
 const sessionGroups = computed(() => (['running', 'ended', 'automated'] as GroupKey[]).map(key => {
   const all = sessions.value.filter(s => groupOf(s) === key)
   const expanded = opened.value.has(key) || (!!current.value && groupOf(current.value) === key)
-  return { key, label: GROUP_LABEL[key], count: all.length, expanded, all, items: expanded ? all : [] }
+  let items = expanded ? all.slice(0, shown.value[key]) : []
+  // 选中的那条排在后面也要露出来
+  if (expanded && current.value && groupOf(current.value) === key && !items.includes(current.value)) items = [...items, current.value]
+  return { key, label: GROUP_LABEL[key], count: all.length, expanded, all, items, more: expanded ? all.length - items.length : 0 }
 }).filter(group => group.count))
+function showMore(key: GroupKey) {
+  shown.value = { ...shown.value, [key]: shown.value[key] + PAGE * 2 }
+}
 function toggleGroup(key: GroupKey) {
   const next = new Set(opened.value)
   if (!next.delete(key)) next.add(key)
@@ -78,7 +86,7 @@ const sessionCache = new TerminalSessionCache<CachedSession>()
 
 function saveView() {
   if (!loadedSession || offset === undefined || removedIds.has(loadedSession)) return
-  const weight = items.value.reduce((sum, item) => sum + ('text' in item ? item.text.length :
+  const weight = items.value.reduce((sum, item) => sum + ('text' in item ? item.text.length + (item.kind === 'user' ? (item.images ?? []).join('').length : 0) :
     item.kind === 'image' ? item.src.length : item.kind === 'tool' ? JSON.stringify(item.input).length + (item.result?.content.length || 0) : 0) + 128, 0)
   sessionCache.set(loadedSession, { items: items.value, offset, start, scrollTop: scroller.value?.scrollTop || 0,
     atBottom: nearBottom(), open: openProcesses.value }, weight)
@@ -116,7 +124,7 @@ function writeStorage(key: string, value: string) {
 const placeholder = computed(() => {
   const session = current.value
   if (!session) return creating.value ? '正在新开终端…' : '新会话：输入第一个问题，回车后新开终端并发送'
-  if (session.history) return '会话已结束，历史记录仍然保留'
+  if (session.history) return '会话已结束，发消息会在后台恢复它接着聊'
   return session.control ? `发给「${session.name || '终端'}」，回车发送，Shift+回车换行，可粘贴图片` : '这个会话不在终端里，只能查看'
 })
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
@@ -294,6 +302,8 @@ async function loadOlder() {
 const composingNew = ref(false)
 /** 新会话的第一个问题已发出、还在开终端（新建请求要等 CC 启动，可能几十秒）：先把问题显示出来，开好后自动切过去。 */
 const creating = ref<{ text: string; ts: number } | null>(null)
+/** 给已结束会话发的消息：后台恢复 CC 要十几秒，先显示出来。 */
+const resuming = ref<{ session: string; text: string; ts: number } | null>(null)
 function startNew() {
   saveView()
   reads.reset()
@@ -346,7 +356,10 @@ async function send(): Promise<void> {
   sending.value = !!session
   let success = false
   try {
-    if (session) await api.terminalInput(session.session_id, parts, true, attempt.requestId)
+    if (session) {
+      if (session.history) resuming.value = { session: session.session_id, text, ts: Date.now() }
+      await api.terminalInput(session.session_id, parts, true, attempt.requestId)
+    }
     else {
       creating.value = { text, ts: Date.now() }
       const created = await api.terminalCreate(parts, attempt.requestId)
@@ -367,6 +380,7 @@ async function send(): Promise<void> {
     submission.finish(attempt, success)
     sending.value = false
     if (!session) creating.value = null
+    resuming.value = null
   }
   // 上次发送中途出错、不知道进没进终端：让用户看过终端再决定，确定没发出去就换新编号重发
   if (uncertain) {
@@ -510,7 +524,7 @@ onBeforeUnmount(() => {
           <el-dropdown v-for="s in group.items" :key="s.session_id" trigger="contextmenu" class="session-menu"
             @command="(command: string) => sessionAction(command, s)">
           <div class="session" :class="{ active: s.pid === pid }"
-            :title="[s.cwd, s.history ? '会话已结束，记录仍保留' : `进程 ${s.pid}`, s.control || s.history ? '' : '不在终端里（程序拉起的或标签已关），只能查看'].filter(Boolean).join('\n')"
+            :title="[s.cwd, s.history ? '会话已结束，发消息会在后台恢复' : `进程 ${s.pid}`, s.control || s.history ? '' : '不在终端里（程序拉起的或标签已关），只能查看'].filter(Boolean).join('\n')"
             @click="select(s.pid)"
             @dblclick.prevent="startRename(s)"
           >
@@ -529,6 +543,7 @@ onBeforeUnmount(() => {
             </el-dropdown-menu>
           </template>
           </el-dropdown>
+          <button v-if="group.more" class="more" @click="showMore(group.key)">更多 {{ group.more }}</button>
         </template>
         <p v-if="!sessions.length" class="empty">{{ available ? '还没有 Claude Code 会话' : backend?.supported === false ? '当前设备绑定的终端版本不可用，请检查部署配置' : '找不到本地 claude 命令，请先安装 Claude Code' }}</p>
       </div>
@@ -571,6 +586,10 @@ onBeforeUnmount(() => {
           </div>
           <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
         </template>
+        <template v-if="resuming && current?.session_id === resuming.session">
+          <MessageItem :item="{ key: 'resuming', kind: 'user', text: resuming.text, ts: resuming.ts }" />
+          <div class="working"><span class="spinner" />正在后台恢复会话，启动后自动发送…</div>
+        </template>
         <div v-if="busy" class="working">
           <span class="spinner" />{{ STATUS[current!.status] }}…
           <button v-if="current!.control" class="stop" title="打断（同终端里按 Esc）" @click="press('esc')">停止</button>
@@ -597,7 +616,7 @@ onBeforeUnmount(() => {
         </div>
         <el-input
           ref="input" v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
-          :disabled="sending || (!current && !!creating) || (!!current && !current.control)" :placeholder="placeholder"
+          :disabled="sending || (!current && !!creating) || (!!current && !current.control && !current.history)" :placeholder="placeholder"
           @keydown="onKey" @paste="onPaste"
         />
       </footer>
@@ -627,6 +646,8 @@ onBeforeUnmount(() => {
 .new-session.active, .new-icon.active { border-color: #409eff; color: #409eff; background: #e8f1fd; }
 .group-head { display: flex; align-items: center; gap: 4px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .group-head:hover { color: #606266; }
+.more { display: block; width: 100%; padding: 4px 8px 4px 21px; border: 0; background: none; color: #909399; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.more:hover { color: #409eff; }
 .older { align-self: center; color: #909399; font-size: 12px; }
 .welcome { margin: auto; text-align: center; color: #606266; font-size: 13px; line-height: 1.7; }
 .welcome strong { font-size: 18px; color: #303133; }
