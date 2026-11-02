@@ -106,7 +106,7 @@ let searchTimer = 0
 function onSearch() { clearTimeout(searchTimer); searchTimer = window.setTimeout(() => loadHistory(true), 250) }
 function onListScroll(event: Event) {
   const el = event.target as HTMLElement
-  if (opened.value.has('history') && el.scrollHeight - el.scrollTop - el.clientHeight < 80) void loadHistory()
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) void loadHistory()
 }
 
 // ---------- 条目操作 ----------
@@ -232,8 +232,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="sessions-panel" :class="{ narrow }">
     <aside v-if="!narrow" class="side">
-      <div class="list" @scroll.passive="onListScroll">
-        <template v-for="g in groups" :key="g.key">
+      <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
+      <div class="list">
+        <section v-for="g in groups" :key="g.key" class="group" :class="[g.key, { expanded: g.expanded }]">
           <div class="group-head" @click="toggle(g.key)">
             {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
@@ -245,14 +246,14 @@ onBeforeUnmount(() => {
             </span>
             <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
           </div>
-          <template v-if="g.expanded">
-            <div v-if="g.key === 'history'" class="filter">
+          <div v-if="g.expanded && g.key === 'history'" class="filter">
               <button
                 v-for="b in backends" :key="b.id" class="chip" :class="{ on: historyAis.includes(b.id) }"
                 :title="b.label" @click="toggleAi(b.id)"
               >{{ AI_SHORT[b.id] ?? b.label }}</button>
               <input v-model="query" class="search" placeholder="搜索名称、目录" @input="onSearch">
-            </div>
+          </div>
+          <div v-if="g.expanded" class="group-body" @scroll.passive="g.key === 'history' && onListScroll($event)">
             <el-dropdown
               v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" class="row-menu"
               @command="(c: string) => action(c, s)"
@@ -285,8 +286,8 @@ onBeforeUnmount(() => {
               </template>
             </el-dropdown>
             <p v-if="g.key === 'history' && historyLoading" class="hint">加载中…</p>
-          </template>
-        </template>
+          </div>
+        </section>
       </div>
     </aside>
 
@@ -314,9 +315,16 @@ onBeforeUnmount(() => {
 <style scoped>
 .sessions-panel { flex: 1; min-height: 0; display: flex; background: #fff; }
 .side { width: 230px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
-/* 滚动条出现时不盖住右侧的箭头和时间：预留滚动条位置 */
-.list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 4px 4px 12px 8px; }
-.group-head { box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.list { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 0 8px 8px; }
+.group { flex: none; display: flex; flex-direction: column; min-height: 0; }
+/* 活组按内容撑开，空间不够时收缩、组内滚动；历史展开时占满剩下的高度 */
+.group.expanded { flex: 0 1 auto; }
+.group.history.expanded { flex: 1 1 0; min-height: 120px; }
+.group-head, .filter { flex: none; margin-right: 8px; }
+/* 滚动条出现时不盖住右侧的时间：预留滚动条位置 */
+.group-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-right: 2px; }
+.group.history .group-body { flex: 1 1 0; }
+.group-head { box-sizing: border-box; display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .group-head:hover { color: #606266; }
 .count { color: #c0c4cc; }
 .chevron { flex: none; width: 12px; margin-left: auto; text-align: center; }
