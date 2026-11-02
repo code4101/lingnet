@@ -57,6 +57,8 @@ let attachedRun = ''
 let seq = 0
 
 const running = computed(() => !!run.value || starting.value)
+/** 手机上占位文字只留一句，按键说明放不下。 */
+const narrow = typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 768px)').matches
 
 // ---------- 目标（/goal）与「猜你下一句」 ----------
 
@@ -82,9 +84,13 @@ async function loadGoal(id: string) {
 }
 /** 这一轮结束后 AI 猜的用户下一句：输入框空着时显示在占位文字里，按 Tab 填入。 */
 const suggestion = ref('')
-async function acceptSuggestion(event: KeyboardEvent) {
+function acceptSuggestion(event: KeyboardEvent) {
   if (event.key !== 'Tab' || event.shiftKey || !suggestion.value || draft.value) return
   event.preventDefault()
+  void fillSuggestion()
+}
+/** 把建议放进输入框（电脑按 Tab，手机点提示条）。 */
+async function fillSuggestion() {
   const editor = sender.value?.getSender()
   if (!editor) return
   const text = suggestion.value
@@ -601,6 +607,8 @@ onBeforeUnmount(() => controller?.abort())
           <span class="goal-text">{{ goal.objective }}</span>
           <span v-if="goal.tokens_used" class="goal-used">{{ formatChineseCompactNumber(goal.tokens_used) }} tokens</span>
         </div>
+        <!-- 手机键盘没有 Tab：建议显示成一条，点一下填进输入框 -->
+        <button v-if="narrow && suggestion && !draft && !running" class="suggestion" @click="fillSuggestion">{{ suggestion }}</button>
         <div v-if="queued.length" class="queue">
           <div v-for="(item, index) in queued" :key="item.key" class="queued">
             <span class="queued-no">{{ index + 1 }}</span>
@@ -622,7 +630,7 @@ onBeforeUnmount(() => controller?.abort())
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
         <XSender
           ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="true"
-          :placeholder="running ? '运行中也可以发，先排队，这一轮结束后自动发出' : suggestion ? `${suggestion}（Tab 填入）` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
+          :placeholder="running ? (narrow ? '运行中也可以发，先排队' : '运行中也可以发，先排队，这一轮结束后自动发出') : suggestion && !narrow ? `${suggestion}（Tab 填入）` : narrow ? `给 ${info.label} 发消息` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
           @submit="submit" @cancel="stop" @change="onDraftChange" @paste-file="onPasteFile"
         >
           <template #prefix>
@@ -708,6 +716,14 @@ onBeforeUnmount(() => controller?.abort())
 .remove:hover { background: #f56c6c; }
 .attach.el-button { width: 28px; height: 28px; margin-right: 2px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #606266; font-size: 18px; font-weight: 400; }
 .attach.el-button:hover { background: #f2f3f5; color: #303133; }
+.mode, .model, .effort, .cwd { flex: none; }
+/* 手机上一行放不下：权限、目录一行，模型、强度换到下一行靠右 */
+@media (max-width: 768px) {
+  .composer { padding: 6px 12px 12px; }
+  .composer :deep(.elx-x-sender__prefix) { flex-wrap: wrap; row-gap: 4px; height: auto !important; }
+  .composer :deep(.elx-x-sender__updown-action-list),
+  .composer :deep(.elx-x-sender__content--variant-updown) { height: auto !important; }
+}
 .cwd { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border: 0; border-radius: 6px; background: none; color: #606266; font: inherit; font-size: 12px; cursor: pointer; }
 .cwd:hover { background: #f2f3f5; color: #303133; }
 .cwd-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -721,6 +737,7 @@ onBeforeUnmount(() => controller?.abort())
 .goal.complete .goal-status { color: #909399; }
 .goal-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-used { flex: none; color: #909399; }
+.suggestion { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border: 1px dashed #c0c4cc; border-radius: 8px; background: #fff; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
 .queue { display: flex; flex-direction: column; gap: 2px; }
 .queued { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 8px; background: #f5f7fa; font-size: 13px; color: #606266; }
 .queued-no { flex: none; color: #c0c4cc; font-size: 12px; font-variant-numeric: tabular-nums; }
