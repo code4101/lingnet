@@ -329,7 +329,8 @@ class ClaudeRun(Run):
                 failures = 0
             if failures >= RETRY_MAX:
                 if self.handoffs >= HANDOFF_MAX or not self.session_id:
-                    self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True, "reason": error})
+                    self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True,
+                               "handoffs": self.handoffs, "reason": error})
                     return
                 prompt = self._handoff(failures)
                 self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "handoff": True,

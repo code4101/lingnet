@@ -127,7 +127,7 @@ class Sessions:
             if (ai == TERMINAL_AI and sid in terminal_ids) or ai not in self.chats:
                 continue
             web_keys.add((ai, sid))
-            web.append(self._web_item(ai, sid, row["created_at"], by_key, names))
+            web.append({**self._web_item(ai, sid, row["created_at"], by_key, names), "folder": row["folder"]})
         auto = [live_item(item, "auto") for item in others if (TERMINAL_AI, item["session_id"]) not in web_keys]
         auto.sort(key=lambda item: item["updated_at"], reverse=True)
         # 历史条目数按 AI 分开：直接数缓存的索引，去掉三个活组，不用打开历史
@@ -146,7 +146,7 @@ class Sessions:
             if path:
                 paths.add(path)
         self.activity.forget(paths)
-        return {"terminal_label": self.terminals.label, "web": web,
+        return {"terminal_label": self.terminals.label, "web": web, "folders": self.store.web_folders(),
                 "terminal": terminal_items, "auto": auto,
                 "history_counts": counts}
 
@@ -269,6 +269,36 @@ class Sessions:
         if name:
             self.store.rename_session(ai, new, name)
         self.invalidate()
+
+    # ---------- 网页组的自定义分组 ----------
+
+    def _check_folder(self, folder: str) -> None:
+        if folder and folder not in {row["id"] for row in self.store.web_folders()}:
+            raise LingnetError("分组不存在")
+
+    def add_folder(self, name: str) -> dict[str, str]:
+        name = check_name(name)
+        return {"id": self.store.add_web_folder(name), "name": name}
+
+    def rename_folder(self, folder: str, name: str) -> dict[str, str]:
+        name = check_name(name)
+        if not self.store.rename_web_folder(folder, name):
+            raise LingnetError("分组不存在")
+        return {"id": folder, "name": name}
+
+    def remove_folder(self, folder: str) -> None:
+        self.store.remove_web_folder(folder)
+
+    def order_folders(self, ids: list[str]) -> None:
+        self.store.order_web_folders(ids)
+
+    def move(self, ai: str, session_id: str, folder: str) -> None:
+        """挪到网页组的某个分组（空为默认「网页」组）。终端组、自动组的会话挪进来就成了网页会话。"""
+        self._check_ai(ai)
+        self._check_folder(folder)
+        if self.in_terminal(ai, session_id):
+            raise Conflict("终端组会话在 iTerm2 里，不能挪进网页分组")
+        self.store.move_web_session(ai, session_id, folder)
 
     def order_web(self, ids: list[str]) -> None:
         self.store.order_web_sessions(ids)

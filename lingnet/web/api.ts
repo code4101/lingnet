@@ -108,7 +108,7 @@ export type RunEvent = { seq: number; ts: number } & (
   | { type: 'suggestion'; text: string }
   // 中途 API 报错自动重试：delay 秒后在同一会话「继续」；gave_up：连续失败到上限，不再重试
   // handoff：重试用完仍失败，写交接文件、新开会话接替（from_session 是旧会话），随后的 session 事件给出新会话 id
-  | { type: 'retry'; attempt: number; max: number; delay?: number; reason: string; gave_up?: boolean; handoff?: boolean; from_session?: string }
+  | { type: 'retry'; attempt: number; max: number; delay?: number; reason: string; gave_up?: boolean; handoff?: boolean; from_session?: string; handoffs?: number }
   /** 这一轮已出结果，进程只是在等收尾消息（如「猜你下一句」）：页面按结束处理，事件流继续收。 */
   | { type: 'settled'; session_id?: string | null }
   | { type: 'done'; session_id?: string | null }

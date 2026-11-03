@@ -203,11 +203,31 @@ class Feedback:
                 db.execute(f"INSERT INTO feedback ({names}) SELECT {names} FROM feedback_unique_old")
                 db.execute("DROP TABLE feedback_unique_old")
                 db.executescript(SCHEMA)  # 索引随旧表删掉了，重建
+            self._migrate_favorites(db)
             now = time.time()
             db.executemany(
                 "INSERT OR IGNORE INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 [(key, label, desc, i, now, now) for i, (key, label, desc) in enumerate(DEFAULT_CATEGORIES)])
+
+    @staticmethod
+    def _migrate_favorites(db: sqlite3.Connection) -> None:
+        """早先收藏按单条消息记，收藏回答时 message_id 是回答；改成记在这一轮的提问上，同一轮重复的合并。"""
+        for row in db.execute("SELECT * FROM favorites WHERE role = 'assistant'").fetchall():
+            snap = json.loads(row["snapshot"] or "{}")
+            prompt_mid = snap.get("prompt_mid")
+            if not prompt_mid:
+                continue
+            exists = db.execute("SELECT 1 FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
+                                (row["ai"], row["session_id"], prompt_mid)).fetchone()
+            if not exists:
+                answer = snap.get("answer") or snap.get("text", "")
+                answer_mid = snap.get("answer_mid") or row["message_id"]
+                new = {**snap, "role": "user", "text": snap.get("prompt", ""), "answer": answer, "answer_mid": answer_mid}
+                db.execute("INSERT INTO favorites (ai, session_id, message_id, role, snapshot, created_at) VALUES (?, ?, ?, 'user', ?, ?)",
+                           (row["ai"], row["session_id"], prompt_mid, json.dumps(new, ensure_ascii=False), row["created_at"]))
+            db.execute("DELETE FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
+                       (row["ai"], row["session_id"], row["message_id"]))
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -395,35 +415,72 @@ class Feedback:
             if not page["items"] or offset >= page["total"]:
                 return
 
-    # ---------- 收藏：一条消息收藏一次，存证据快照 ----------
+    # ---------- 收藏：一轮问答收藏一次，存证据快照 ----------
+    # 收藏的是“这一问和它的回答”：提问或最终回答上点哪个都一样，统一记在这一轮的提问上（message_id = 提问的消息 id），
+    # 快照里同时存提问和最终回答；更多上下文凭会话 id 回原会话看。
 
     def star(self, ai: str, session_id: str, message_id: str) -> dict[str, Any]:
-        """收藏这条消息；已收藏的原样返回。"""
+        """收藏这条消息所在的一轮问答；已收藏的原样返回。"""
         self._check_identity(ai, session_id, message_id)
+        items, cwd = self.resolve(ai, session_id)
+        context = message_context(items, message_id)
+        key = context.get("prompt_mid") or message_id
         with self._connect() as db:
             row = db.execute("SELECT * FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
-                             (ai, session_id, message_id)).fetchone()
+                             (ai, session_id, key)).fetchone()
         if row:
             return _favorite(row)
-        items, cwd = self.resolve(ai, session_id)
-        snapshot = {**message_context(items, message_id), "cwd": cwd}
+        snapshot = {**(message_context(items, key) if key != message_id else context), "cwd": cwd}
         with self._lock, self._connect() as db:
             db.execute("INSERT OR IGNORE INTO favorites (ai, session_id, message_id, role, snapshot, created_at)"
                        " VALUES (?, ?, ?, ?, ?, ?)",
-                       (ai, session_id, message_id, snapshot["role"], json.dumps(snapshot, ensure_ascii=False), time.time()))
+                       (ai, session_id, key, snapshot["role"], json.dumps(snapshot, ensure_ascii=False), time.time()))
             row = db.execute("SELECT * FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
-                             (ai, session_id, message_id)).fetchone()
+                             (ai, session_id, key)).fetchone()
         return _favorite(row)
 
     def unstar(self, ai: str, session_id: str, message_id: str) -> None:
+        """取消这条消息所在一轮的收藏：传提问或回答的 id 都行。"""
+        keys = {message_id}
+        try:
+            items, _ = self.resolve(ai, session_id)
+            keys.add(message_context(items, message_id).get("prompt_mid") or message_id)
+        except (LookupError, LingnetError):
+            pass  # 会话记录没了也能按 id 取消
         with self._lock, self._connect() as db:
-            db.execute("DELETE FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?", (ai, session_id, message_id))
+            for key in keys:
+                db.execute("DELETE FROM favorites WHERE ai = ? AND session_id = ?"
+                           " AND (message_id = ? OR json_extract(snapshot, '$.answer_mid') = ?)", (ai, session_id, key, key))
 
     def starred(self, ai: str, session_id: str) -> list[str]:
-        """这个会话里收藏了的消息 id。"""
+        """这个会话里已收藏的那几轮问答涉及的消息 id：提问（图文混发的几条都算）和这一轮的最终回答。"""
         with self._connect() as db:
-            rows = db.execute("SELECT message_id FROM favorites WHERE ai = ? AND session_id = ?", (ai, session_id)).fetchall()
-        return [row[0] for row in rows]
+            rows = db.execute("SELECT message_id, snapshot FROM favorites WHERE ai = ? AND session_id = ?",
+                              (ai, session_id)).fetchall()
+        if not rows:
+            return []
+        try:
+            items, _ = self.resolve(ai, session_id)
+        except (LookupError, LingnetError):
+            items = []
+        index = {item.get("mid"): i for i, item in enumerate(items) if item.get("mid")}
+        mids: list[str] = []
+        for mid, raw in rows:
+            mids.append(mid)
+            answer = json.loads(raw or "{}").get("answer_mid")
+            if mid in index:
+                i = index[mid]
+                # 这一轮的提问可能拆成几条；最终回答以会话当前内容为准（收藏时回答可能还没写完）
+                while i + 1 < len(items) and items[i + 1]["kind"] == "user":
+                    i += 1
+                    mids.append(items[i].get("mid", ""))
+                try:
+                    answer = message_context(items, mid).get("answer_mid") or answer
+                except (LookupError, LingnetError):
+                    pass
+            if answer:
+                mids.append(answer)
+        return list(dict.fromkeys(m for m in mids if m))
 
     def collection(self, kind: str = "", ai: str = "", role: str = "", tag: str = "", category: str = "", q: str = "",
                    limit: int = 100, offset: int = 0) -> dict[str, Any]:
@@ -446,10 +503,9 @@ class Feedback:
             args += a
         if kind in ("", "favorite") and not tag and not category:
             where, a = ["1"], []
-            for column, value in (("ai", ai), ("role", role)):
-                if value:
-                    where.append(f"{column} = ?")
-                    a.append(value)
+            if ai:  # 收藏是一问一答，不分消息方
+                where.append("ai = ?")
+                a.append(ai)
             if q:
                 where.append("snapshot LIKE ?")
                 a.append(f"%{q}%")

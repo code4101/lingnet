@@ -391,6 +391,8 @@ def test_api_error_hands_off_to_new_session(client, lingnet, flaky, monkeypatch,
     # 新会话顶替旧会话在网页组的位置，沿用名字
     store = lingnet.node.sessions.store
     assert store.session_names().get(("claude-code", "s7")) == "我的任务"
+    web = [w["session_id"] for w in store.web_sessions()]
+    assert "s7" in web and "s1" not in web
 
 
 def test_synthetic_api_error_then_stream_closes_retries(client, lingnet, flaky):

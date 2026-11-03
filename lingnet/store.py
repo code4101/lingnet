@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS web_sessions (
     created_at REAL NOT NULL,
     PRIMARY KEY (ai, session_id)
 );
+-- 网页组的自定义分组：只是界面上分开放，会话本身都是网页组的；web_sessions.folder 为空即默认「网页」组。
+CREATE TABLE IF NOT EXISTS web_folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    position REAL NOT NULL
+);
 -- 灵网显示名按 AI + 会话 id 保存，任何组都可改；不改写 CC / Codex 自己的记录文件。
 CREATE TABLE IF NOT EXISTS session_names (
     ai TEXT NOT NULL,
@@ -178,6 +184,7 @@ class Store:
                 "turns": {"runtime": "TEXT NOT NULL DEFAULT ''", "model": "TEXT NOT NULL DEFAULT ''",
                           "owner": "TEXT NOT NULL DEFAULT ''"},
                 "messages": {"owner": "TEXT NOT NULL DEFAULT ''"},
+                "web_sessions": {"folder": "TEXT NOT NULL DEFAULT ''"},
             }.items():
                 existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                 for name, declaration in fields.items():
@@ -219,13 +226,48 @@ class Store:
 
     def web_sessions(self) -> list[dict[str, Any]]:
         """网页组，按用户拖动的顺序。"""
-        return self._all('SELECT ai, session_id, created_at FROM web_sessions ORDER BY position, created_at')
+        return self._all('SELECT ai, session_id, created_at, folder FROM web_sessions ORDER BY position, created_at')
 
-    def add_web_session(self, ai: str, session_id: str) -> None:
-        """登记进网页组，排最后；已登记的不动顺序。"""
+    def add_web_session(self, ai: str, session_id: str, folder: str = '') -> None:
+        """登记进网页组（folder 为分组 id），排最后；已登记的不动顺序和分组。"""
         with self._connect() as conn:
-            conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at) '
-                         'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM web_sessions', (ai, session_id, time.time()))
+            conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at, folder) '
+                         'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ?, ? FROM web_sessions',
+                         (ai, session_id, time.time(), folder))
+
+    def move_web_session(self, ai: str, session_id: str, folder: str) -> None:
+        """挪到另一个分组的最后；没登记的先登记。"""
+        with self._connect() as conn:
+            conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at, folder) '
+                         'VALUES (?, ?, 0, ?, ?)', (ai, session_id, time.time(), folder))
+            conn.execute('UPDATE web_sessions SET folder=?, position=(SELECT COALESCE(MAX(position), 0) + 1 FROM web_sessions) '
+                         'WHERE ai=? AND session_id=?', (folder, ai, session_id))
+
+    def web_folders(self) -> list[dict[str, Any]]:
+        return self._all('SELECT id, name FROM web_folders ORDER BY position')
+
+    def add_web_folder(self, name: str) -> str:
+        folder = uuid.uuid4().hex[:12]
+        with self._connect() as conn:
+            conn.execute('INSERT INTO web_folders(id, name, position) '
+                         'SELECT ?, ?, COALESCE(MAX(position), 0) + 1 FROM web_folders', (folder, name))
+        return folder
+
+    def rename_web_folder(self, folder: str, name: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute('UPDATE web_folders SET name=? WHERE id=?', (name, folder)).rowcount > 0
+
+    def remove_web_folder(self, folder: str) -> None:
+        """删分组：里面的会话回到默认「网页」组，不关闭。"""
+        with self._connect() as conn:
+            conn.execute("UPDATE web_sessions SET folder='' WHERE folder=?", (folder,))
+            conn.execute('DELETE FROM web_folders WHERE id=?', (folder,))
+
+    def order_web_folders(self, ids: list[str]) -> None:
+        rank = {fid: index for index, fid in enumerate(dict.fromkeys(ids))}
+        rows = sorted(self.web_folders(), key=lambda row: rank.get(row['id'], len(rank)))
+        with self._connect() as conn:
+            conn.executemany('UPDATE web_folders SET position=? WHERE id=?', [(i + 1, row['id']) for i, row in enumerate(rows)])
 
     def remove_web_session(self, ai: str, session_id: str) -> None:
         with self._connect() as conn:
@@ -234,14 +276,14 @@ class Store:
     def replace_web_session(self, ai: str, old: str, new: str) -> None:
         """新会话顶替旧会话在网页组的位置（接替用），旧会话移出网页组。"""
         with self._connect() as conn:
-            row = conn.execute('SELECT position FROM web_sessions WHERE ai=? AND session_id=?', (ai, old)).fetchone()
+            row = conn.execute('SELECT position, folder FROM web_sessions WHERE ai=? AND session_id=?', (ai, old)).fetchone()
             conn.execute('DELETE FROM web_sessions WHERE ai=? AND session_id=?', (ai, old))
             if row is None:
                 conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at) '
                              'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM web_sessions', (ai, new, time.time()))
             else:
-                conn.execute('INSERT OR REPLACE INTO web_sessions(ai, session_id, position, created_at) VALUES (?, ?, ?, ?)',
-                             (ai, new, row[0], time.time()))
+                conn.execute('INSERT OR REPLACE INTO web_sessions(ai, session_id, position, created_at, folder) '
+                             'VALUES (?, ?, ?, ?, ?)', (ai, new, row[0], time.time(), row[1]))
 
     def order_web_sessions(self, ids: list[str]) -> None:
         """按给出的会话 id 重排网页组；没列出的保持原相对顺序排在后面。"""

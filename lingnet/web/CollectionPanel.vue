@@ -9,12 +9,12 @@ import { useCategories } from './chat/feedback'
 import FeedbackEditor from './chat/FeedbackEditor.vue'
 import { formatStamp } from './chat/time'
 
-/** 评论收藏：消息下写的评论和收藏的消息，一起按时间倒序；左栏按收藏 / 评论 / 评论标签筛，顶上按 AI、消息方搜索。
+/** 评论收藏：消息下写的评论和收藏的消息，按时间倒序；左栏分收藏、评论（下列评论标签），手机上换成顶上的下拉，顶上还可按 AI、消息方搜索。
  *  点原文展开这一轮的上下文，「打开会话」回到原会话。早先点赞点踩时选的类别有记录才列出。 */
 const api = useApi()
 const { categories, reload: reloadCategories } = useCategories()
 
-const filters = ref<CollectionFilters>({ kind: '' })
+const filters = ref<CollectionFilters>({ kind: 'comment' })
 const counts = ref<CollectionCounts>({ favorite: 0, comment: 0, tags: [] })
 const items = ref<CollectionItem[]>([])
 const total = ref(0), loading = ref(false)
@@ -26,8 +26,8 @@ const AI_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex:
 const labels = computed(() => new Map(categories.value.map(c => [c.key, c.label])))
 const usedCategories = computed(() => categories.value.filter(c => c.count))
 
-/** 左栏当前选中项：''=全部，favorite，comment，tag:<标签>，cat:<类别 key> */
-const side = computed(() => filters.value.tag ? `tag:${filters.value.tag}` : filters.value.category ? `cat:${filters.value.category}` : filters.value.kind || '')
+/** 左栏当前选中项：favorite，comment，tag:<标签>，cat:<类别 key> */
+const side = computed(() => filters.value.tag ? `tag:${filters.value.tag}` : filters.value.category ? `cat:${filters.value.category}` : filters.value.kind || 'comment')
 function pick(key: string) {
   const [kind, value = ''] = key.split(/:(.*)/s)
   filters.value = { ...filters.value, kind: kind === 'tag' || kind === 'cat' ? 'comment' : kind as CollectionFilters['kind'],
@@ -88,14 +88,11 @@ async function exportAll() {
 <template>
   <div class="collection-panel">
     <aside class="side">
-      <button class="cat" :class="{ active: side === '' }" @click="pick('')">
-        <span class="cat-label">全部</span><span class="count">{{ counts.favorite + counts.comment || '' }}</span>
-      </button>
       <button class="cat" :class="{ active: side === 'favorite' }" @click="pick('favorite')">
         <span class="cat-label">收藏</span><span class="count">{{ counts.favorite || '' }}</span>
       </button>
       <button class="cat" :class="{ active: side === 'comment' }" @click="pick('comment')">
-        <span class="cat-label">全部评论</span><span class="count">{{ counts.comment || '' }}</span>
+        <span class="cat-label">评论</span><span class="count">{{ counts.comment || '' }}</span>
       </button>
       <button
         v-for="t in counts.tags" :key="t.tag" class="cat sub" :class="{ active: side === `tag:${t.tag}` }"
@@ -109,6 +106,11 @@ async function exportAll() {
 
     <section class="main">
       <div class="filters">
+        <el-select :model-value="side" size="small" class="pick side-pick" @update:model-value="pick">
+          <el-option value="favorite" label="收藏" /><el-option value="comment" label="评论" />
+          <el-option v-for="t in counts.tags" :key="t.tag" :value="`tag:${t.tag}`" :label="`　${t.tag}`" />
+          <el-option v-for="c in usedCategories" :key="c.key" :value="`cat:${c.key}`" :label="`　${c.label}`" />
+        </el-select>
         <el-input v-model="filters.q" size="small" class="search" placeholder="搜索评论和消息原文" clearable />
         <el-select v-model="filters.ai" size="small" class="pick" placeholder="全部 AI" clearable>
           <el-option value="claude-code" label="Claude Code" /><el-option value="codex" label="Codex" />
@@ -198,5 +200,6 @@ async function exportAll() {
 .ids { margin: 0; color: #a8abb2; word-break: break-all; }
 .empty { color: #909399; font-size: 13px; }
 .more { align-self: flex-start; }
-@media (max-width: 768px) { .side { display: none; } }
+.side-pick { display: none; }
+@media (max-width: 768px) { .side { display: none; } .side-pick { display: inline-flex; width: 96px; } }
 </style>

@@ -192,6 +192,14 @@ class BtwQuestion(BaseModel):
     cwd: str = ""
 
 
+class FolderName(BaseModel):
+    name: str
+
+
+class SessionMove(BaseModel):
+    folder: str = ""
+
+
 class WebOrder(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=1000)
 
@@ -842,6 +850,29 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def session_history(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=200), q: str = "",
                         ai: str = Query("", description="逗号分隔的 AI id，空为全部")):
         return sessions.history(offset, limit, q, [x for x in ai.split(",") if x])
+
+    @router.post("/sessions/folders")
+    def add_folder(payload: FolderName):
+        return _call(sessions.add_folder, payload.name)
+
+    @router.put("/sessions/folders/order")
+    def order_folders(payload: WebOrder):
+        sessions.order_folders(payload.ids)
+        return {"ok": True}
+
+    @router.put("/sessions/folders/{folder}")
+    def rename_folder(folder: str, payload: FolderName):
+        return _call(sessions.rename_folder, folder, payload.name)
+
+    @router.delete("/sessions/folders/{folder}")
+    def remove_folder(folder: str):
+        sessions.remove_folder(folder)
+        return {"ok": True}
+
+    @router.post("/sessions/{ai}/{session_id}/move")
+    def move_session(ai: str, session_id: str, payload: SessionMove):
+        _call(sessions.move, ai, session_id, payload.folder)
+        return {"ok": True}
 
     @router.put("/sessions/web-order")
     def order_web_sessions(payload: WebOrder):
