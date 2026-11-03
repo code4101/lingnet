@@ -1,7 +1,9 @@
 """会话的工作区间：会话栏每组下面的时间轴，在工作的时段画实线。
 
-会话记录（CC 的 projects/*.jsonl、Codex 的 rollout-*.jsonl）每行带 timestamp；相邻两条记录相隔不超过 GAP 就算
-一直在工作，连成一段。
+工作区间 = 一轮从提问到停下的整段，中间跑工具、等子代理没有新记录也算在内：
+- CC 每轮结束写一条 turn_duration（带 durationMs），整段 [结束 - durationMs, 结束]；
+- Codex 有 task_started / task_complete（中断为 turn_aborted），开始到结束整段，没结束的接到最新一条记录。
+没有轮次标记的（CC 中断的轮次、正在跑的这一轮）按记录时间兜底：相邻两条相隔不超过 GAP 连成一段。
 
 开销：每个文件最多每分钟检查一次（时间轴不需要更细）；检查时只读上次之后新写入的部分、只扫时间戳不解析整行 JSON，
 历史部分算过就缓存着，不重算。
@@ -22,6 +24,7 @@ REFRESH = 60
 #: 每个会话最多保留这么多段（太老的合并掉）
 MAX_SPANS = 400
 _STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
+_DURATION = re.compile(rb'"durationMs"\s*:\s*(\d+)')
 
 
 class _State:
@@ -29,6 +32,7 @@ class _State:
         self.offset = 0
         self.checked_at = 0.0
         self.spans: list[list[int]] = []
+        self.turn_from = 0  # Codex 正在进行的一轮从何时开始，0 = 不在轮内
 
 
 class Activity:
@@ -58,7 +62,7 @@ class Activity:
                 for line in data[:end].splitlines():
                     match = _STAMP.search(line)
                     if match and (ts := iso_ms(match.group(1).decode("ascii", "ignore"))):
-                        _add(state.spans, ts)
+                        _scan(state, line, ts)
                 state.offset += end
                 if len(state.spans) > MAX_SPANS:
                     head = state.spans[: len(state.spans) - MAX_SPANS + 1]
@@ -71,10 +75,26 @@ class Activity:
                 del self._files[path]
 
 
-def _add(spans: list[list[int]], ts: int) -> None:
-    if spans and spans[-1][0] - GAP <= ts <= spans[-1][1] + GAP:
-        spans[-1][0], spans[-1][1] = min(spans[-1][0], ts), max(spans[-1][1], ts)
-    elif not spans or ts > spans[-1][1]:
-        spans.append([ts, ts])
-    # 比最后一段还早又接不上的（极少见的乱序行）不画
+def _scan(state: _State, line: bytes, ts: int) -> None:
+    _merge(state.spans, ts, ts)
+    if b'"turn_duration"' in line and (match := _DURATION.search(line)):
+        _merge(state.spans, ts - int(match.group(1)), ts)
+    elif b'"task_started"' in line:
+        state.turn_from = ts
+    elif state.turn_from:
+        _merge(state.spans, state.turn_from, ts)
+        if b'"task_complete"' in line or b'"turn_aborted"' in line:
+            state.turn_from = 0
 
+
+def _merge(spans: list[list[int]], a: int, b: int) -> None:
+    """把 [a, b] 并进按时间排好的段里，和相隔不超过 GAP 的段连成一段；新记录多在末尾，从后往前找。"""
+    j = len(spans)
+    while j and spans[j - 1][0] - GAP > b:
+        j -= 1
+    i = j
+    while i and spans[i - 1][1] + GAP >= a:
+        i -= 1
+    if i < j:
+        a, b = min(a, spans[i][0]), max(b, spans[j - 1][1])
+    spans[i:j] = [[a, b]]

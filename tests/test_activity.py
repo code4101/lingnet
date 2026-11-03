@@ -28,3 +28,20 @@ def test_spans_join_close_records_and_read_incrementally(tmp_path, monkeypatch):
         file.write('{"timestamp": "2026-11-03T05:00:00Z"')
     clock[0] += 61
     assert len(tracker.spans(path)) == 2
+
+
+def test_turn_covers_silent_tool_runs(tmp_path):
+    path = tmp_path / "s.jsonl"
+    rows = [  # CC：一轮 10 分钟，中间跑了 8 分钟工具没写记录
+        {"type": "user", "timestamp": "2026-11-03T01:00:00Z"},
+        {"type": "assistant", "timestamp": "2026-11-03T01:01:00Z"},
+        {"type": "user", "timestamp": "2026-11-03T01:09:00Z"},
+        {"type": "system", "subtype": "turn_duration", "durationMs": 600_000, "timestamp": "2026-11-03T01:10:00Z"},
+        # Codex：task_started 到 task_complete 整段
+        {"type": "event_msg", "payload": {"type": "task_started"}, "timestamp": "2026-11-03T02:00:00Z"},
+        {"type": "response_item", "timestamp": "2026-11-03T02:01:00Z"},
+        {"type": "event_msg", "payload": {"type": "task_complete"}, "timestamp": "2026-11-03T02:20:00Z"},
+        {"type": "user", "timestamp": "2026-11-03T03:00:00Z"},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [(b - a) // 60_000 for a, b in Activity().spans(path)] == [10, 20, 0]
