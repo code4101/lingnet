@@ -2,73 +2,85 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type FeedbackInput } from '../api'
+import { errorMessage, useApi, type FeedbackInput, type FeedbackRecord } from '../api'
 import { useFeedback } from './feedback'
 
-/** 消息下的评论：一个按钮，点开写一段话，不分好坏；带一个分类标签，默认「评论」，可改成任意文字。
- *  ⌘/Ctrl+Enter 保存，清空保存即删除。早先点过的赞踩、类别照旧保存在记录里，这里不再单独操作。 */
+/** 消息下的评论：一条消息可以写多条，每条一段话、带一个分类标签（默认「评论」，可写任意文字）。
+ *  按钮新写一条；下面逐行列出已有的，点正文就地修改，悬停出现 ✕ 删除。⌘/Ctrl+Enter 保存，改成空即删除。
+ *  早先点过的赞踩、类别照旧保存在记录里，没有评论正文的显示当时的类别和说明。 */
 const props = defineProps<{ mid: string; align?: 'start' | 'end' }>()
 const feedback = useFeedback()!
-const record = computed(() => feedback.records.value.get(props.mid))
+const list = computed(() => feedback.records.value.get(props.mid) ?? [])
 
 const api = useApi()
 const DEFAULT_TAG = '评论'
-const saving = ref(false), open = ref(false), draft = ref(''), tag = ref(DEFAULT_TAG)
-/** 标签候选：用过的标签按次数排，打开时取一次。 */
+/** 正在编辑哪条：'new' 是新写一条，其余是反馈 id，空是没在编辑 */
+const editing = ref('')
+const saving = ref(false), draft = ref(''), tag = ref(DEFAULT_TAG)
+/** 标签候选：用过的标签按次数从多到少，打开编辑时取一次。可以下拉选，也可以直接输入新标签。
+ *  框里的字只匹配到它自己（如已填好的「前端」）或什么都没匹配到时，列出全部，免得下拉只剩一项。 */
 const tagOptions = ref<string[]>([DEFAULT_TAG])
 function suggestTags(query: string, done: (items: { value: string }[]) => void) {
   const q = query.trim()
-  done(tagOptions.value.filter(t => !q || t.includes(q)).map(value => ({ value })))
+  const hits = tagOptions.value.filter(t => !q || t.includes(q))
+  done((hits.length > 1 || (hits.length === 1 && hits[0] !== q) ? hits : tagOptions.value).map(value => ({ value })))
 }
 const labels = computed(() => new Map(feedback.categories.value.map(c => [c.key, c.label])))
-/** 收起时显示一行摘要：评论，没有评论的旧记录显示当时的类别和说明。 */
-const summary = computed(() => {
-  const r = record.value
-  if (!r) return ''
-  return r.remark || [...r.categories.map(k => labels.value.get(k) ?? k), r.comment].filter(Boolean).join(' · ')
-})
+/** 一条反馈收起时的一行字：评论正文；没有正文的旧记录显示当时的类别和说明。 */
+const lineOf = (r: FeedbackRecord) => r.remark || [...r.categories.map(k => labels.value.get(k) ?? k), r.comment].filter(Boolean).join(' · ')
 
-function toggle() {
-  if (!open.value) {
-    draft.value = record.value?.remark ?? ''
-    tag.value = record.value?.tag || DEFAULT_TAG
-    api.feedbackTags().then(list => { tagOptions.value = list }).catch(() => {})
-  }
-  open.value = !open.value
+function open(r?: FeedbackRecord) {
+  editing.value = r?.id ?? 'new'
+  draft.value = r?.remark ?? ''
+  tag.value = r?.tag || DEFAULT_TAG
+  api.feedbackTags().then(found => { tagOptions.value = found }).catch(() => {})
 }
+function toggleNew() { if (editing.value === 'new') editing.value = ''; else open() }
 async function save() {
-  const r = record.value
+  const r = list.value.find(item => item.id === editing.value)
+  if (!r && !draft.value.trim()) { editing.value = ''; return }
   const input: FeedbackInput = { rating: r?.rating ?? '', categories: [...(r?.categories ?? [])], comment: r?.comment ?? '',
     expected: r?.expected ?? '', remark: draft.value, tag: tag.value.trim() || DEFAULT_TAG }
   saving.value = true
-  try { await feedback.save(props.mid, input) } catch (error) { ElMessage.error(errorMessage(error)); return } finally { saving.value = false }
-  open.value = false
+  try { await feedback.save(props.mid, input, r?.id) } catch (error) { ElMessage.error(errorMessage(error)); return } finally { saving.value = false }
+  editing.value = ''
+}
+async function remove(r: FeedbackRecord) {
+  try { await feedback.remove(props.mid, r.id) } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void save() }
-  else if (event.key === 'Escape') open.value = false
+  else if (event.key === 'Escape') editing.value = ''
 }
 </script>
 
 <template>
-  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: !!summary, open }]">
+  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: list.length > 0, open: !!editing }]">
+    <!-- 图标一行：时间等附注（插槽）贴着图标，靠外侧；评论内容另起行，不会把时间推开 -->
     <div class="bar">
-      <button class="icon" :class="{ on: open || !!summary }" title="评论" @click="toggle">
+      <slot v-if="align === 'end'" />
+      <button class="icon" :class="{ on: editing === 'new' || list.length > 0 }" title="写一条评论" @click="toggleNew">
         <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" /></svg>
       </button>
-      <span v-if="summary && !open" class="summary" :title="summary" @click="toggle"><span v-if="record?.remark" class="tag">{{ record.tag || DEFAULT_TAG }}</span>{{ summary }}</span>
+      <slot v-if="align !== 'end'" />
     </div>
-    <div v-if="open" class="remark">
+    <template v-for="r in list" :key="r.id">
+      <div v-if="editing !== r.id && lineOf(r)" class="line">
+        <span class="summary" :title="lineOf(r)" @click="open(r)"><span v-if="r.remark" class="tag">{{ r.tag || DEFAULT_TAG }}</span>{{ lineOf(r) }}</span>
+        <button class="del" title="删除这条评论" @click="remove(r)">✕</button>
+      </div>
+    </template>
+    <div v-if="editing" class="remark">
       <div class="tag-input"><el-autocomplete
         v-model="tag" size="small" :fetch-suggestions="suggestTags" :trigger-on-focus="true"
-        placeholder="标签" maxlength="40" title="分类标签：默认「评论」，可改成任意文字" @keydown.esc="open = false"
-      /></div>
+        placeholder="标签" maxlength="40" title="分类标签：下拉选用过的（按次数排），也可以直接输入新的" @keydown.esc="editing = ''"
+      ><template #suffix><span class="caret">⌄</span></template></el-autocomplete></div>
       <el-input
         v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" placeholder="评论（⌘/Ctrl+Enter 保存）"
         maxlength="10000" @keydown="onKey"
       />
       <div class="remark-ops">
-        <el-button size="small" text @click="open = false">收起</el-button>
+        <el-button size="small" text @click="editing = ''">收起</el-button>
         <el-button size="small" type="primary" :loading="saving" @click="save">保存</el-button>
       </div>
     </div>
@@ -78,7 +90,7 @@ function onKey(event: KeyboardEvent) {
 <style scoped>
 .feedback { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .feedback.end { align-items: flex-end; }
-.bar { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.bar { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a8abb2; cursor: pointer; }
 .icon:hover { background: #f0f2f5; color: #606266; }
 .icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
@@ -87,5 +99,10 @@ function onKey(event: KeyboardEvent) {
 .remark-ops { display: flex; justify-content: flex-end; }
 .tag-input { width: 140px; }
 .tag { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 3px; background: #ecf5ff; color: #409eff; font-size: 11px; line-height: 16px; }
+.line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.del { flex: none; visibility: hidden; padding: 0 4px; border: 0; background: none; color: #c0c4cc; font-size: 11px; cursor: pointer; }
+.line:hover .del { visibility: visible; }
+.del:hover { color: #f56c6c; }
 .summary { min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #909399; cursor: pointer; }
+.caret { color: #a8abb2; font-size: 12px; line-height: 1; pointer-events: none; }
 </style>
