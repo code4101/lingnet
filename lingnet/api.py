@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
+from lingnet.codesync import CodeSync
 from lingnet.errors import Conflict, LingnetError, PeerError, Uncertain
 from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
@@ -459,6 +460,24 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "嵌入模式随宿主重启")
         service["request_restart"]()
         return service_view()
+
+    # ---------- 代码同步：一键与 GitHub 一致且最新 ----------
+
+    def code_updated() -> str:
+        if service is None:
+            return "宿主重启后生效"
+        service["request_restart"]()
+        return "空闲后重启生效"
+
+    code_sync = CodeSync(node.platform, lambda: node.display_name(), on_updated=code_updated)
+
+    @router.get("/code-sync")
+    def code_sync_status(refresh: bool = False):
+        return code_sync.status(refresh)
+
+    @router.post("/code-sync")
+    def code_sync_start():
+        return code_sync.start()
 
     # ---------- 对端名录 ----------
 

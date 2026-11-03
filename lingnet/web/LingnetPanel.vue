@@ -2,6 +2,7 @@
 import { computed, provide, ref, type PropType } from 'vue'
 
 import { API_KEY, createApi, type HttpClient } from './api'
+import CodeSyncButton from './CodeSyncButton.vue'
 import CollabPanel from './CollabPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
@@ -77,6 +78,8 @@ function onTab(event: MouseEvent, next: Tab) {
           :title="t.hint" @click="onTab($event, t.key)"
         >{{ t.label }}</a>
       </template>
+      <span class="sep" />
+      <CodeSyncButton />
     </nav>
     <div class="body">
       <!-- 切换标签时保留各页状态（对话流、轮询），首次打开才挂载。 -->

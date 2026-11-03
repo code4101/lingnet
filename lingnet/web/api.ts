@@ -177,6 +177,12 @@ export type TerminalPart = { text: string } | { path: string }
 export type TerminalKey = 'enter' | 'esc' | 'tab' | 'shift-tab' | 'up' | 'down' | 'left' | 'right' | 'ctrl-c' | 'backspace'
   | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
 
+export interface CodeSyncView {
+  available: boolean; running?: boolean; step?: string; error?: string; fetch_error?: string; fetched_at?: number
+  changed?: number; ahead?: number; behind?: number; branch?: string; head?: string; merging?: boolean
+  last?: { ok: boolean; at: number; seconds: number; notes?: string[]; effect?: string; step?: string; error?: string } | null
+}
+
 const ADMIN = '/lingnet/admin'
 
 /** 本机 Claude Code / Codex 的一个 skill；开关写各自原生配置（skillOverrides / [[skills.config]]）。 */
@@ -234,6 +240,9 @@ export function createApi(binding: LingnetHostBinding) {
     /** 导入对方的配置 JSON（也接受 地址#令牌），新增或更新对端。 */
     importConfig: (config: unknown) => data(http.post<Peer>(`${ADMIN}/peers/import`, { config }, { timeout: 30_000 })),
     restartService: () => data(http.post<ServiceInfo>(`${ADMIN}/service/restart`)),
+    /** 代码同步：本机灵网代码与 GitHub 的差异；start 一键提交、合并、推送并让新代码生效。 */
+    codeSync: (refresh = false) => data(http.get<CodeSyncView>(`${ADMIN}/code-sync`, { params: { refresh } })),
+    startCodeSync: () => data(http.post<CodeSyncView>(`${ADMIN}/code-sync`)),
     listPeers: () => data(http.get<Peer[]>(`${ADMIN}/peers`)),
     addPeer: (payload: { connection?: string; url?: string; token?: string; name?: string; notes?: string }) =>
       data(http.post<Peer>(`${ADMIN}/peers`, payload, { timeout: 30_000 })),
