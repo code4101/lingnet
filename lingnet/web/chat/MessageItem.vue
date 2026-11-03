@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Bubble } from 'vue-element-plus-x'
 import { MarkdownRenderer } from 'x-markdown-vue'
@@ -7,6 +7,7 @@ import './markdown.css'
 
 import { errorMessage, formatSize, useApi } from '../api'
 import type { DisplayItem, FileRef } from './display'
+import { fileName, isImage, localImageUrl, localPath, openBlob, previewType, saveHref } from './localFiles'
 import FeedbackBar from './FeedbackBar.vue'
 import { useFeedback } from './feedback'
 import ThinkingBlock from './ThinkingBlock.vue'
@@ -47,42 +48,82 @@ const looseImages = computed(() => {
 })
 const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
 
+/** 大图查看：用户消息看随消息发的图片，AI 回复看正文里内嵌的本机图片。 */
+const viewerUrls = ref<string[]>([])
+const viewerNames = ref<string[]>([])
 const viewing = ref(-1)
 const viewIndex = ref(0)
-function view(i: number) { viewing.value = i; viewIndex.value = i }
-function save(href: string, name: string) {
-  Object.assign(document.createElement('a'), { href, download: name }).click()
+function openViewer(urls: string[], names: string[], i: number) {
+  viewerUrls.value = urls
+  viewerNames.value = names
+  viewing.value = i
+  viewIndex.value = i
+}
+function view(i: number) {
+  const images = user.value?.images ?? []
+  openViewer(images, images.map((src, k) => `image-${k + 1}.${/^data:image\/(\w+)/.exec(src)?.[1]?.replace('jpeg', 'jpg') ?? 'png'}`), i)
 }
 function saveImage(i: number) {
-  const src = user.value?.images[i]
-  if (!src) return
-  const ext = /^data:image\/(\w+)/.exec(src)?.[1]?.replace('jpeg', 'jpg') ?? 'png'
-  save(src, `image-${i + 1}.${ext}`)
+  const src = viewerUrls.value[i]
+  if (src) saveHref(src, viewerNames.value[i] ?? `image-${i + 1}.png`)
 }
 
-// 浏览器能安全直接打开的类型；html、svg 等会执行脚本的一律当纯文本看。
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i
-const TEXT_EXT = /\.(txt|md|markdown|json|jsonl|csv|tsv|log|py|js|mjs|ts|vue|ya?ml|toml|ini|cfg|conf|sh|bat|ps1|xml|html?|svg|sql|go|rs|java|kt|c|cc|cpp|h|hpp|css|scss|diff|patch)$/i
-const previewType = (name: string) =>
-  /\.pdf$/i.test(name) ? 'application/pdf'
-    : IMAGE_EXT.test(name) ? '' // 保留原类型
-      : TEXT_EXT.test(name) ? 'text/plain;charset=utf-8' : undefined
 const api = useApi()
 async function openFile(file: FileRef, download = false) {
-  const type = download ? undefined : previewType(file.name)
-  // 新标签要在点击当下打开，等取回文件再填地址，不会被拦截弹窗。
-  const tab = type === undefined ? null : window.open('', '_blank')
-  try {
-    const blob = await api.chatUploadBlob(file.path)
-    const url = URL.createObjectURL(type ? new Blob([blob], { type }) : blob)
-    if (tab) tab.location.href = url
-    else save(url, file.name)
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  } catch (error) {
-    tab?.close()
-    ElMessage.error(errorMessage(error))
+  try { await openBlob(() => api.chatUploadBlob(file.path), file.name, download) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+/** AI 回复里的本机文件（同 Codex）：![](/abs/a.png) 经灵网取回内嵌显示、点开看大图；[a.pdf](/abs/a.pdf) 点开预览或下载。
+ *  正文是逐字渲染的，用 MutationObserver 处理新出现的图片和链接。 */
+const answerEl = ref<HTMLElement>()
+let observer: MutationObserver | null = null
+function linkLocalFiles(root: HTMLElement) {
+  for (const img of root.querySelectorAll<HTMLImageElement>('img:not([data-local])')) {
+    const path = localPath(img.getAttribute('src'))
+    if (!path) continue
+    img.dataset.local = path
+    img.removeAttribute('src')
+    img.classList.add('local-image')
+    localImageUrl(api, path).then(url => { img.src = url }).catch(error => {
+      img.replaceWith(Object.assign(document.createElement('span'), { className: 'local-missing', textContent: `［图片取不回：${errorMessage(error)}］` }))
+    })
+  }
+  for (const link of root.querySelectorAll<HTMLAnchorElement>('a:not([data-local])')) {
+    const path = localPath(link.getAttribute('href'))
+    if (!path) continue
+    link.dataset.local = path
+    link.removeAttribute('target')
+    link.href = '#'
+    link.title = previewType(fileName(path)) === undefined ? `下载 ${path}` : `预览 ${path}`
   }
 }
+async function onAnswerClick(event: MouseEvent) {
+  const target = event.target as HTMLElement
+  const img = target.closest<HTMLImageElement>('img[data-local]')
+  if (img?.src) {
+    event.preventDefault()
+    const imgs = [...(answerEl.value?.querySelectorAll<HTMLImageElement>('img[data-local]') ?? [])].filter(i => i.src)
+    openViewer(imgs.map(i => i.src), imgs.map(i => fileName(i.dataset.local!)), Math.max(0, imgs.indexOf(img)))
+    return
+  }
+  const link = target.closest<HTMLAnchorElement>('a[data-local]')
+  if (!link) return
+  event.preventDefault()
+  const path = link.dataset.local!
+  if (isImage(path)) {
+    try { openViewer([await localImageUrl(api, path)], [fileName(path)], 0) } catch (error) { ElMessage.error(errorMessage(error)) }
+    return
+  }
+  try { await openBlob(() => api.chatLocalBlob(path), fileName(path), event.altKey) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+onMounted(() => {
+  const el = answerEl.value
+  if (!el) return
+  linkLocalFiles(el)
+  observer = new MutationObserver(() => linkLocalFiles(el))
+  observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] })
+})
+onBeforeUnmount(() => observer?.disconnect())
 
 const meta = computed(() => {
   const item = props.item
@@ -127,19 +168,13 @@ const meta = computed(() => {
         </div>
       </template>
     </Bubble>
-    <el-image-viewer
-      v-if="viewing >= 0" :url-list="user.images" :initial-index="viewing" teleported hide-on-click-modal
-      @switch="(i: number) => (viewIndex = i)" @close="viewing = -1"
-    >
-      <button type="button" class="viewer-save" title="下载" @click="saveImage(viewIndex)">⤓</button>
-    </el-image-viewer>
     <div class="foot end">
       <FeedbackBar v-if="mid" :mid="mid" align="end" />
       <span class="meta">{{ meta }}</span>
     </div>
   </div>
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
-    <MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" />
+    <div ref="answerEl" @click="onAnswerClick"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" /></div>
     <div v-if="turnEnd" class="foot">
       <FeedbackBar v-if="mid" :mid="mid" />
       <span class="meta">{{ meta }}</span>
@@ -153,6 +188,12 @@ const meta = computed(() => {
   <div v-else-if="item.kind === 'note'" class="retry-line">{{ item.text }}</div>
   <div v-else-if="item.kind === 'error' && item.retry" class="retry-line" :title="item.text">↻ {{ item.text }}</div>
   <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
+  <el-image-viewer
+    v-if="viewing >= 0" :url-list="viewerUrls" :initial-index="viewing" teleported hide-on-click-modal
+    @switch="(i: number) => (viewIndex = i)" @close="viewing = -1"
+  >
+    <button type="button" class="viewer-save" title="下载" @click="saveImage(viewIndex)">⤓</button>
+  </el-image-viewer>
 </template>
 
 <style scoped>
@@ -178,6 +219,9 @@ const meta = computed(() => {
 }
 .viewer-save:hover { opacity: 1; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
+.assistant :deep(img.local-image) { display: block; max-width: min(100%, 480px); max-height: 360px; margin: 4px 0; border: 1px solid #ebeef5; border-radius: 8px; cursor: zoom-in; }
+.assistant :deep(img.local-image:not([src])) { width: 120px; height: 80px; background: #f5f7fa; }
+.assistant :deep(.local-missing) { color: #909399; font-size: 12px; }
 .assistant { min-width: 0; font-size: 14px; line-height: 1.7; color: #303133; }
 /* 渲染器把四周 16px 内边距写死在行内样式里，正文会比工具行、思考行缩进一截；去掉，并去掉首尾段落的外边距。 */
 .assistant :deep(.x-md-renderer) { padding: 0 !important; }

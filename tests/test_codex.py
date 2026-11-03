@@ -156,6 +156,19 @@ def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
     assert got.status_code == 200 and got.content == "你好".encode() and "a_b.txt" in got.headers["content-disposition"]
     assert client.get("/api/lingnet/admin/chat/uploads/file", headers=ADMIN, params={"path": str(outside)}).status_code == 404
     assert client.get("/api/lingnet/admin/chat/uploads/file", params={"path": text["path"]}).status_code == 403
+    # AI 回复里引用的本机文件：绝对路径可取回；密钥类文件、节点数据目录（上传目录除外）、相对路径不给。
+    files_url = "/api/lingnet/admin/chat/files"
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"png")
+    assert client.get(files_url, headers=ADMIN, params={"path": str(shot)}).content == b"png"
+    assert client.get(files_url, headers=ADMIN, params={"path": text["path"]}).status_code == 200
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "config").write_text("x")
+    (tmp_path / ".env").write_text("x")
+    for bad_path in (tmp_path / ".ssh" / "config", tmp_path / ".env", lingnet.node.dir / "node.json"):
+        assert client.get(files_url, headers=ADMIN, params={"path": str(bad_path)}).status_code == 404
+    assert client.get(files_url, headers=ADMIN, params={"path": "shot.png"}).status_code == 400
+    assert client.get(files_url, params={"path": str(shot)}).status_code == 403
 
 
 def make_goal(home, thread_id, status="active"):

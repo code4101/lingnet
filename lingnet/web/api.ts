@@ -383,6 +383,12 @@ export function createApi(binding: LingnetHostBinding) {
     answerPermission: (ai: string, runId: string, requestId: string, answer: PermissionAnswer) =>
       http.post(`${ADMIN}/chat/${ai}/runs/${runId}/permissions/${requestId}`, answer),
 
+    /** AI 回复里引用的本机文件（图片内嵌显示、链接预览或下载），带登录头经灵网取回。 */
+    async chatLocalBlob(path: string) {
+      const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/chat/files?path=${encodeURIComponent(path)}`, { headers: binding.authHeaders() })
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail || `取回文件失败：HTTP ${response.status}`)
+      return response.blob()
+    },
     /** 订阅运行事件（SSE）；连接意外断开时从最后一条事件续接，直到收到 done 或 signal 中止。 */
     async streamRun(ai: string, runId: string, after: number, onEvent: (event: RunEvent) => void, signal: AbortSignal) {
       let cursor = after

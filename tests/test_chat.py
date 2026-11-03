@@ -110,9 +110,10 @@ def test_run_streams_events_and_waits_for_approval(client, lingnet, fake_claude)
     # 续接只返回游标之后的事件。
     assert [e["type"] for e in events(client, run["run_id"], after=5)] == ["result", "settled", "done"]
     assert client.get(f"{URL}/runs", headers=ADMIN).json() == []
-    # 本机对话使用原生提示词，只额外挂上灵网工具。
+    # 本机对话使用原生提示词，只追加「给用户看文件写本机路径」的说明，并挂上灵网工具。
     options = fake_claude[0].options
-    assert options.system_prompt == {"type": "preset", "preset": "claude_code"} and "lingnet" in options.mcp_servers
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": chat_module.SHOW_FILES_HINT}
+    assert "lingnet" in options.mcp_servers
 
 
 def wait_pending(client):
