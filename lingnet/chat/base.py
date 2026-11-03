@@ -160,6 +160,9 @@ class Run(ABC):
             raise LookupError("审批请求不存在或已处理")
         future.set_result(answer)
 
+    #: 这一轮到目前为止输出的 tokens；拿不到实时用量的 AI 为 None
+    output_tokens: int | None = None
+
     @property
     def busy(self) -> bool:
         """还在干活：没结束，也不是出完结果只等收尾消息。"""

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS feedback (
     categories TEXT NOT NULL DEFAULT '[]',
     comment TEXT NOT NULL DEFAULT '',
     expected TEXT NOT NULL DEFAULT '',
+    remark TEXT NOT NULL DEFAULT '',
     snapshot TEXT NOT NULL DEFAULT '{}',
     derived TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
@@ -172,6 +173,9 @@ class Feedback:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.executescript(SCHEMA)
+            # 纯点评（不分好坏）后加的列，旧库补上
+            if "remark" not in {row[1] for row in db.execute("PRAGMA table_info(feedback)")}:
+                db.execute("ALTER TABLE feedback ADD COLUMN remark TEXT NOT NULL DEFAULT ''")
             now = time.time()
             db.executemany(
                 "INSERT OR IGNORE INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
@@ -255,16 +259,18 @@ class Feedback:
             raise LingnetError("消息 id 无效")
 
     def save(self, ai: str, session_id: str, message_id: str, rating: str = "", categories: list[str] | None = None,
-             comment: str = "", expected: str = "", derived: list[str] | None = None) -> dict[str, Any] | None:
-        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、点评、期望时删除，返回 None。"""
+             comment: str = "", expected: str = "", derived: list[str] | None = None,
+             remark: str = "") -> dict[str, Any] | None:
+        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、点评、期望时删除，返回 None。
+        remark：纯点评，不分好坏的一段话（先只存原文，以后再定怎么归类）。"""
         self._check_identity(ai, session_id, message_id)
         if rating not in RATINGS:
             raise LingnetError("评价只能是 up、down 或空")
-        comment, expected = comment.strip(), expected.strip()
-        if len(comment) > TEXT_LIMIT or len(expected) > TEXT_LIMIT:
-            raise LingnetError(f"点评和期望做法各最多 {TEXT_LIMIT} 字")
+        comment, expected, remark = comment.strip(), expected.strip(), remark.strip()
+        if len(comment) > TEXT_LIMIT or len(expected) > TEXT_LIMIT or len(remark) > TEXT_LIMIT:
+            raise LingnetError(f"每段文字最多 {TEXT_LIMIT} 字")
         keys = list(dict.fromkeys(categories or []))
-        empty = not rating and not keys and not comment and not expected
+        empty = not rating and not keys and not comment and not expected and not remark
         existing = self.get_for(ai, session_id, message_id)
         if empty:
             if existing:
@@ -282,7 +288,7 @@ class Feedback:
             if unknown:
                 raise LingnetError(f"没有这些类别：{', '.join(unknown)}")
             values = {"rating": rating, "categories": json.dumps(keys, ensure_ascii=False), "comment": comment,
-                      "expected": expected}
+                      "expected": expected, "remark": remark}
             if derived is not None:
                 values["derived"] = json.dumps(list(dict.fromkeys(d.strip() for d in derived if d.strip())),
                                                ensure_ascii=False)

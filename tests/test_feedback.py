@@ -95,6 +95,29 @@ def test_downvote_with_context_then_edit_is_idempotent(store):
     assert store.query()["total"] == 0
 
 
+
+def test_remark_alone_is_kept_and_survives_rating(store, tmp_path):
+    # 纯点评：不点好坏也能存
+    saved = store.save("claude-code", CLAUDE_SID, "a3", remark="  先记下这个回答的写法，以后再归类  ")
+    assert saved["rating"] == "" and saved["remark"] == "先记下这个回答的写法，以后再归类"
+    # 之后点赞、补类别都带着原来的点评
+    again = store.save("claude-code", CLAUDE_SID, "a3", "up", remark=saved["remark"])
+    assert again["id"] == saved["id"] and again["remark"] == saved["remark"]
+    # 清空点评且没有评价 → 删除
+    assert store.save("claude-code", CLAUDE_SID, "a3") is None
+    # 旧库没有 remark 列：打开时补上
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE feedback (id TEXT PRIMARY KEY, ai TEXT NOT NULL, session_id TEXT NOT NULL,"
+               " message_id TEXT NOT NULL, role TEXT NOT NULL, rating TEXT NOT NULL DEFAULT '',"
+               " categories TEXT NOT NULL DEFAULT '[]', comment TEXT NOT NULL DEFAULT '', expected TEXT NOT NULL DEFAULT '',"
+               " snapshot TEXT NOT NULL DEFAULT '{}', derived TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL,"
+               " updated_at REAL NOT NULL, UNIQUE (ai, session_id, message_id))")
+    db.commit()
+    db.close()
+    old = Feedback(tmp_path / "old.db", claude_dir=store.claude_dir, codex_home=store.codex_home)
+    assert old.save("claude-code", CLAUDE_SID, "a3", remark="补上了")["remark"] == "补上了"
+
 def test_user_message_feedback_carries_answer(store):
     saved = store.save("claude-code", CLAUDE_SID, "u2#1", "down", comment="我的要求说得不清楚")
     assert saved["role"] == "user" and saved["snapshot"]["text"] == "只留保存"

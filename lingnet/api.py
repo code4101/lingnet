@@ -138,6 +138,8 @@ class FeedbackSave(BaseModel):
     categories: list[str] = Field(default_factory=list, max_length=20)
     comment: str = ""
     expected: str = ""
+    #: 纯点评，不分好坏
+    remark: str = Field(default="", max_length=20_000)
     #: 派生出的规则 / 记忆 / skill 引用；不传表示不改。
     derived: Optional[list[str]] = None
 
@@ -236,8 +238,6 @@ class PermissionAnswer(BaseModel):
     updated_input: Optional[dict[str, Any]] = None
 
 
-def _call(fn, *args, **kwargs):
-    try:
 _SECRET_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", "Keychains", ".password-store"}
 _SECRET_NAME = ("id_rsa", "id_ed25519", "id_ecdsa", ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", "credentials")
 _SECRET_SUFFIX = (".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db")
@@ -250,6 +250,8 @@ def _secret_path(path: Path) -> bool:
             or name.endswith(_SECRET_SUFFIX))
 
 
+def _call(fn, *args, **kwargs):
+    try:
         return fn(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc).strip("'\"")) from exc
@@ -718,7 +720,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.post("/feedback")
     def save_feedback(payload: FeedbackSave):
         return {"item": _call(feedback.save, payload.ai, payload.session_id, payload.message_id, payload.rating,
-                              payload.categories, payload.comment, payload.expected, payload.derived)}
+                              payload.categories, payload.comment, payload.expected, payload.derived,
+                              payload.remark)}
 
     @router.get("/feedback/{feedback_id}")
     def get_feedback(feedback_id: str):
@@ -803,9 +806,6 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_404_NOT_FOUND, "附件不存在或已清理")
         return FileResponse(target, filename=target.name.split("-", 1)[-1])
 
-    @router.get("/chat/{ai}/sessions")
-    def chat_sessions(ai: str, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
-        # 多取一条判断是否还有下一页。
     @router.get("/chat/files")
     def chat_local_file(path: str):
         """AI 回复里引用的本机文件（如 ![](/abs/shot.png)），页面经灵网带登录取回显示，公网访问也不依赖 localhost。
@@ -820,6 +820,9 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"文件不存在或不可访问：{target.name}")
         return FileResponse(target, filename=target.name)
 
+    @router.get("/chat/{ai}/sessions")
+    def chat_sessions(ai: str, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+        # 多取一条判断是否还有下一页。
         page = backend(ai).sessions(limit + 1, offset)
         return {"items": page[:limit], "has_more": len(page) > limit}
 

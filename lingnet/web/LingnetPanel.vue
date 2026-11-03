@@ -3,13 +3,16 @@ import { computed, provide, ref, type PropType } from 'vue'
 
 import { API_KEY, createApi, type HttpClient } from './api'
 import CodeSyncButton from './CodeSyncButton.vue'
-import CollabPanel from './CollabPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
-import MessagesPanel from './MessagesPanel.vue'
 import MemoryPanel from './MemoryPanel.vue'
 import NodePanel from './NodePanel.vue'
 import SkillsPanel from './SkillsPanel.vue'
 import SessionsPanel from './SessionsPanel.vue'
+import MarkdownDoc from './MarkdownDoc.vue'
+
+/** 各页签的用法说明：docs/<页签>.md，页签栏右侧「?」打开；没有说明的页签不显示「?」。 */
+const DOCS = Object.fromEntries(Object.entries(import.meta.glob<string>('./docs/*.md', { query: '?raw', import: 'default', eager: true }))
+  .map(([path, text]) => [path.replace(/^.*\/|\.md$/g, ''), text]))
 
 /** 灵网页面：宿主传入自己的 http 客户端与鉴权头即可嵌入。 */
 // axios 实例本身是函数，运行时类型要同时允许 Function。
@@ -20,8 +23,8 @@ const props = defineProps({
 })
 const api = createApi(props)
 provide(API_KEY, api)
-type Tab = 'sessions' | 'skills' | 'memory' | 'feedback' | 'collab' | 'messages' | 'node'
-/** 三组：和本机 AI 对话、调教本机 AI、跟其他设备打交道。 */
+type Tab = 'sessions' | 'skills' | 'memory' | 'feedback' | 'node'
+/** 三组：会话（本机 AI 与设备间消息）、调教本机 AI、本机与其他设备的设置。 */
 const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
     { key: 'sessions', label: '会话', hint: '本机 Claude Code / Codex 会话：网页、终端、自动、历史四组' },
@@ -29,11 +32,9 @@ const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
     { key: 'skills', label: '技能', hint: '本机 AI 装的 skill，可开关、查看、编辑' },
     { key: 'memory', label: '记忆', hint: '本机 AI 的记忆和常驻指令' },
-    { key: 'feedback', label: '反馈', hint: '对 AI 消息点的赞、踩和点评' },
+    { key: 'feedback', label: '反馈', hint: '对 AI 消息写的点评' },
   ],
   [
-    { key: 'collab', label: '设备协作', hint: '让其他设备的 AI 办事，或看它们发给本机的请求' },
-    { key: 'messages', label: '消息与文件', hint: '和其他设备互发消息、传文件' },
     { key: 'node', label: '设备设置', hint: '本机地址、令牌、AI，以及连上的其他设备' },
   ],
 ])
@@ -41,13 +42,14 @@ const KEYS = new Set<string>(GROUPS.value.flat().map(t => t.key))
 const TAB_KEY = 'lingnet:tab'
 /** 当前页签记在地址的 #，可收藏、可新标签打开；没有时用上次看的。 */
 function readTab(): Tab {
-  // #sessions/<ai>/<id> 带着选中的会话；旧地址 #chat、#terminal 落到「会话」。
+  // #sessions/<ai>/<id> 带着选中的会话；旧地址 #chat、#terminal、#collab、#messages 落到「会话」。
   const hash = window.location.hash.slice(1).split('/')[0]!
-  if (hash === 'chat' || hash === 'terminal') return 'sessions'
+  if (['chat', 'terminal', 'collab', 'messages'].includes(hash)) return 'sessions'
   if (KEYS.has(hash)) return hash as Tab
   try { const saved = localStorage.getItem(TAB_KEY); if (saved && KEYS.has(saved)) return saved as Tab } catch { /* 隐私模式 */ }
   return 'sessions'
 }
+const helpOpen = ref(false)
 const tab = ref<Tab>(readTab())
 const visited = ref(new Set<Tab>([tab.value]))
 
@@ -80,15 +82,17 @@ function onTab(event: MouseEvent, next: Tab) {
       </template>
       <span class="sep" />
       <CodeSyncButton />
+      <button v-if="DOCS[tab]" class="help" title="这一页的说明" @click="helpOpen = true">?</button>
     </nav>
+    <el-drawer v-model="helpOpen" :size="480" :with-header="false" append-to-body>
+      <MarkdownDoc :text="DOCS[tab] ?? ''" :editable="false" :save="async () => {}" />
+    </el-drawer>
     <div class="body">
       <!-- 切换标签时保留各页状态（对话流、轮询），首次打开才挂载。 -->
       <SessionsPanel v-if="visited.has('sessions')" v-show="tab === 'sessions'" />
       <SkillsPanel v-if="visited.has('skills')" v-show="tab === 'skills'" />
       <MemoryPanel v-if="visited.has('memory')" v-show="tab === 'memory'" />
       <FeedbackPanel v-if="visited.has('feedback')" v-show="tab === 'feedback'" />
-      <CollabPanel v-if="visited.has('collab')" v-show="tab === 'collab'" />
-      <MessagesPanel v-if="visited.has('messages')" v-show="tab === 'messages'" />
       <div v-show="tab === 'node'" class="scroll">
         <NodePanel />
       </div>
@@ -106,4 +110,6 @@ nav { display: flex; align-items: center; gap: 4px; height: 44px; flex: none; pa
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .body > * { flex: 1; min-height: 0; }
 .scroll { overflow-y: auto; }
+.help { flex: none; width: 22px; height: 22px; margin-left: 4px; padding: 0; border: 1px solid #dcdfe6; border-radius: 50%; background: #fff; color: #909399; font-size: 12px; cursor: pointer; }
+.help:hover { border-color: #409eff; color: #409eff; }
 </style>

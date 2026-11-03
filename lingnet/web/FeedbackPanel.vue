@@ -15,7 +15,7 @@ const filters = ref<FeedbackFilters>({ rating: 'down' })
 const items = ref<FeedbackRecord[]>([])
 const total = ref(0), loading = ref(false)
 const expanded = ref(new Set<string>())
-const editing = ref<string>(''), draft = ref<FeedbackInput>({ rating: '', categories: [], comment: '', expected: '' })
+const editing = ref<string>(''), draft = ref<FeedbackInput>({ rating: '', categories: [], comment: '', expected: '', remark: '' })
 const saving = ref(false)
 
 const AI_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
@@ -42,7 +42,7 @@ function toggle(id: string) {
 
 function edit(item: FeedbackRecord) {
   editing.value = item.id
-  draft.value = { rating: item.rating, categories: [...item.categories], comment: item.comment, expected: item.expected }
+  draft.value = { rating: item.rating, categories: [...item.categories], comment: item.comment, expected: item.expected, remark: item.remark ?? '' }
 }
 async function save(item: FeedbackRecord) {
   saving.value = true
@@ -132,6 +132,7 @@ async function archiveCategory(c: FeedbackCategory) {
           <template v-else>
             <p v-if="item.comment" class="comment">{{ item.comment }}</p>
             <p v-if="item.expected" class="expected">应该：{{ item.expected }}</p>
+            <p v-if="item.remark" class="comment">点评：{{ item.remark }}</p>
           </template>
           <button class="evidence" :class="{ open: expanded.has(item.id) }" @click="toggle(item.id)">
             <span class="quote">{{ item.snapshot.prompt ? `问：${item.snapshot.prompt}` : item.snapshot.text }}</span>

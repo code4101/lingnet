@@ -12,7 +12,7 @@
 ## 分层
 
 ```
-渠道（人）        宿主页面：本机对话 / 设备协作 / 消息与文件 / 节点与设备
+渠道（人）        宿主页面：会话（含与其他设备的消息与文件）/ 技能 / 记忆 / 反馈 / 设备设置
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
 本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
@@ -34,6 +34,8 @@ CC 终端           lingnet/terminals.py  公共会话、历史、名称和消�
 「会话」页把本机对话和本机 CC 进程分成网页、终端、自动、历史四组（见 `lingnet/sessions.py`）。
 终端组只有 macOS 有（镜像 iTerm2 标签），其他系统没有终端组、手动开的 CC 归入自动组；灵网不自己拉起 CC，
 网页上新建、恢复会话都经本机对话（SDK）在会话原工作目录里运行。
+
+页面上各页签的用法说明（运行圈、排队与引导、目标等）在 `lingnet/web/docs/<页签>.md`，页签栏右侧的「?」打开。
 
 ## 安装到宿主
 
@@ -112,8 +114,8 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 
 ## 人工反馈
 
-本机对话（Claude Code、Codex）和 CC 终端里，用户消息与一轮的最终回答下悬停可点赞 / 点踩 / 点评：点踩后就地展开类别与点评框，不填也已保存；
-再点一次已选的评价即取消（没有文字时删除）。「反馈」页签按类别、评价、AI、消息类型检索，可改、删、导出 JSONL；类别右键改名或停用。
+本机对话（Claude Code、Codex）和 CC 终端里，用户消息与一轮的最终回答下悬停出现「点评」：一个文本框写一段话，不分好坏（`remark` 字段），
+先只存原文、以后再定归类；清空保存即删除。早先的赞踩、类别（`rating`、`categories`、`comment`、`expected`）照旧保存，「反馈」页可查可改。「反馈」页签按类别、评价、AI、消息类型检索，可改、删、导出 JSONL；类别右键改名或停用。
 
 - 身份：`(ai, session_id, message_id)`，message_id 取自 AI 自己的会话记录（Claude Code 记录 uuid，Codex item id；同一记录的第 n 块加 `#n`），
   历史条目以 `mid` 字段带给页面，刷新、分页、流式结束后都不变；实时输出的条目在运行结束后按历史补上 id（正文对不上就不补）。

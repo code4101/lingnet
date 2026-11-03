@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 from lingnet.errors import Conflict, LingnetError
 from lingnet.store import Store
 from lingnet.terminals import Terminals
+from lingnet.activity import Activity
+from lingnet.token_rate import TokenRates, running_subagents
 
 if TYPE_CHECKING:
     from lingnet.chat import ChatBackend
@@ -45,6 +47,8 @@ class Sessions:
         self.store = store
         self._index: tuple[float, list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]]] = (0.0, [], {})
         self._index_lock = threading.Lock()
+        self.rates = TokenRates()
+        self.activity = Activity()
 
     # ---------- 历史索引 ----------
 
@@ -112,7 +116,7 @@ class Sessions:
                     "name": names.get(key) or item["name"] or known.get("name") or item["session_id"],
                     "cwd": item["cwd"] or known.get("cwd") or "", "updated_at": item["updated_at"] or 0,
                     "status": item["status"] or "idle", "run_id": None, "pid": item["pid"],
-                    "control": group == "terminal" and bool(item["control"])}
+                    "control": group == "terminal" and bool(item["control"]), **self._live_rate(key)}
 
         web, web_keys = [], set()
         for row in self.store.web_sessions():
@@ -129,9 +133,48 @@ class Sessions:
         for entry in entries:
             if (entry["ai"], entry["id"]) not in active:
                 counts[entry["ai"]] += 1
+        terminal_items = [live_item(item, "terminal") for item in terminal]
+        self.rates.forget({(item["ai"], item["id"]) for item in [*web, *auto, *terminal_items]})
+        # 每组下面的时间轴：各会话在工作的时段
+        paths = set()
+        for item in [*web, *terminal_items, *auto]:
+            path = self._transcript(item["ai"], item["id"])
+            item["spans"] = self.activity.spans(path) if path else []
+            if path:
+                paths.add(path)
+        self.activity.forget(paths)
         return {"terminal_label": self.terminals.label, "web": web,
-                "terminal": [live_item(item, "terminal") for item in terminal], "auto": auto,
+                "terminal": terminal_items, "auto": auto,
                 "history_counts": counts}
+
+    def _transcript(self, ai: str, session_id: str) -> Any:
+        """会话记录文件：CC 在 projects/*/<id>.jsonl，Codex 是 rollout 文件；找不到为 None。"""
+        try:
+            if ai == TERMINAL_AI:
+                return self.terminals.transcript(session_id)
+            files = getattr(self.chats.get(ai), "_files", None)
+            return files().get(session_id) if files else None
+        except LookupError:
+            return None
+
+    def _live_rate(self, key: tuple[str, str], run: Any = None) -> dict[str, Any]:
+        """agents：主代理加正在运行的子代理个数；tokens_per_sec：这些代理最近一分钟的平均每秒输出 tokens。
+        网页组的主代理用 run 报的实时累计数，其余从会话记录的新增部分累加。"""
+        ai, sid = key
+        if run is None and ai != TERMINAL_AI:
+            return {"agents": 1, "tokens_per_sec": 0.0}
+        try:
+            transcript = self.terminals.transcript(sid) if ai == TERMINAL_AI else None
+        except LookupError:
+            transcript = None
+        if run is not None:
+            main = self.rates.from_total(key, run.output_tokens) if run.output_tokens is not None else 0.0
+        else:
+            main = self.rates.from_transcript(key, transcript) if transcript else 0.0
+        subs = [self.rates.from_transcript((ai, f"{sid}/{agent}"), path)
+                for agent, path in (running_subagents(transcript) if transcript else [])]
+        agents = 1 + len(subs)
+        return {"agents": agents, "tokens_per_sec": round((main + sum(subs)) / agents, 1)}
 
     def _web_item(self, ai: str, sid: str, created_at: float, by_key: dict[tuple[str, str], dict[str, Any]],
                   names: dict[tuple[str, str], str]) -> dict[str, Any]:
@@ -154,7 +197,7 @@ class Sessions:
                 "cwd": entry.get("cwd") or "",
                 "updated_at": max(entry.get("updated_at") or 0, latest, int(created_at * 1000)),
                 "status": "busy" if active else "idle", "run_id": active.id if active else None,
-                "pid": None, "control": False}
+                "pid": None, "control": False, **self._live_rate((ai, sid), active)}
 
     def _active_keys(self) -> set[tuple[str, str]]:
         terminal, others = self._live()

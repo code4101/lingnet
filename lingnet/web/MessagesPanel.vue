@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   errorMessage, formatSize, formatTime, useApi, type Conversation, type DeviceMessage, type SpeedTest,
 } from './api'
 
-/** 消息与文件：和其他设备互发消息、收发文件、测链路。文件分块并行传输，可随时取消。 */
+/** 和一台设备互发消息、收发文件、测链路（不经 AI 的工程交接）。文件分块并行传输，可随时取消。
+ *  嵌在「会话」里：peer 是对话 key（对端节点 id），设备列表由会话栏的「历史 · 工程」给出。 */
+const props = defineProps<{ peer: string }>()
 const api = useApi()
 
 const conversations = ref<Conversation[]>([])
-/** 窄屏（手机）：会话列表收成顶部下拉，消息占满整宽。 */
+/** 窄屏（手机）：气泡放宽、输入框独占一行。 */
 const narrow = ref(false)
 let media: MediaQueryList | undefined
 const syncNarrow = () => { narrow.value = !!media?.matches }
@@ -39,7 +41,6 @@ const STATUS_LABEL: Record<string, string> = {
 async function loadConversations() {
   try {
     conversations.value = await api.conversations()
-    if (!currentKey.value && conversations.value.length) await open(conversations.value[0].key)
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
@@ -200,7 +201,7 @@ function onPaste(event: ClipboardEvent) {
 }
 
 const percent = (m: DeviceMessage) => m.file_size ? Math.min(100, Math.round((m.done_bytes / m.file_size) * 100)) : 0
-const rate = (m: DeviceMessage) => rates[m.id] ? `${formatSize(Math.max(0, rates[m.id]))}/s` : ''
+const rate = (m: DeviceMessage) => { const r = rates[m.id]; return r ? `${formatSize(Math.max(0, r))}/s` : '' }
 const canOpen = (m: DeviceMessage) => (m.status === 'received' || m.status === 'sent') && !!m.file_path
 const who = (m: DeviceMessage) => m.direction === 'out' ? '我' : (m.peer_name || m.sender.display_name || '对方')
 
@@ -209,35 +210,21 @@ onMounted(async () => {
   syncNarrow()
   media.addEventListener('change', syncNarrow)
   await loadConversations()
+  await open(props.peer)
   schedule()
 })
+watch(() => props.peer, key => { if (key !== currentKey.value) void open(key) })
 onBeforeUnmount(() => {
   clearTimeout(timer)
   media?.removeEventListener('change', syncNarrow)
 })
-defineExpose({ reload: loadConversations })
 </script>
 
 <template>
   <div class="messages" :class="{ narrow }">
-    <aside v-if="!narrow">
-      <div v-for="c in conversations" :key="c.key" class="conv" :class="{ active: c.key === currentKey }" @click="open(c.key)">
-        <span class="dot" :class="c.status" />
-        <span class="name">{{ c.name }}</span>
-        <span v-if="c.unread" class="badge">{{ c.unread }}</span>
-        <span v-else-if="c.last_at" class="meta">{{ formatTime(c.last_at) }}</span>
-      </div>
-      <p v-if="!conversations.length" class="empty">还没有连接其他设备，先到“节点与设备”导入对方配置。</p>
-    </aside>
-
     <section class="main" :class="{ dragging }" @dragover.prevent="dragging = reachable" @dragleave.self="dragging = false" @drop.prevent="onDrop">
       <header v-if="current">
-        <el-select v-if="narrow" :model-value="currentKey" class="picker" @update:model-value="(key: string) => open(key)">
-          <el-option v-for="c in conversations" :key="c.key" :value="c.key" :label="c.name">
-            <span class="option"><span class="dot" :class="c.status" />{{ c.name }}<span v-if="c.unread" class="badge">{{ c.unread }}</span></span>
-          </el-option>
-        </el-select>
-        <strong v-else>{{ current.name }}</strong>
+        <strong>{{ current.name }}</strong>
         <span v-if="speed && narrow" class="muted">{{ speed.rtt_ms.min }}ms</span>
         <span v-else-if="speed" class="muted speed">
           延迟 {{ speed.rtt_ms.min }}ms · 下行 {{ speed.download_mbps.single }} / {{ speed.download_mbps.parallel }} Mbps（单流 / {{ speed.streams.download }} 路）· 上行 {{ speed.upload_mbps.single }} / {{ speed.upload_mbps.parallel }} Mbps（单流 / {{ speed.streams.upload }} 路）
@@ -303,18 +290,6 @@ defineExpose({ reload: loadConversations })
 
 <style scoped>
 .messages { flex: 1; min-height: 0; display: flex; background: #fff; }
-aside { width: 220px; flex: none; padding: 8px; border-right: 1px solid #e4e7ed; background: #fafbfc; overflow-y: auto; }
-.conv { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
-.conv:hover { background: #f0f2f5; }
-.conv.active { background: #e6f0fc; }
-.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; }
-.meta { font-size: 11px; color: #909399; }
-.badge { min-width: 16px; padding: 0 5px; border-radius: 8px; background: #f56c6c; color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: #c0c4cc; flex: none; }
-.dot.available { background: #67c23a; }
-.dot.degraded, .dot.disabled { background: #e6a23c; }
-.dot.error { background: #f56c6c; }
-.empty { color: #909399; font-size: 12px; padding: 8px; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .main.dragging::after { content: '松开发送给对方'; position: absolute; inset: 8px; border: 2px dashed #409eff; border-radius: 10px; background: rgba(236, 245, 255, .85); display: flex; align-items: center; justify-content: center; color: #409eff; font-size: 15px; pointer-events: none; }
 header { display: flex; align-items: center; gap: 10px; height: 44px; flex: none; padding: 0 16px; border-bottom: 1px solid #ebeef5; }
@@ -345,9 +320,7 @@ header { display: flex; align-items: center; gap: 10px; height: 44px; flex: none
 .error { color: #f56c6c; font-size: 12px; margin-top: 2px; word-break: break-word; }
 .welcome { margin: auto; color: #606266; text-align: center; }
 footer { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px max(16px, calc((100% - 880px) / 2)) 16px; border-top: 1px solid #f0f2f5; }
-.picker { flex: 1; min-width: 0; width: 100%; }
 .narrow .spacer { display: none; }
-.option { display: flex; align-items: center; gap: 6px; }
 .narrow header { padding: 0 12px; gap: 6px; }
 .narrow .stream { padding: 12px; }
 .narrow .bubble { max-width: 90%; }

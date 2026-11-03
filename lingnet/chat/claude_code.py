@@ -189,6 +189,10 @@ class ClaudeRun(Run):
         self._tokens_done = 0
         self._tokens_now = 0
 
+    @property
+    def output_tokens(self) -> int | None:  # type: ignore[override]
+        return self._tokens_done + self._tokens_now
+
     async def can_use_tool(self, tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext):
         request_id = uuid.uuid4().hex
         future: asyncio.Future = asyncio.get_running_loop().create_future()

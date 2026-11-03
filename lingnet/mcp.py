@@ -75,7 +75,7 @@ TOOLS = [
     },
     {
         "name": "send_message",
-        "description": "给另一台设备发一条消息（显示在对方的“消息与文件”里并通知对方的人），不会让对方 AI 执行任务。",
+        "description": "给另一台设备发一条消息（显示在对方「会话」历史的“工程”里并通知对方的人），不会让对方 AI 执行任务。",
         "inputSchema": {
             "type": "object",
             "properties": {"peer": {"type": "string"}, "text": {"type": "string"}},

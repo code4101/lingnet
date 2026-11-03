@@ -17,8 +17,6 @@ export interface LingnetHostBinding {
 
 // ---------- 本节点与对端 ----------
 
-export type RequestType = 'ask' | 'diagnose' | 'delegate' | 'repair'
-
 export interface NodeConfig {
   node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
@@ -43,20 +41,6 @@ export interface Peer {
   id: string; name: string; url: string; token: string; notes: string; node_id: string; status: string
   error?: string; checked_at: number | null
   manifest: { display_name?: string; hostname?: string; device_role?: string; responsibilities?: string; configured_provider?: string; lingnet?: boolean; capabilities?: string[] }
-}
-export interface Report {
-  status?: string; summary?: string; final_message?: string
-  findings?: unknown[]; actions_taken?: unknown[]; not_verified?: unknown[]; suggested_next_steps?: unknown[]
-  usage?: Record<string, number>
-}
-export interface Turn {
-  id: string; session_id: string; requester: { kind: string; id: string; display_name: string }
-  request_type: RequestType; instruction: string; status: string; stage_label: string
-  result_report: Report; error_message: string | null; created_at: number; finished_at: number | null
-}
-export interface AgentSession {
-  id: string; peer_name: string; peer_device_id: string; peer_ref?: string; requester_kind: string; title: string; status: string
-  created_at: number; updated_at: number; turns?: Turn[]
 }
 
 // ---------- 消息与文件 ----------
@@ -157,7 +141,8 @@ export interface PermissionAnswer { allow: boolean; message?: string; interrupt?
 
 // ---------- 会话（网页 / 终端 / 自动 / 历史 四组互斥） ----------
 
-export type SessionAi = 'claude-code' | 'codex'
+/** device：「工程」条目，即和一台设备互发的消息与文件 */
+export type SessionAi = 'claude-code' | 'codex' | 'device'
 export type SessionGroup = 'web' | 'terminal' | 'auto' | 'history'
 export type SessionStatus = 'busy' | 'idle' | 'waiting' | 'shell' | 'closed'
 export interface Session {
@@ -168,6 +153,12 @@ export interface Session {
   updated_at: number; status: SessionStatus
   /** 网页组正在跑的 SDK run */
   run_id: string | null
+  /** 正在运行的代理数（主代理 + 子代理）和它们最近一分钟平均每秒输出的 tokens：会话栏转圈的弧段数和转速 */
+  agents?: number; tokens_per_sec?: number
+  /** 「工程」条目（设备间消息与文件）的未读数 */
+  unread?: number
+  /** 在工作的时段 [[开始毫秒, 结束毫秒], ...]（网页、终端、自动组；后端每分钟更新） */
+  spans?: number[][]
   /** 终端、自动组的 CC 进程 */
   pid: number | null
   /** 终端组能往终端里打字 */
@@ -229,9 +220,11 @@ export interface FeedbackSnapshot {
 export interface FeedbackRecord {
   id: string; ai: FeedbackAi; session_id: string; message_id: string; role: 'assistant' | 'user'; rating: Rating
   categories: string[]; comment: string; expected: string; snapshot: FeedbackSnapshot; derived: string[]
+  /** 纯点评：不分好坏的一段话 */
+  remark: string
   created_at: number; updated_at: number
 }
-export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string }
+export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string; remark: string }
 export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string }
 
 export function createApi(binding: LingnetHostBinding) {
@@ -256,14 +249,6 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<Peer>(`${ADMIN}/peers/${id}`, payload)),
     checkPeer: (id: string) => data(http.post<Peer>(`${ADMIN}/peers/${id}/check`, undefined, { timeout: 30_000 })),
     deletePeer: (id: string) => http.delete(`${ADMIN}/peers/${id}`),
-
-    targetSessions: (target: string) => data(http.get<AgentSession[]>(`${ADMIN}/targets/${target}/sessions`)),
-    targetSession: (target: string, id: string) => data(http.get<AgentSession>(`${ADMIN}/targets/${target}/sessions/${id}`)),
-    targetTurn: (target: string, id: string) => data(http.get<Turn>(`${ADMIN}/targets/${target}/turns/${id}`)),
-    cancelTurn: (target: string, id: string) => data(http.post<Turn>(`${ADMIN}/targets/${target}/turns/${id}/cancel`, undefined, { timeout: 30_000 })),
-    sendMessage: (target: string, sessionId: string | null, instruction: string, requestType: RequestType) =>
-      data(http.post<Turn>(sessionId ? `${ADMIN}/targets/${target}/sessions/${sessionId}/turns` : `${ADMIN}/targets/${target}/sessions`,
-        { instruction, request_type: requestType }, { timeout: 30_000 })),
 
     conversations: () => data(http.get<Conversation[]>(`${ADMIN}/messages`)),
     messages: (key: string) => data(http.get<DeviceMessage[]>(`${ADMIN}/messages/${key}`)),
@@ -377,18 +362,18 @@ export function createApi(binding: LingnetHostBinding) {
       if (!response.ok) throw new Error(response.status === 404 ? '附件不存在或已清理' : `取回附件失败：HTTP ${response.status}`)
       return response.blob()
     },
-    steerRun: (ai: string, runId: string, prompt: string, attachments: Attachment[] = []) =>
-      data(http.post<{ ok: boolean }>(`${ADMIN}/chat/${ai}/runs/${runId}/messages`, { prompt, attachments })),
-    interruptRun: (ai: string, runId: string) => http.post(`${ADMIN}/chat/${ai}/runs/${runId}/interrupt`),
-    answerPermission: (ai: string, runId: string, requestId: string, answer: PermissionAnswer) =>
-      http.post(`${ADMIN}/chat/${ai}/runs/${runId}/permissions/${requestId}`, answer),
-
     /** AI 回复里引用的本机文件（图片内嵌显示、链接预览或下载），带登录头经灵网取回。 */
     async chatLocalBlob(path: string) {
       const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/chat/files?path=${encodeURIComponent(path)}`, { headers: binding.authHeaders() })
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail || `取回文件失败：HTTP ${response.status}`)
       return response.blob()
     },
+    steerRun: (ai: string, runId: string, prompt: string, attachments: Attachment[] = []) =>
+      data(http.post<{ ok: boolean }>(`${ADMIN}/chat/${ai}/runs/${runId}/messages`, { prompt, attachments })),
+    interruptRun: (ai: string, runId: string) => http.post(`${ADMIN}/chat/${ai}/runs/${runId}/interrupt`),
+    answerPermission: (ai: string, runId: string, requestId: string, answer: PermissionAnswer) =>
+      http.post(`${ADMIN}/chat/${ai}/runs/${runId}/permissions/${requestId}`, answer),
+
     /** 订阅运行事件（SSE）；连接意外断开时从最后一条事件续接，直到收到 done 或 signal 中止。 */
     async streamRun(ai: string, runId: string, after: number, onEvent: (event: RunEvent) => void, signal: AbortSignal) {
       let cursor = after
