@@ -261,7 +261,7 @@ class ClaudeRun(Run):
             mcp_servers=self.backend.node.mcp_servers(self.backend.node.new_trace()),
             # 回显 AI 读入的每条用户输入，用来判断运行中追加的消息是否已被接住（见 execute）。
             # prompt-suggestions：每轮结束后给一句「猜你下一句」，页面显示在输入框里。
-            extra_args={"replay-user-messages": None, "prompt-suggestions": None},
+            extra_args={"replay-user-messages": None, **({"prompt-suggestions": None} if self._setting("chat_suggestions", True) else {})},
         )
 
     def handle(self, message: Any) -> None:
@@ -327,23 +327,32 @@ class ClaudeRun(Run):
                 return
             if self._progressed:
                 failures = 0
-            if failures >= RETRY_MAX:
-                if self.handoffs >= HANDOFF_MAX or not self.session_id:
-                    self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True,
+            retry_max = self._setting("chat_retry_max", RETRY_MAX)
+            if failures >= retry_max:
+                if self.handoffs >= self._setting("chat_handoff_max", HANDOFF_MAX) or not self.session_id:
+                    self.emit({"type": "retry", "attempt": failures, "max": retry_max, "gave_up": True,
                                "handoffs": self.handoffs, "reason": error})
                     return
                 prompt = self._handoff(failures)
-                self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "handoff": True,
+                self.emit({"type": "retry", "attempt": failures, "max": retry_max, "handoff": True,
                            "from_session": self.replaces, "reason": error})
                 failures = 0
                 continue
             failures += 1
             delay = RETRY_DELAYS[min(failures, len(RETRY_DELAYS)) - 1]
-            self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "delay": delay, "reason": error})
+            self.emit({"type": "retry", "attempt": failures, "max": retry_max, "delay": delay, "reason": error})
             await asyncio.sleep(delay)
             if self.interrupted:
                 return
             prompt = RETRY_PROMPT
+
+    def _setting(self, key: str, fallback: Any) -> Any:
+        """会话栏「设置」里的节点配置（chat_retry_max 等）；读不到用模块默认值。"""
+        try:
+            value = self.backend.node.config().get(key)
+        except Exception:  # noqa: BLE001
+            value = None
+        return fallback if value is None else value
 
     def _handoff(self, failures: int) -> str:
         """写交接文件，换成新会话（session_id 置空，新 id 到了由 emit 顶替旧会话），返回新会话的提示词。"""
@@ -426,6 +435,8 @@ class ClaudeRun(Run):
                         # 等的那一轮已出结果、期间没有新追加的，就不必再等。
                         if not self._steers or self._steers == steers_at_close:
                             self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
+                            if not self._setting("chat_suggestions", True):
+                                break  # 没开「猜你下一句」，不用再等
                             suggesting = True  # 再等一会儿「猜你下一句」，等不到就结束
                             self.settle()  # 页面这时就当这一轮结束了，不用陪着等
                             continue

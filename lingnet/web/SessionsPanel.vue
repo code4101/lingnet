@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type ChatInfo, type Conversation, type Session, type WebFolder } from './api'
+import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type WebFolder } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
@@ -323,13 +323,32 @@ async function saveFolder(folder: WebFolder) {
   try { folder.name = (await api.renameWebFolder(folder.id, name)).name } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key))
-/** 会话栏的设置：在侧栏空白处右键打开。行和网页组标题有自己的右键菜单，不抢。 */
+/** 会话栏的设置：侧栏底部（手机在顶部）的「设置」按钮打开，侧栏空白处右键也行。行和网页组标题有自己的右键菜单，不抢。
+ *  时间轴范围按浏览器记住；续流和「猜你下一句」是本机节点配置，各浏览器共用。 */
 const settingsOpen = ref(false)
+type ChatSettings = Pick<NodeConfig, 'chat_retry_max' | 'chat_handoff_max' | 'chat_suggestions'>
+const chatSettings = ref<ChatSettings | null>(null)
+async function openSettings() {
+  settingsOpen.value = true
+  try {
+    const { config } = await api.getNode()
+    chatSettings.value = { chat_retry_max: config.chat_retry_max, chat_handoff_max: config.chat_handoff_max, chat_suggestions: config.chat_suggestions }
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+async function saveChatSetting<K extends keyof ChatSettings>(key: K, value: ChatSettings[K]) {
+  if (!chatSettings.value || value === null || value === undefined) return
+  const before = chatSettings.value[key]
+  chatSettings.value = { ...chatSettings.value, [key]: value }
+  try { await api.updateNode({ [key]: value }) } catch (error) {
+    chatSettings.value = { ...chatSettings.value, [key]: before }
+    ElMessage.error(errorMessage(error))
+  }
+}
 function onSideMenu(event: MouseEvent) {
   const target = event.target as Element
   if (target.closest('.row, .group.web .group-head, input')) return
   event.preventDefault()
-  settingsOpen.value = true
+  void openSettings()
 }
 async function headAction(command: string, key: Key) {
   const folder = folderOf(key)
@@ -550,14 +569,33 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </div>
+      <button class="side-settings" title="会话栏设置（侧栏空白处右键也能打开）" @click="openSettings">⚙ 设置</button>
     </aside>
-    <el-dialog v-model="settingsOpen" title="会话栏设置" width="360px" append-to-body>
+    <el-dialog v-model="settingsOpen" title="会话栏设置" width="min(360px, 92vw)" append-to-body>
       <div class="setting">
         <span class="setting-label" title="时间轴从多久以前画起；不限 = 从组里最早的记录画起">时间轴范围</span>
         <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
           <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
         </el-radio-group>
       </div>
+      <template v-if="chatSettings">
+        <div class="setting">
+          <span class="setting-label" title="网页 Claude Code 会话中途 API 报错时，在同一会话自动发「继续」的次数">自动继续</span>
+          <el-input-number :model-value="chatSettings.chat_retry_max" :min="0" :max="20" size="small" controls-position="right"
+                           @change="(v: number | undefined) => saveChatSetting('chat_retry_max', v ?? 0)" />
+          <span class="unit">次</span>
+        </div>
+        <div class="setting">
+          <span class="setting-label" title="自动继续用完仍失败：写交接文件、新开会话接着做，一轮最多换几次；0 = 不接替，直接停下">新会话接替</span>
+          <el-input-number :model-value="chatSettings.chat_handoff_max" :min="0" :max="10" size="small" controls-position="right"
+                           @change="(v: number | undefined) => saveChatSetting('chat_handoff_max', v ?? 0)" />
+          <span class="unit">次</span>
+        </div>
+        <div class="setting">
+          <span class="setting-label" title="每轮结束后 AI 预测你的下一句，显示在输入框里，Tab 采用">猜你下一句</span>
+          <el-switch :model-value="chatSettings.chat_suggestions" size="small" @change="(v: string | number | boolean) => saveChatSetting('chat_suggestions', !!v)" />
+        </div>
+      </template>
     </el-dialog>
 
     <section class="main">
@@ -574,6 +612,7 @@ onBeforeUnmount(() => {
           v-for="b in backends" :key="b.id" class="new-ai" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
           :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
         >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
+        <button class="new-ai gear" title="会话栏设置" @click="openSettings">⚙</button>
       </div>
       <MessagesPanel v-if="selected.ai === DEVICE && selected.id" :peer="selected.id" />
       <TerminalView v-else-if="mirror && current" :session="current" />
@@ -618,7 +657,12 @@ onBeforeUnmount(() => {
 .row-menu { display: block; }
 .group > .row-menu { flex: none; }
 .setting { display: flex; align-items: center; gap: 12px; }
-.setting-label { color: #606266; font-size: 13px; cursor: help; }
+.setting + .setting { margin-top: 12px; }
+.setting-label { width: 72px; flex: none; color: #606266; font-size: 13px; cursor: help; }
+.setting .el-input-number { width: 96px; }
+.unit { margin-left: -6px; color: #909399; font-size: 12px; }
+.side-settings { flex: none; align-self: flex-start; margin: 0 0 8px 8px; padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
+.side-settings:hover { background: #f0f2f5; color: #606266; }
 :global(.sessions-context-menu) { width: max-content; }
 .timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 2px; pointer-events: none; }
 .timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .55; border-radius: 1px; }
