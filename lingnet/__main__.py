@@ -22,9 +22,10 @@ python -m lingnet --data-dir <灵网数据目录> resources <设备>            
 python -m lingnet --data-dir <灵网数据目录> render <设备> 模板 输出文件            # 填 {{resource:id.字段}}，输出 0600
 python -m lingnet --data-dir <灵网数据目录> run <设备> --env 变量=id.字段 -- 命令  # 真值只进子进程环境
 
-python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：harness、资源、黑名单、已存搭配
-python -m lingnet --data-dir <灵网数据目录> combo run <搭配> [-- harness 参数]     # 用独立配置目录启动，不碰日常 ~/.claude、~/.codex
-python -m lingnet --data-dir <灵网数据目录> combo try <搭配>                       # 真跑一句话，确认搭配能用
+python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的渠道顺序、黑名单
+python -m lingnet --data-dir <灵网数据目录> combo run <模型> [--harness h] [--channel 渠道] [-- harness 参数]
+                                                                             # 默认 harness、排第一的渠道；API Key 渠道用独立配置目录，不碰日常 ~/.claude、~/.codex
+python -m lingnet --data-dir <灵网数据目录> combo try <模型> [--harness h] [--channel 渠道]  # 真跑一句话，确认这一格能用
 
 数据目录也可用环境变量 LINGNET_DATA_DIR 指定。令牌只从环境变量读取，不出现在命令行参数里。
 """
@@ -101,6 +102,8 @@ def main() -> None:
     combo = sub.add_parser("combo")
     combo.add_argument("action", choices=["list", "run", "try"])
     combo.add_argument("combo", nargs="?", default="")
+    combo.add_argument("--harness", default="")
+    combo.add_argument("--channel", default="")
     # run 的命令放在 -- 之后，原样交给子进程，不参与解析。
     argv = sys.argv[1:]
     command = argv[argv.index("--") + 1:] if "--" in argv else []
@@ -180,13 +183,13 @@ def combo_command(args, store: ConfigStore, extra: list[str]) -> None:
     try:
         if args.action == "list":
             view = combos.view()
-            view.pop("cells")
+            view.pop("options")
             return print(json.dumps(view, ensure_ascii=False, indent=2))
         if not args.combo:
-            sys.exit("缺少搭配名或 id")
+            sys.exit("缺少模型")
         if args.action == "try":
-            return print(json.dumps(combos.try_combo(args.combo), ensure_ascii=False, indent=2))
-        launch, env = combos.launch(args.combo, extra)
+            return print(json.dumps(combos.try_combo(args.combo, args.harness, args.channel), ensure_ascii=False, indent=2))
+        launch, env, _ = combos.launch(args.combo, args.harness, args.channel, extra)
     except (PeerError, LookupError, LingnetError) as exc:
         sys.exit(f"失败：{exc}")
     import subprocess

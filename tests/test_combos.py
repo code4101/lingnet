@@ -29,38 +29,58 @@ def combos(tmp_path):
                   shared_rules=lambda: shared, source_label="CodeYun")
 
 
-def test_cells_follow_protocols_and_rules(combos):
-    cells = combos.view()["cells"]
-    # hahamodel 推得出 Anthropic 地址，Claude Code 能接；302AI 只有 OpenAI 兼容，Claude Code 接不了
-    assert cells["custom-hahamodel-claude|claude-code"] == {"status": "ok", "protocol": "anthropic"}
-    assert cells["302ai|claude-code"]["status"] == "no-protocol"
-    assert cells["302ai|codex"]["status"] == "blocked"
-    assert cells["deepseek|codex"] == {"status": "ok", "protocol": "openai"}
+def status(view, model, harness):
+    return {o["resource"]: o["status"] for o in view["options"][model][harness]}
 
 
-def test_provider_and_model_rules(combos):
-    combos.add_rule(provider="hahamodel", harness="codex", note="只给 cc")
-    assert combos.view()["cells"]["custom-hahamodel-claude|codex"]["status"] == "blocked"
+def test_options_follow_protocols_rules_and_account(combos):
+    combos.set_route("claude-opus-5-5", {})
+    combos.set_route("m", {})
+    view = combos.view()
+    # Claude Code 自带订阅账号给 claude-*；hahamodel 推得出 Anthropic 地址，也能接
+    assert status(view, "claude-opus-5-5", "claude-code") == {"account": "ok", "custom-hahamodel-claude": "ok"}
+    assert status(view, "claude-opus-5-5", "codex") == {"custom-hahamodel-claude": "ok"}
+    assert status(view, "m", "claude-code") == {"302ai": "no-protocol"}
+    assert status(view, "m", "codex") == {"302ai": "blocked"}
+
+
+def test_route_order_default_and_rules(combos):
+    route = combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude", "account"], "codex": []})
+    assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account"]}, "default": "claude-code"}
+    assert combos.pick("claude-opus-5-5") == ("claude-code", "custom-hahamodel-claude")
+    with pytest.raises(LingnetError, match="先配资源"):
+        combos.set_route("claude-opus-5-5", {"claude-code": ["account"]}, default="codex")
+    with pytest.raises(LingnetError, match="自带账号"):
+        combos.set_route("deepseek-v4-flash", {"codex": ["account"]})
     combos.add_rule(model="deepseek-*", harness="claude-code")
     with pytest.raises(LingnetError, match="黑名单"):
-        combos.save_combo("claude-code", "deepseek", "deepseek-v4-flash")
+        combos.set_route("deepseek-v4-flash", {"claude-code": ["deepseek"]})
     assert rule_matches({"model": "qwen*"}, "p", "r", "h", "qwen3.8-max")
     with pytest.raises(LingnetError):
         combos.add_rule()
 
 
+def test_old_combos_migrate(combos, tmp_path):
+    (tmp_path / "combos.json").write_text(json.dumps({"rules": [], "combos": [
+        {"id": "a", "name": "x", "harness": "codex", "resource": "deepseek", "model": "deepseek-v4-flash",
+         "last_try": {"ok": True}}]}))
+    view = combos.view()
+    assert view["routes"] == {"deepseek-v4-flash": {"default": "codex", "cells": {"codex": ["deepseek"]}}}
+    assert view["tries"] == {"deepseek-v4-flash|codex|deepseek": {"ok": True}}
+
+
 def test_launch_isolates_config(combos, tmp_path):
-    combo = combos.save_combo("codex", "custom-hahamodel-claude", "claude-opus-5-5")
-    command, env = combos.launch(combo["id"], ["exec", "hi"])
-    assert command[1:] == ["exec", "hi"]
-    home = tmp_path / "combos" / combo["id"] / "codex"
+    combos.set_route("claude-opus-5-5", {"codex": ["custom-hahamodel-claude"],
+                                         "claude-code": ["custom-hahamodel-claude", "account"]}, default="codex")
+    command, env, channel = combos.launch("claude-opus-5-5", args=["exec", "hi"])
+    assert command[1:] == ["exec", "hi"] and channel == "custom-hahamodel-claude"
+    home = tmp_path / "combos" / "codex" / "claude-opus-5-5" / "codex"
     assert env["CODEX_HOME"] == str(home) and env["LINGNET_COMBO_API_KEY"].startswith("sk-secret")
     config = (home / "config.toml").read_text()
     assert 'base_url = "https://hahamodel.com/v1"' in config and "sk-secret" not in config
-    combo = combos.save_combo("claude-code", "custom-hahamodel-claude", "claude-opus-5-5")
-    _, env = combos.launch(combo["id"])
+    _, env, _ = combos.launch("claude-opus-5-5", "claude-code")
     assert env["ANTHROPIC_BASE_URL"] == "https://hahamodel.com"
     assert env["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path))
-    view = combos.view()
-    assert "sk-secret" not in json.dumps(view)
-    assert {c["check"]["status"] for c in view["combos"]} == {"ok"}
+    command, env, channel = combos.launch("claude-opus-5-5", "claude-code", "account")
+    assert command[1:3] == ["--model", "claude-opus-5-5"]
+    assert "sk-secret" not in json.dumps(combos.view())

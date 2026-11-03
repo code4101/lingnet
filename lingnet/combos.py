@@ -4,8 +4,8 @@
 - 供应商、API 资源：全网共用，在资源宿主（CodeYun 的 AI 配置）统一管理，本机只读元数据，Key 只在启动那一刻取。
 - harness：每台设备自己装的不一样，本机探测。
 - 黑名单：资源宿主上的那份全网共用，各设备另可加本机的。规则里留空的字段匹配任意值。
-- 搭配：本机保存的“harness + 资源 + 模型”，启动时生成独立配置目录，不碰日常 ~/.claude、~/.codex，
-  所以官方 GUI 照常用自己的登录，两边可以同时跑。
+- 搭配：本机保存的“模型 × harness → 按顺序排的资源”，格子留空就是这台设备不提供；每个模型选一个 harness 作默认。
+  启动时用排第一的资源、生成独立配置目录，不碰日常 ~/.claude、~/.codex，所以官方 GUI 照常用自己的登录，两边可以同时跑。
 """
 
 from __future__ import annotations
@@ -30,12 +30,19 @@ from lingnet.platform import Platform
 PROTOCOL_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini"}
 
 #: 已知 harness：能说的协议按优先顺序排。
+#: account：harness 自带的官方账号登录（订阅额度）也是一个渠道，按模型名通配判断它给不给这个模型。
 HARNESSES: dict[str, dict[str, Any]] = {
-    "claude-code": {"label": "Claude Code", "executable": "claude", "protocols": ["anthropic"]},
-    "codex": {"label": "Codex", "executable": "codex", "protocols": ["openai"]},
+    "claude-code": {"label": "Claude Code", "executable": "claude", "protocols": ["anthropic"],
+                    "account": {"label": "Claude 订阅账号", "models": ["claude-*"]}},
+    "codex": {"label": "Codex", "executable": "codex", "protocols": ["openai"],
+              "account": {"label": "ChatGPT 账号", "models": ["gpt-*", "codex-*"]}},
     "opencode": {"label": "OpenCode", "executable": "opencode", "protocols": ["anthropic", "openai", "gemini"]},
-    "gemini-cli": {"label": "Gemini CLI", "executable": "gemini", "protocols": ["gemini"]},
+    "gemini-cli": {"label": "Gemini CLI", "executable": "gemini", "protocols": ["gemini"],
+                   "account": {"label": "Google 账号", "models": ["gemini-*"]}},
 }
+
+#: 格子里代表“harness 自带账号”的渠道 id。
+ACCOUNT = "account"
 
 #: 已核对的网关：资源宿主只登记 OpenAI 兼容地址，其他协议的地址按这里推出。
 #: (OpenAI 兼容地址, 供应商 id, 供应商名, {协议: 地址})
@@ -103,7 +110,15 @@ class Combos:
         data = _read(self.path, {})
         data = data if isinstance(data, dict) else {}
         data.setdefault("rules", [])
-        data.setdefault("combos", [])
+        data.setdefault("routes", {})
+        data.setdefault("tries", {})
+        for old in data.pop("combos", []):  # 旧版逐条存的搭配并进格子
+            route = data["routes"].setdefault(old["model"], {"default": old["harness"], "cells": {}})
+            cell = route["cells"].setdefault(old["harness"], [])
+            if old["resource"] not in cell:
+                cell.append(old["resource"])
+            if old.get("last_try"):
+                data["tries"][f"{old['model']}|{old['harness']}|{old['resource']}"] = old["last_try"]
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -126,7 +141,7 @@ class Combos:
                     cached = (time.time(), _version(path))
                     self._versions[path] = cached
                 version = cached[1]
-            rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"],
+            rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"], "account": spec.get("account"),
                          "installed": bool(path), "path": path, "version": version})
         return rows
 
@@ -171,24 +186,29 @@ class Combos:
         protocol = next((p for p in harness["protocols"] if p in resource["protocols"]), "")
         return {"status": "ok", "protocol": protocol} if protocol else {"status": "no-protocol"}
 
+    @staticmethod
+    def account_serves(harness: dict[str, Any], model: str) -> bool:
+        account = harness.get("account") or {}
+        return any(fnmatch.fnmatch(model, p) for p in account.get("models", []))
+
     def view(self) -> dict[str, Any]:
+        """列是模型，行是 harness；每格是这个模型在这个 harness 下按顺序用的资源，options 是能放进这格的全部资源。"""
         harnesses = self.harnesses()
         resources, resource_error = self.resources()
         shared, local, rule_error = self.rules()
         everything = [*shared, *local]
-        cells = {f"{r['id']}|{h['id']}": self.check(r, h, rules=everything) for r in resources for h in harnesses}
-        combos = []
-        by_id = {r["id"]: r for r in resources}
-        by_h = {h["id"]: h for h in harnesses}
-        for combo in self._data()["combos"]:
-            resource, harness = by_id.get(combo["resource"]), by_h.get(combo["harness"])
-            state = self.check(resource, harness, combo.get("model", ""), everything) if resource and harness else \
-                {"status": "missing"}
-            combos.append({**combo, **{"check": state}})
-        return {"harnesses": harnesses, "resources": resources, "cells": cells,
+        data = self._data()
+        models = sorted({m for r in resources for m in r["models"]})
+        options = {
+            model: {h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if self.account_serves(h, model) else []),
+                              *({"resource": r["id"], **self.check(r, h, model, everything)}
+                                for r in resources if model in r["models"])] for h in harnesses}
+            for model in data["routes"]}
+        return {"harnesses": harnesses, "resources": resources, "models": models,
+                "routes": data["routes"], "options": options, "tries": data["tries"],
                 "rules": {"shared": shared, "local": local, "local_is_shared": self._shared is None},
-                "combos": combos, "source": self.source_label,
-                "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}", "errors": [e for e in (resource_error, rule_error) if e]}
+                "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
+                "errors": [e for e in (resource_error, rule_error) if e]}
 
     # ---------- 黑名单 ----------
 
@@ -211,70 +231,95 @@ class Combos:
 
     # ---------- 搭配 ----------
 
-    def _combo(self, combo_id: str) -> dict[str, Any]:
-        combo = next((c for c in self._data()["combos"] if c["id"] == combo_id or c["name"] == combo_id), None)
-        if not combo:
-            raise LookupError(f"没有搭配 {combo_id}")
-        return combo
-
-    def save_combo(self, harness: str, resource: str, model: str, name: str = "", combo_id: str = "") -> dict:
+    def set_route(self, model: str, cells: dict[str, list[str]], default: str = "") -> dict[str, Any]:
+        """整列保存：每个 harness 的资源顺序，空列表就是不提供；default 是这个模型默认用的 harness。"""
+        model = model.strip()
+        if not model:
+            raise LingnetError("缺少模型")
         resources, error = self.resources()
-        target = next((r for r in resources if r["id"] == resource), None)
-        if not target:
-            raise LingnetError(error or f"没有资源 {resource}")
-        spec = next((h for h in self.harnesses() if h["id"] == harness), None)
-        if not spec:
-            raise LingnetError(f"不认识的 harness {harness}")
-        state = self.check(target, spec, model)
-        if state["status"] == "blocked":
-            raise LingnetError("这个搭配在黑名单里" + (f"：{state['rule']['note']}" if state["rule"].get("note") else ""))
-        if state["status"] != "ok":
-            raise LingnetError(f"{spec['label']} 不支持 {target['label']} 的协议")
-        name = (name or f"{spec['label']} + {target['label']} + {model}").strip()
+        by_id = {r["id"]: r for r in resources}
+        by_h = {h["id"]: h for h in self.harnesses()}
+        shared, local, _ = self.rules()
+        clean: dict[str, list[str]] = {}
+        for hid, ids in cells.items():
+            if hid not in by_h:
+                raise LingnetError(f"不认识的 harness {hid}")
+            ids = list(dict.fromkeys(ids))
+            for rid in ids:
+                if rid == ACCOUNT:
+                    if not self.account_serves(by_h[hid], model):
+                        raise LingnetError(f"{by_h[hid]['label']} 自带账号不提供 {model}")
+                    continue
+                if rid not in by_id:
+                    raise LingnetError(error or f"没有资源 {rid}")
+                state = self.check(by_id[rid], by_h[hid], model, [*shared, *local])
+                if state["status"] == "blocked":
+                    raise LingnetError(f"{by_id[rid]['label']} + {by_h[hid]['label']} 在黑名单里"
+                                       + (f"：{state['rule']['note']}" if state["rule"].get("note") else ""))
+                if state["status"] != "ok":
+                    raise LingnetError(f"{by_h[hid]['label']} 不支持 {by_id[rid]['label']} 的协议")
+            if ids:
+                clean[hid] = ids
+        if default and default not in clean:
+            raise LingnetError("默认的 harness 那格要先配资源")
+        route = {"cells": clean, "default": default or next(iter(clean), "")}
         with self._lock:
             data = self._data()
-            if any(c["name"] == name and c["id"] != combo_id for c in data["combos"]):
-                raise LingnetError(f"已有同名搭配 {name}")
-            combo = next((c for c in data["combos"] if c["id"] == combo_id), None)
-            if combo is None:
-                combo = {"id": uuid.uuid4().hex[:8], "created_at": time.time()}
-                data["combos"].append(combo)
-            combo.update(name=name, harness=harness, resource=resource, model=model)
+            data["routes"][model] = route
             self._save(data)
-        return combo
+        return route
 
-    def delete_combo(self, combo_id: str) -> None:
+    def delete_route(self, model: str) -> None:
         with self._lock:
             data = self._data()
-            data["combos"] = [c for c in data["combos"] if c["id"] != combo_id]
+            data["routes"].pop(model, None)
             self._save(data)
 
-    def _record_try(self, combo_id: str, result: dict[str, Any]) -> None:
+    def pick(self, model: str, harness: str = "", resource: str = "") -> tuple[str, str]:
+        """按格子取 (harness, 资源)：不指定 harness 用这列的默认，不指定资源用格子里排第一的。"""
+        route = self._data()["routes"].get(model)
+        if not route:
+            raise LookupError(f"没配过模型 {model}")
+        harness = harness or route.get("default", "")
+        cell = route["cells"].get(harness) or []
+        if not cell:
+            raise LookupError(f"{model} 在 {harness or '默认 harness'} 下没配资源")
+        if resource and resource not in cell:
+            raise LookupError(f"{resource} 不在 {model} + {harness} 这格里")
+        return harness, resource or cell[0]
+
+    def _record_try(self, key: str, result: dict[str, Any]) -> None:
         with self._lock:
             data = self._data()
-            for combo in data["combos"]:
-                if combo["id"] == combo_id:
-                    combo["last_try"] = result
+            data["tries"][key] = result
             self._save(data)
 
     # ---------- 启动 ----------
 
-    def home(self, combo: dict[str, Any]) -> Path:
-        return self.dir / "combos" / combo["id"]
+    def home(self, harness: str, model: str) -> Path:
+        return self.dir / "combos" / harness / re.sub(r"[^\w.\-]+", "_", model)
 
-    def launch(self, combo_id: str, args: list[str] | None = None) -> tuple[list[str], dict[str, str]]:
-        """生成独立配置目录，返回 (命令, 环境)。环境里有 Key，调用方只交给子进程，不打印。"""
-        combo = self._combo(combo_id)
-        resources, error = self.resources()
-        resource = next((r for r in resources if r["id"] == combo["resource"]), None)
-        harness = next((h for h in self.harnesses() if h["id"] == combo["harness"]), None)
-        if not resource or not harness:
-            raise LingnetError(error or "搭配里的资源或 harness 已不存在")
+    def launch(self, model: str, harness: str = "", resource: str = "",
+               args: list[str] | None = None) -> tuple[list[str], dict[str, str], str]:
+        """按格子生成启动方式，返回 (命令, 环境, 用的渠道)。环境里有 Key，调用方只交给子进程，不打印。"""
+        hid, rid = self.pick(model, harness, resource)
+        harness = next((h for h in self.harnesses() if h["id"] == hid), None)
+        if not harness:
+            raise LingnetError(f"不认识的 harness {hid}")
         if not harness["installed"]:
             raise LingnetError(f"本机没装 {harness['label']}")
-        state = self.check(resource, harness, combo["model"])
+        if rid == ACCOUNT:
+            # 自带账号：就用日常配置目录里的官方登录，只指定模型
+            flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"],
+                    "gemini-cli": ["--model", model]}.get(hid, [])
+            return [harness["path"], *flag, *(args or [])], dict(os.environ), rid
+        resources, error = self.resources()
+        resource = next((r for r in resources if r["id"] == rid), None)
+        if not resource:
+            raise LingnetError(error or f"资源 {rid} 已不存在")
+        state = self.check(resource, harness, model)
         if state["status"] != "ok":
-            raise LingnetError("这个搭配现在不可用（黑名单或协议不符）")
+            raise LingnetError("这一格现在不可用（黑名单或协议不符）")
         protocol = state["protocol"]
         secret = self._secret(resource["id"])
         key = secret.get("api_key") or ""
@@ -282,11 +327,10 @@ class Combos:
             raise LingnetError(f"资源 {resource['id']} 没有 Key")
         _, _, endpoints = _provider_of(secret)
         base = endpoints.get(protocol, "")
-        home = self.home(combo)
+        home = self.home(hid, model)
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         env = {k: v for k, v in os.environ.items() if not k.startswith(
             ("ANTHROPIC_", "OPENAI_", "CODEX_", "CLAUDE_", "GEMINI_", "GOOGLE_", "OPENCODE_"))}
-        model = combo["model"]
         command = [harness["path"], *(args or [])]
         if harness["id"] == "claude-code":
             env |= {"CLAUDE_CONFIG_DIR": str(home / "claude"), "ANTHROPIC_BASE_URL": base,
@@ -313,30 +357,32 @@ class Combos:
                     "XDG_CONFIG_HOME": str(home / "config"), "LINGNET_COMBO_API_KEY": key}
         else:
             env |= {"HOME": str(home), "GEMINI_API_KEY": key, "GOOGLE_GEMINI_BASE_URL": base, "GEMINI_MODEL": model}
-        return command, env
+        return command, env, rid
 
-    def try_combo(self, combo_id: str, timeout: int = 180) -> dict[str, Any]:
-        """真跑一句话：确认这个搭配不只是协议对得上，而是 harness 真能用这个模型答话。"""
-        combo = self._combo(combo_id)
+    def try_combo(self, model: str, harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
+        """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个渠道答话。"""
+        hid, rid = self.pick(model, harness, resource)
         prompt = "只回复两个字母：OK"
         flags = {"claude-code": ["-p", prompt, "--max-turns", "1"],
                  "codex": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", prompt],
-                 "opencode": ["run", prompt], "gemini-cli": ["-p", prompt]}[combo["harness"]]
-        command, env = self.launch(combo_id, flags)
+                 "opencode": ["run", prompt], "gemini-cli": ["-p", prompt]}[hid]
+        command, env, _ = self.launch(model, hid, rid, flags)
+        home = self.home(hid, model)
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
         started = time.time()
         try:
             done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout,
-                                  cwd=str(self.home(combo)), stdin=subprocess.DEVNULL)
+                                  cwd=str(home), stdin=subprocess.DEVNULL)
             output = (done.stdout or "").strip()
             ok = done.returncode == 0 and "OK" in output.upper()
             detail = output[-300:] if ok else ((done.stderr or "").strip() or output)[-600:]
         except subprocess.TimeoutExpired:
             ok, detail = False, f"{timeout} 秒没有答完"
-        key = self._secret(combo["resource"]).get("api_key") or ""
+        key = self._secret(rid).get("api_key") or "" if rid != ACCOUNT else ""
         if key:
             detail = detail.replace(key, "***")
         result = {"ok": ok, "detail": detail, "seconds": round(time.time() - started, 1), "at": time.time()}
-        self._record_try(combo["id"], result)
+        self._record_try(f"{model}|{hid}|{rid}", result)
         return result
 
 

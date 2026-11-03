@@ -2,17 +2,20 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { errorMessage, formatTime, useApi, type Combo, type ComboCheck, type ComboResource, type ComboRule, type CombosView, type Harness } from './api'
+import { errorMessage, formatTime, useApi, type ComboOption, type ComboRule, type CombosView, type Harness } from './api'
 
-/** AI 搭配：行是供应商和它名下的 API 资源，列是本机的 harness；点格子禁用 / 解禁这个搭配。 */
+/** AI 搭配：列是模型，行是本机的 harness；每格是这个模型在这个 harness 下按顺序用的来源渠道，留空即不提供；
+ *  每列有一格高亮作默认。渠道 = CodeYun 上的 API Key，或 harness 自带的官方账号。 */
 const api = useApi()
 const view = ref<CombosView>()
 const loading = ref(false)
 const trying = ref(new Set<string>())
-const form = reactive({ harness: '', resource: '', model: '', saving: false })
+const adding = ref('')
+const dragging = ref<{ cell: string; index: number }>()
 const ruleForm = reactive({ provider: '', resource: '', harness: '', model: '', note: '' })
 
 const PROTOCOL: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', gemini: 'Gemini' }
+const ACCOUNT = 'account'
 
 async function load() {
   loading.value = true
@@ -22,65 +25,102 @@ onMounted(load)
 
 const harnesses = computed(() => view.value?.harnesses ?? [])
 const resources = computed(() => view.value?.resources ?? [])
-const providers = computed(() => {
-  const map = new Map<string, { id: string; label: string; items: ComboResource[] }>()
-  for (const r of resources.value) {
-    if (!map.has(r.provider)) map.set(r.provider, { id: r.provider, label: r.provider_label, items: [] })
-    map.get(r.provider)!.items.push(r)
+const columns = computed(() => Object.keys(view.value?.routes ?? {}))
+const addable = computed(() => (view.value?.models ?? []).filter(m => !view.value?.routes[m]))
+const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
+
+const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
+const isDefault = (model: string, h: Harness) => view.value?.routes[model]?.default === h.id && cellOf(model, h).length > 0
+const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
+/** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
+const editorRows = (model: string, h: Harness) => {
+  const chosen = cellOf(model, h)
+  const opts = optionsOf(model, h)
+  return [...chosen.map(id => opts.find(o => o.resource === id) ?? { resource: id, status: 'missing' as const }),
+    ...opts.filter(o => !chosen.includes(o.resource))]
+}
+function channelLabel(id: string, h: Harness) {
+  if (id === ACCOUNT) return h.account?.label ?? '自带账号'
+  return resources.value.find(r => r.id === id)?.label ?? id
+}
+function optionNote(o: ComboOption, h: Harness) {
+  if (o.status === 'blocked') return `黑名单${o.rule?.note ? '：' + o.rule.note : ''}`
+  if (o.status === 'no-protocol') return `${h.label} 只说 ${h.protocols.map(p => PROTOCOL[p]).join('、')}`
+  if (o.status === 'missing') return '渠道已不存在'
+  if (o.resource === ACCOUNT) return '官方登录，用日常配置'
+  return `API Key ${resources.value.find(r => r.id === o.resource)?.key_hint ?? ''} · ${PROTOCOL[o.protocol ?? ''] ?? ''}`
+}
+const tryKey = (model: string, h: Harness, id: string) => `${model}|${h.id}|${id}`
+const lastTry = (model: string, h: Harness, id: string) => view.value?.tries[tryKey(model, h, id)]
+
+async function saveRoute(model: string, cells: Record<string, string[]>, def?: string) {
+  try {
+    const route = view.value?.routes[model]
+    if (!route) return
+    route.cells = Object.fromEntries(Object.entries(cells).filter(([, v]) => v.length))
+    if (def !== undefined) route.default = def
+    if (!route.cells[route.default]) route.default = Object.keys(route.cells)[0] ?? ''
+    await api.saveRoute(model, route)
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+  await load()
+}
+const setCell = (model: string, h: Harness, ids: string[]) => saveRoute(model, { ...view.value?.routes[model]?.cells, [h.id]: ids })
+function toggleChannel(model: string, h: Harness, id: string) {
+  const ids = cellOf(model, h)
+  void setCell(model, h, ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+}
+function dropOn(model: string, h: Harness, index: number) {
+  const from = dragging.value
+  dragging.value = undefined
+  if (!from || from.cell !== `${model}|${h.id}` || from.index === index) return
+  const ids = [...cellOf(model, h)]
+  const [moved] = ids.splice(from.index, 1)
+  if (moved) ids.splice(index, 0, moved)
+  void setCell(model, h, ids)
+}
+function makeDefault(model: string, h: Harness) {
+  const route = view.value?.routes[model]
+  if (route && cellOf(model, h).length && !isDefault(model, h)) void saveRoute(model, route.cells, h.id)
+}
+
+async function addColumn(model: string) {
+  adding.value = ''
+  if (!model) return
+  try { await api.saveRoute(model, { cells: {} }); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+async function removeColumn(model: string) {
+  try {
+    await ElMessageBox.confirm(`从搭配里去掉 ${model} 这一列？`, '去掉模型', { confirmButtonText: '去掉' })
+  } catch { return }
+  try { await api.deleteRoute(model); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+async function tryChannel(model: string, h: Harness, id: string) {
+  const key = tryKey(model, h, id)
+  trying.value = new Set([...trying.value, key])
+  try {
+    const result = await api.tryCombo(model, h.id, id)
+    if (result.ok) ElMessage.success(`${h.label} + ${channelLabel(id, h)} 能用，${result.seconds} 秒`)
+    else ElMessage.error(`不能用：${result.detail.slice(0, 200)}`)
+    await load()
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally {
+    const next = new Set(trying.value); next.delete(key); trying.value = next
   }
-  return [...map.values()]
-})
+}
+async function copyCommand(model: string, h?: Harness) {
+  try {
+    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${model}${h ? ` --harness ${h.id}` : ''}`)
+    ElMessage.success('启动命令已复制')
+  } catch { ElMessage.error('复制失败') }
+}
+
+// ---------- 黑名单 ----------
+
 const allRules = computed(() => [
   ...(view.value?.rules.shared ?? []).map(r => ({ ...r, scope: view.value?.rules.local_is_shared ? 'local' : 'shared' })),
   ...(view.value?.rules.local ?? []).map(r => ({ ...r, scope: 'local' })),
 ])
-const editable = (rule: ComboRule) => allRules.value.some(r => r.id === rule.id && r.scope === 'local')
 const scopeLabel = (scope: string) => scope === 'shared' || view.value?.rules.local_is_shared ? '全网' : '本机'
-
-const cell = (r: ComboResource, h: Harness): ComboCheck => view.value?.cells[`${r.id}|${h.id}`] ?? { status: 'no-protocol' }
-const comboCount = (r: ComboResource, h: Harness) => (view.value?.combos ?? []).filter(c => c.resource === r.id && c.harness === h.id).length
-/** 供应商整行的规则：只限定供应商和 harness 的那条。 */
-const providerRule = (pid: string, h: Harness) => allRules.value.find(r => r.provider === pid && r.harness === h.id && !r.resource && !r.model)
-const exactRule = (r: ComboResource, h: Harness) => allRules.value.find(x => x.resource === r.id && x.harness === h.id && !x.model && !x.provider)
-
-function cellTitle(c: ComboCheck, h: Harness) {
-  if (c.status === 'ok') return `可用，走 ${PROTOCOL[c.protocol!] ?? c.protocol} 协议。点一下禁用`
-  if (c.status === 'blocked') return `黑名单${c.rule?.note ? `：${c.rule.note}` : ''}`
-  return `${h.label} 只说 ${h.protocols.map(p => PROTOCOL[p]).join('、')} 协议，这个资源没有`
-}
-
-async function askNote(what: string) {
-  try {
-    const { value } = await ElMessageBox.prompt(`禁用 ${what}。原因（可不写）`, '加入黑名单', { inputValue: '', confirmButtonText: '禁用' })
-    return value ?? ''
-  } catch { return null }
-}
-
-async function toggle(rule: ComboRule | undefined, create: Partial<ComboRule>, what: string) {
-  try {
-    if (rule) {
-      if (!editable(rule)) return ElMessage.info(`这条是全网规则，到 ${view.value?.source} 的灵网改`)
-      await api.deleteComboRule(rule.id)
-    } else {
-      const note = await askNote(what)
-      if (note === null) return
-      await api.addComboRule({ ...create, note })
-    }
-    await load()
-  } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-
-function clickCell(r: ComboResource, h: Harness) {
-  const c = cell(r, h)
-  if (c.status === 'no-protocol') return
-  if (c.status === 'blocked') {
-    const exact = exactRule(r, h)
-    if (exact) return toggle(exact, {}, '')
-    return ElMessage.info(`被规则禁用${c.rule?.note ? `：${c.rule.note}` : ''}，在下方黑名单里删`)
-  }
-  void toggle(undefined, { resource: r.id, harness: h.id }, `${r.label} + ${h.label}`)
-}
-
 async function addRule() {
   try {
     await api.addComboRule({ ...ruleForm })
@@ -88,54 +128,15 @@ async function addRule() {
     await load()
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
-
-// ---------- 搭配 ----------
-
-const usableResources = computed(() => resources.value.filter(r => form.harness && cell(r, harnesses.value.find(h => h.id === form.harness)!).status === 'ok'))
-const models = computed(() => resources.value.find(r => r.id === form.resource)?.models ?? [])
-function pickResource() {
-  const r = resources.value.find(x => x.id === form.resource)
-  form.model = r?.default_model && r.models.includes(r.default_model) ? r.default_model : (r?.models[0] ?? '')
-}
-async function saveCombo() {
-  form.saving = true
-  try {
-    await api.saveCombo({ harness: form.harness, resource: form.resource, model: form.model })
-    form.resource = ''; form.model = ''
-    await load()
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally { form.saving = false }
-}
-async function removeCombo(c: Combo) {
-  try { await api.deleteCombo(c.id); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-async function tryCombo(c: Combo) {
-  trying.value = new Set([...trying.value, c.id])
-  try {
-    const result = await api.tryCombo(c.id)
-    if (result.ok) ElMessage.success(`${c.name} 能用，${result.seconds} 秒`)
-    else ElMessage.error(`${c.name} 不能用：${result.detail.slice(0, 200)}`)
-    await load()
-  } catch (error) { ElMessage.error(errorMessage(error)) } finally {
-    const next = new Set(trying.value); next.delete(c.id); trying.value = next
-  }
-}
-async function copyCommand(c: Combo) {
-  try {
-    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${c.id}`)
-    ElMessage.success('启动命令已复制')
-  } catch { ElMessage.error('复制失败') }
-}
-/** 自己起了名的搭配才另写组成；默认名本身就是组成。 */
-function comboDesc(c: Combo) {
-  const parts = `${harnessLabel(c.harness)} + ${resourceLabel(c.resource)} + ${c.model}`
-  return c.name === parts ? '' : parts
+async function deleteRule(rule: ComboRule) {
+  try { await api.deleteComboRule(rule.id); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 const harnessLabel = (id: string) => harnesses.value.find(h => h.id === id)?.label ?? id
 const resourceLabel = (id: string) => resources.value.find(r => r.id === id)?.label ?? id
-const providerLabel = (id: string) => providers.value.find(p => p.id === id)?.label ?? id
+const providerLabel = (id: string) => providers.value.find(([p]) => p === id)?.[1] ?? id
 function ruleText(r: ComboRule) {
   return [r.provider && providerLabel(r.provider), r.resource && resourceLabel(r.resource), r.model && `模型 ${r.model}`]
-    .filter(Boolean).join(' · ') || '任意资源'
+    .filter(Boolean).join(' · ') || '任意渠道'
 }
 </script>
 
@@ -145,69 +146,65 @@ function ruleText(r: ComboRule) {
 
     <section class="card">
       <header>
-        <h3>搭配矩阵</h3>
-        <span v-if="view?.source" class="muted">API 资源来自 {{ view.source }}，harness 是本机装的</span>
+        <h3>搭配</h3>
+        <span class="muted">格子里是按顺序用的来源渠道，留空即不提供；★ 是该模型默认的 harness</span>
       </header>
-      <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(76px, max-content))` }">
+      <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${columns.length}, minmax(120px, max-content)) max-content` }">
         <div class="corner" />
-        <div v-for="h in harnesses" :key="h.id" class="col" :class="{ absent: !h.installed }"
-             :title="h.installed ? h.path : '本机没装'">
-          <b>{{ h.label }}</b>
-          <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }}</span>
-          <span class="protocols">{{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+        <div v-for="m in columns" :key="m" class="col">
+          <b class="model" :title="`点击复制启动命令（默认 harness）`" @click="copyCommand(m)">{{ m }}</b>
+          <button class="x" title="去掉这一列" @click="removeColumn(m)">×</button>
         </div>
-        <template v-for="p in providers" :key="p.id">
-          <div class="provider">{{ p.label }}</div>
-          <button v-for="h in harnesses" :key="h.id" class="pcell" :class="{ blocked: providerRule(p.id, h) }"
-                  :title="providerRule(p.id, h) ? `整个供应商禁用${providerRule(p.id, h)!.note ? '：' + providerRule(p.id, h)!.note : ''}，点一下解禁` : `点一下禁用 ${p.label} 全部资源 + ${h.label}`"
-                  @click="toggle(providerRule(p.id, h), { provider: p.id, harness: h.id }, `${p.label} 全部资源 + ${h.label}`)">
-            {{ providerRule(p.id, h) ? '整组禁用' : '' }}
-          </button>
-          <template v-for="r in p.items" :key="r.id">
-            <div class="resource" :title="`${r.id}　Key ${r.key_hint}　${r.models.length} 个模型`">
-              <span>{{ r.label }}</span>
-              <span class="muted">{{ r.protocols.map(x => PROTOCOL[x]).join(' / ') }}</span>
+        <div class="col add-col">
+          <el-select v-model="adding" placeholder="+ 模型" size="small" filterable allow-create class="w-m" @change="addColumn">
+            <el-option v-for="m in addable" :key="m" :label="m" :value="m" />
+          </el-select>
+        </div>
+        <template v-for="h in harnesses" :key="h.id">
+          <div class="harness" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
+            <b>{{ h.label }}</b>
+            <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+          </div>
+          <el-popover v-for="m in columns" :key="m" trigger="click" placement="bottom-start" width="auto">
+            <template #reference>
+              <div class="cell" :class="{ on: isDefault(m, h), absent: !h.installed, empty: !cellOf(m, h).length }">
+                <ol v-if="cellOf(m, h).length">
+                  <li v-for="id in cellOf(m, h)" :key="id">{{ channelLabel(id, h) }}</li>
+                </ol>
+                <span v-else-if="optionsOf(m, h).some(o => o.status === 'ok')" class="plus">+</span>
+                <button v-if="cellOf(m, h).length" class="star" :class="{ on: isDefault(m, h) }"
+                        :title="isDefault(m, h) ? '默认' : '设为默认'" @click.stop="makeDefault(m, h)">★</button>
+              </div>
+            </template>
+            <div class="editor">
+              <div class="editor-head"><b>{{ m }}</b> · {{ h.label }}<span class="muted">勾选提供，拖动排顺序，排第一的先用</span></div>
+              <p v-if="!editorRows(m, h).length" class="muted">没有渠道提供这个模型</p>
+              <div class="opts">
+              <div v-for="(o, i) in editorRows(m, h)" :key="o.resource" class="opt"
+                   :class="{ off: o.status !== 'ok' && !cellOf(m, h).includes(o.resource) }"
+                   :draggable="cellOf(m, h).includes(o.resource)"
+                   @dragstart="dragging = { cell: `${m}|${h.id}`, index: i }" @dragover.prevent @drop="dropOn(m, h, i)">
+                <el-checkbox :model-value="cellOf(m, h).includes(o.resource)" :disabled="o.status !== 'ok' && !cellOf(m, h).includes(o.resource)"
+                             @change="toggleChannel(m, h, o.resource)" />
+                <span class="grip">{{ cellOf(m, h).includes(o.resource) ? i + 1 : '' }}</span>
+                <span class="name">{{ channelLabel(o.resource, h) }}</span>
+                <span class="muted">{{ optionNote(o, h) }}</span>
+                <span v-if="lastTry(m, h, o.resource)" :class="lastTry(m, h, o.resource)!.ok ? 'good' : 'bad'"
+                      :title="lastTry(m, h, o.resource)!.detail">
+                  {{ lastTry(m, h, o.resource)!.ok ? `能用 ${lastTry(m, h, o.resource)!.seconds}s` : '失败' }}
+                  · {{ formatTime(lastTry(m, h, o.resource)!.at) }}
+                </span>
+                <span v-else />
+                <el-button v-if="cellOf(m, h).includes(o.resource)" size="small" text :disabled="!h.installed"
+                           :loading="trying.has(tryKey(m, h, o.resource))" @click="tryChannel(m, h, o.resource)">试跑</el-button>
+                <span v-else />
+              </div>
+              </div>
+              <el-button v-if="cellOf(m, h).length" size="small" text class="copy" @click="copyCommand(m, h)">复制启动命令</el-button>
             </div>
-            <button v-for="h in harnesses" :key="h.id" class="cell" :class="[cell(r, h).status, { absent: !h.installed }]"
-                    :title="cellTitle(cell(r, h), h)" @click="clickCell(r, h)">
-              <template v-if="cell(r, h).status === 'ok'">✓<sup v-if="comboCount(r, h)">{{ comboCount(r, h) }}</sup></template>
-              <template v-else-if="cell(r, h).status === 'blocked'">⊘</template>
-              <template v-else>·</template>
-            </button>
-          </template>
+          </el-popover>
+          <div />
         </template>
-      </div>
-    </section>
-
-    <section class="card">
-      <header><h3>搭配</h3><span class="muted">独立配置目录启动，不影响官方客户端的登录和会话</span></header>
-      <div v-if="view?.combos.length" class="list">
-        <div v-for="c in view.combos" :key="c.id" class="row">
-          <span class="name">{{ c.name }}</span>
-          <span class="muted">{{ comboDesc(c) }}</span>
-          <span v-if="c.check.status !== 'ok'" class="bad">{{ c.check.status === 'blocked' ? '已被黑名单禁用' : '现在不可用' }}</span>
-          <span v-else-if="c.last_try" :class="c.last_try.ok ? 'good' : 'bad'" :title="c.last_try.detail">
-            {{ c.last_try.ok ? `实测能用 ${c.last_try.seconds} 秒` : '实测失败' }} · {{ formatTime(c.last_try.at) }}
-          </span>
-          <span v-else class="muted">没试跑过</span>
-          <span class="ops">
-            <el-button size="small" text :loading="trying.has(c.id)" :disabled="c.check.status !== 'ok'" @click="tryCombo(c)">试跑</el-button>
-            <el-button size="small" text title="复制在终端里启动这个搭配的命令" @click="copyCommand(c)">复制启动命令</el-button>
-            <el-button size="small" text type="danger" @click="removeCombo(c)">删除</el-button>
-          </span>
-        </div>
-      </div>
-      <div class="add">
-        <el-select v-model="form.harness" placeholder="harness" size="small" class="w-h" @change="form.resource = ''; form.model = ''">
-          <el-option v-for="h in harnesses" :key="h.id" :label="h.label" :value="h.id" :disabled="!h.installed" />
-        </el-select>
-        <el-select v-model="form.resource" placeholder="API 资源" size="small" class="w-r" :disabled="!form.harness" @change="pickResource">
-          <el-option v-for="r in usableResources" :key="r.id" :label="r.label" :value="r.id" />
-        </el-select>
-        <el-select v-model="form.model" placeholder="模型" size="small" filterable allow-create class="w-m" :disabled="!form.resource">
-          <el-option v-for="m in models" :key="m" :label="m" :value="m" />
-        </el-select>
-        <el-button size="small" type="primary" :disabled="!form.model" :loading="form.saving" @click="saveCombo">保存搭配</el-button>
       </div>
     </section>
 
@@ -221,14 +218,14 @@ function ruleText(r: ComboRule) {
           <span class="scope" :class="r.scope">{{ scopeLabel(r.scope) }}</span>
           <span class="name">{{ ruleText(r) }} ✕ {{ r.harness ? harnessLabel(r.harness) : '任意 harness' }}</span>
           <span class="muted">{{ r.note }}</span>
-          <span class="ops"><el-button v-if="r.scope === 'local'" size="small" text type="danger" @click="toggle(r, {}, '')">删除</el-button></span>
+          <span class="ops"><el-button v-if="r.scope === 'local'" size="small" text type="danger" @click="deleteRule(r)">删除</el-button></span>
         </div>
       </div>
       <div class="add">
         <el-select v-model="ruleForm.provider" placeholder="供应商" size="small" clearable class="w-h">
-          <el-option v-for="p in providers" :key="p.id" :label="p.label" :value="p.id" />
+          <el-option v-for="[id, label] in providers" :key="id" :label="label" :value="id" />
         </el-select>
-        <el-select v-model="ruleForm.resource" placeholder="API 资源" size="small" clearable class="w-r">
+        <el-select v-model="ruleForm.resource" placeholder="渠道" size="small" clearable class="w-r">
           <el-option v-for="r in resources" :key="r.id" :label="r.label" :value="r.id" />
         </el-select>
         <el-input v-model="ruleForm.model" placeholder="模型，可写 qwen*" size="small" class="w-h" />
@@ -253,20 +250,30 @@ function ruleText(r: ComboRule) {
 .bad { color: #f56c6c; font-size: 12px; }
 .matrix { display: grid; align-items: stretch; overflow-x: auto; font-size: 13px; }
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
-.col { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 10px 8px; text-align: center; }
-.col.absent { opacity: .45; }
-.protocols { font-size: 11px; color: #a8abb2; }
-.provider { padding: 8px 16px 4px 0; font-weight: 600; background: #fafbfc; }
-.pcell { border: 0; border-bottom: 1px solid #f0f2f5; background: #fafbfc; font-size: 11px; color: #f56c6c; cursor: pointer; }
-.pcell:hover { background: #fef0f0; }
-.resource { display: flex; flex-direction: column; padding: 5px 16px 5px 14px; }
-.cell { border: 0; border-bottom: 1px solid #f0f2f5; background: none; font-size: 14px; cursor: pointer; }
-.cell.ok { color: #67c23a; }
-.cell.ok:hover { background: #f0f9eb; }
-.cell.blocked { color: #f56c6c; background: #fef6f6; }
-.cell.no-protocol { color: #dcdfe6; cursor: default; }
+.col { display: flex; align-items: center; gap: 4px; padding: 4px 10px 8px; }
+.model { cursor: copy; }
+.x { border: 0; background: none; color: #c0c4cc; cursor: pointer; font-size: 14px; padding: 0 2px; }
+.x:hover { color: #f56c6c; }
+.harness { display: flex; flex-direction: column; padding: 6px 16px 6px 0; }
+.harness.absent { opacity: .45; }
+.cell { position: relative; padding: 6px 22px 6px 10px; cursor: pointer; border-left: 1px solid #f5f6f8; }
+.cell:hover { background: #f5f7fa; }
+.cell.on { background: #ecf5ff; box-shadow: inset 0 0 0 1px #a0cfff; }
 .cell.absent { opacity: .45; }
-.cell sup { font-size: 10px; color: #409eff; margin-left: 1px; }
+.cell ol { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; white-space: nowrap; }
+.cell ol li:first-child { font-weight: 600; }
+.plus { color: #c0c4cc; }
+.star { position: absolute; top: 4px; right: 4px; border: 0; background: none; padding: 0; cursor: pointer; color: #dcdfe6; font-size: 12px; }
+.star.on { color: #409eff; }
+.cell:hover .star:not(.on) { color: #a8abb2; }
+.editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
+.opts { display: grid; grid-template-columns: auto 14px max-content max-content max-content max-content; column-gap: 8px; }
+.opt { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 1px 0; }
+.copy { align-self: flex-start; margin-top: 4px; }
+.opt[draggable="true"] { cursor: grab; }
+.opt.off { opacity: .5; }
+.grip { color: #909399; font-size: 12px; }
 .list { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; align-items: center; column-gap: 14px; margin-bottom: 10px; }
 .row { display: contents; }
 .row > * { padding: 5px 0; border-top: 1px solid #f0f2f5; font-size: 13px; white-space: nowrap; }

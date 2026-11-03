@@ -253,21 +253,24 @@ export interface FeedbackFilters { ai?: string; session_id?: string; category?: 
 
 // ---------- AI 搭配 ----------
 
-export interface Harness { id: string; label: string; protocols: string[]; installed: boolean; path: string; version: string }
+export interface Harness {
+  id: string; label: string; protocols: string[]; installed: boolean; path: string; version: string
+  account: { label: string; models: string[] } | null
+}
 export interface ComboResource {
   id: string; label: string; provider: string; provider_label: string; protocols: string[]
   models: string[]; default_model: string; key_hint: string
 }
 export interface ComboRule { id: string; provider: string; resource: string; harness: string; model: string; note: string; created_at: number }
 export interface ComboCheck { status: 'ok' | 'blocked' | 'no-protocol' | 'missing'; protocol?: string; rule?: ComboRule }
-export interface Combo {
-  id: string; name: string; harness: string; resource: string; model: string; created_at: number; check: ComboCheck
-  last_try?: { ok: boolean; detail: string; seconds: number; at: number }
-}
+export interface ComboOption extends ComboCheck { resource: string }
+export interface ComboRoute { cells: Record<string, string[]>; default: string }
+export interface ComboTry { ok: boolean; detail: string; seconds: number; at: number }
 export interface CombosView {
-  harnesses: Harness[]; resources: ComboResource[]; cells: Record<string, ComboCheck>
+  harnesses: Harness[]; resources: ComboResource[]; models: string[]
+  routes: Record<string, ComboRoute>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   rules: { shared: ComboRule[]; local: ComboRule[]; local_is_shared: boolean }
-  combos: Combo[]; source: string; cli: string; errors: string[]
+  source: string; cli: string; errors: string[]
 }
 
 export function createApi(binding: LingnetHostBinding) {
@@ -365,10 +368,11 @@ export function createApi(binding: LingnetHostBinding) {
     combos: () => data(http.get<CombosView>(`${ADMIN}/combos`)),
     addComboRule: (rule: Partial<Omit<ComboRule, 'id' | 'created_at'>>) => data(http.post<ComboRule>(`${ADMIN}/combos/rules`, rule)),
     deleteComboRule: (id: string) => http.delete(`${ADMIN}/combos/rules/${id}`),
-    saveCombo: (combo: { harness: string; resource: string; model: string; name?: string; id?: string }) =>
-      data(http.post<Combo>(`${ADMIN}/combos`, combo)),
-    deleteCombo: (id: string) => http.delete(`${ADMIN}/combos/${id}`),
-    tryCombo: (id: string) => data(http.post<NonNullable<Combo['last_try']>>(`${ADMIN}/combos/${id}/try`, undefined, { timeout: 240_000 })),
+    saveRoute: (model: string, route: Partial<ComboRoute>) =>
+      data(http.put<ComboRoute>(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`, route)),
+    deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
+    tryCombo: (model: string, harness: string, resource: string) =>
+      data(http.post<ComboTry>(`${ADMIN}/combos/try`, { model, harness, resource }, { timeout: 240_000 })),
     skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),
     setSkillEnabled: (id: string, enabled: boolean) => data(http.put<SkillItem>(`${ADMIN}/skills/${id}/enabled`, { enabled })),
     skillFiles: (id: string) => data(http.get<string[]>(`${ADMIN}/skills/${id}/files`)),

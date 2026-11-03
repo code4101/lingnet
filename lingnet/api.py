@@ -283,12 +283,15 @@ class ComboRule(BaseModel):
     note: str = ""
 
 
-class ComboSave(BaseModel):
-    harness: str
-    resource: str
+class ComboRoute(BaseModel):
+    cells: dict[str, list[str]] = {}
+    default: str = ""
+
+
+class ComboTry(BaseModel):
     model: str
-    name: str = ""
-    id: str = ""
+    harness: str = ""
+    resource: str = ""
 
 
 def _call(fn, *args, **kwargs):
@@ -705,18 +708,18 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         combos.delete_rule(rule_id)
         return {"ok": True}
 
-    @router.post("/combos")
-    def save_combo(payload: ComboSave):
-        return _call(combos.save_combo, payload.harness, payload.resource, payload.model, payload.name, payload.id)
+    @router.put("/combos/routes/{model:path}")
+    def set_combo_route(model: str, payload: ComboRoute):
+        return _call(combos.set_route, model, payload.cells, payload.default)
 
-    @router.delete("/combos/{combo_id}")
-    def delete_combo(combo_id: str):
-        combos.delete_combo(combo_id)
+    @router.delete("/combos/routes/{model:path}")
+    def delete_combo_route(model: str):
+        combos.delete_route(model)
         return {"ok": True}
 
-    @router.post("/combos/{combo_id}/try")
-    async def try_combo(combo_id: str):
-        return await run_in_threadpool(_call, combos.try_combo, combo_id)
+    @router.post("/combos/try")
+    async def try_combo(payload: ComboTry):
+        return await run_in_threadpool(_call, combos.try_combo, payload.model, payload.harness, payload.resource)
 
     skills = node.skills
 
