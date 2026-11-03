@@ -265,21 +265,30 @@ function spinStyle(s: Session) {
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
 const axisNow = ref(Date.now())
 let axisTimer = 0
+/** 时间轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；右键组标题切换，按浏览器记住。 */
+const AXIS_RANGE_KEY = 'lingnet:sessions:axis-hours'
+const AXIS_RANGES = [{ hours: 0, label: '不限' }, { hours: 168, label: '最近 7 天' }, { hours: 24, label: '最近 24 小时' }, { hours: 6, label: '最近 6 小时' }]
+const axisHours = ref(Number(readStorage(AXIS_RANGE_KEY)) || 0)
+function setAxisHours(hours: number) {
+  axisHours.value = hours
+  writeStorage(AXIS_RANGE_KEY, String(hours))
+}
 type Axis = { from: number; span: number }
 function axisOf(items: Session[]): Axis | null {
   const starts = items.flatMap(s => s.spans?.length ? [s.spans[0]![0]!] : [])
   if (!starts.length) return null
-  const from = Math.min(...starts)
+  const limit = axisHours.value ? axisNow.value - axisHours.value * 3600_000 : -Infinity
+  const from = Math.max(Math.min(...starts), limit)
   return axisNow.value > from ? { from, span: axisNow.value - from } : null
 }
 function segments(s: Session, axis: Axis) {
   const spans = (s.spans ?? []).map(([a = 0, b = 0]) => [a, b] as [number, number])
   const last = spans[spans.length - 1]
   if (last && running(s)) last[1] = axisNow.value
-  return spans.map(([a, b]) => ({
-    left: `${((a - axis.from) / axis.span) * 100}%`,
-    width: `max(1px, ${((b - a) / axis.span) * 100}%)`,
-  }))
+  return spans.filter(([, b]) => b >= axis.from).map(([a, b]) => {
+    a = Math.max(a, axis.from)
+    return { left: `${((a - axis.from) / axis.span) * 100}%`, width: `max(1px, ${((b - a) / axis.span) * 100}%)` }
+  })
 }
 
 /** 悬停说明：弧段数 = 并发代理数，转速 ≈ 每 10 个 token 一圈。 */
@@ -356,6 +365,8 @@ onBeforeUnmount(() => {
       <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
       <div class="list">
         <section v-for="g in groups" :key="g.key" class="group" :class="[g.key, { expanded: g.expanded }]">
+          <!-- 右键组标题：选时间轴最长回看多久 -->
+          <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!g.axis" @command="setAxisHours">
           <div class="group-head" @click="toggle(g.key)">
             {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
             <!-- 历史按 AI 各一个标签：显示条目数，点击开关这个来源 -->
@@ -376,6 +387,14 @@ onBeforeUnmount(() => {
             </span>
             <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
           </div>
+            <template #dropdown>
+              <el-dropdown-menu class="sessions-context-menu">
+                <el-dropdown-item v-for="r in AXIS_RANGES" :key="r.hours" :command="r.hours" :class="{ checked: axisHours === r.hours }">
+                  时间轴：{{ r.label }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <div v-if="g.expanded && g.key === 'history'" class="filter">
               <input v-model="query" class="search" placeholder="搜索名称、目录" @input="onSearch">
           </div>
@@ -478,6 +497,8 @@ onBeforeUnmount(() => {
 .search { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; font-size: 12px; outline: none; }
 .search:focus { border-color: #409eff; }
 .row-menu { display: block; }
+.group > .row-menu { flex: none; }
+:global(.sessions-context-menu .checked) { color: #409eff; font-weight: 600; }
 :global(.sessions-context-menu) { width: max-content; }
 .timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 2px; pointer-events: none; }
 .timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .55; border-radius: 1px; }
