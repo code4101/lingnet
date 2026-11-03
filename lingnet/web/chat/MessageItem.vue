@@ -227,8 +227,8 @@ const meta = computed(() => {
 .user-col { display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 80%; margin-left: auto; }
 .user-col > .foot { align-self: stretch; }
 .user-col > .foot > .feedback.end { flex: 1 1 0; }
-/* 评论行不撑宽这一列：列宽由气泡（或图标行）决定，评论在这个宽度里截断 */
-.user-col :deep(.feedback .line) { contain: inline-size; align-self: stretch; }
+/* 评论照旧靠右；只是不撑宽这一列，长评论在气泡左边处截断 */
+.user-col :deep(.feedback .line) { contain: inline-size; align-self: stretch; justify-content: flex-end; }
 .assistant :deep(img.local-image) { display: block; max-width: min(100%, 480px); max-height: 360px; margin: 4px 0; border: 1px solid #ebeef5; border-radius: 8px; cursor: zoom-in; }
 .assistant :deep(img.local-image:not([src])) { width: 120px; height: 80px; background: #f5f7fa; }
 .assistant :deep(.local-missing) { color: #909399; font-size: 12px; }
