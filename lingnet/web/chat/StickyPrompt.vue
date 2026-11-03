@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-/** 同 Claude Code：往上翻到看不见本段对话的提问时，把它悬浮在消息区顶端；点一下跳回那条提问。
+/** 同 Claude Code：屏幕里一条提问都看不到时，把当前这段对话的提问悬浮在消息区顶端；点一下跳回那条提问。
  *  放在消息区（scroller）的第一个子元素，高度为 0，不占版面。提问按 .user-bubble 认。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
@@ -18,13 +18,17 @@ function update() {
   const top = el.getBoundingClientRect().top
   const style = getComputedStyle(el)
   inset.value = { top: `-${style.paddingTop}`, left: `-${style.paddingLeft}`, right: `-${style.paddingRight}` }
-  // 最后一条顶端已滚出视口上沿的提问；它的底部也看不见了才悬浮。
+  // 屏幕里能看到任何一条提问就不悬浮；都看不到时，悬浮已滚出上沿的最后一条（当前这段对话的提问）。
+  const bottom = el.getBoundingClientRect().bottom
   let hit: HTMLElement | null = null
+  let visible = false
   for (const bubble of el.querySelectorAll<HTMLElement>('.user-bubble')) {
-    if (bubble.getBoundingClientRect().top < top) hit = bubble
+    const rect = bubble.getBoundingClientRect()
+    if (rect.bottom > top + 4 && rect.top < bottom) { visible = true; break }
+    if (rect.top < top) hit = bubble
     else break
   }
-  target = hit && hit.getBoundingClientRect().bottom < top + 4 ? hit : null
+  target = visible ? null : hit
   text.value = target ? (target.querySelector('.user-text')?.textContent ?? target.textContent ?? '').trim() : ''
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(update) }
