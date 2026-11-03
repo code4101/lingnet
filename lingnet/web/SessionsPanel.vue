@@ -186,8 +186,10 @@ const renaming = ref('')
 const renameDraft = ref('')
 const renameInput = ref<HTMLInputElement>()
 const keyOf = (s: Session) => `${s.ai}/${s.id}`
+/** 终端组的名字以 iTerm2 标签为准，不能在灵网改。 */
+const canRename = (s: Session) => s.ai !== DEVICE && s.group !== 'terminal'
 async function startRename(s: Session) {
-  if (s.ai === DEVICE) return
+  if (!canRename(s)) return
   renaming.value = keyOf(s)
   renameDraft.value = s.name
   await nextTick()
@@ -294,7 +296,7 @@ function shortStamp(ms: number) {
   const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
   return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}-${day}`
 }
-const rowTip = (s: Session) => s.ai === DEVICE ? `和 ${s.name} 互发的消息与文件（不经 AI）` : [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.updated_at ? formatStamp(s.updated_at) : '', s.cwd].filter(Boolean).join('\n')
+const rowTip = (s: Session) => s.ai === DEVICE ? `和 ${s.name} 互发的消息与文件（不经 AI）` : [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.created_at ? `创建 ${formatStamp(s.created_at)}` : '', s.updated_at ? `最近 ${formatStamp(s.updated_at)}` : '', s.cwd].filter(Boolean).join('\n')
 
 /** 手机下拉：value 用 ai/id。 */
 const mobileValue = computed(() => selected.value.id ? `${selected.value.ai}/${selected.value.id}` : '')
@@ -379,7 +381,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="g.expanded" class="group-body" @scroll.passive="g.key === 'history' && onListScroll($event)">
             <el-dropdown
-              v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" class="row-menu" :disabled="s.ai === DEVICE"
+              v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="s.ai === DEVICE"
               @command="(c: string) => action(c, s)"
             >
               <a
@@ -408,7 +410,7 @@ onBeforeUnmount(() => {
               </a>
               <template #dropdown>
                 <el-dropdown-menu class="sessions-context-menu">
-                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item v-if="canRename(s)" command="rename">重命名</el-dropdown-item>
                   <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
                   <el-dropdown-item v-if="g.key === 'web'" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
                 </el-dropdown-menu>

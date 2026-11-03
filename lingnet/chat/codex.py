@@ -15,6 +15,7 @@ import re
 import shlex
 import sqlite3
 import time
+from datetime import datetime
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -382,8 +383,9 @@ class CodexChat(ChatBackend):
     def index(self) -> list[dict[str, Any]]:
         # 只按文件修改时间排序；名称、工作目录要读文件开头，留给 fill 按需补
         names = self._names()
-        return [{"id": session_id, "updated_at": int(path.stat().st_mtime * 1000), "name": names.get(session_id) or None,
-                 "cwd": None, "path": path} for session_id, path in self._files().items()]
+        return [{"id": session_id, "updated_at": int(path.stat().st_mtime * 1000), "created_at": _created_ms(path),
+                 "name": names.get(session_id) or None, "cwd": None, "path": path}
+                for session_id, path in self._files().items()]
 
     def fill(self, entry: dict[str, Any]) -> dict[str, Any]:
         if entry.get("cwd") is None:
@@ -462,3 +464,11 @@ class CodexChat(ChatBackend):
         proc = self.node.platform.run([executable, "delete", "--force", session_id], env=codex_env(executable), timeout=30)
         if proc.returncode:
             raise ChatError(f"删除失败：{(proc.stderr or proc.stdout).strip()[-300:]}")
+
+
+def _created_ms(path: Path) -> int:
+    """会话创建时间（毫秒）：文件名 rollout-2026-11-03T12-00-00-<id>.jsonl 里的本地时间，解析不了为 0。"""
+    try:
+        return int(datetime.strptime(path.stem[8:27], "%Y-%m-%dT%H-%M-%S").timestamp() * 1000)
+    except ValueError:
+        return 0

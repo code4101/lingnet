@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS feedback (
 CREATE INDEX IF NOT EXISTS feedback_updated ON feedback(updated_at);
 CREATE INDEX IF NOT EXISTS feedback_session ON feedback(ai, session_id);
 CREATE INDEX IF NOT EXISTS feedback_message ON feedback(ai, session_id, message_id);
+CREATE TABLE IF NOT EXISTS favorites (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    snapshot TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    PRIMARY KEY (ai, session_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS favorites_created ON favorites(created_at);
 """
 JSON_FIELDS = ("categories", "snapshot", "derived")
 #: 评论的分类标签默认值；用户可以改写成任意标签
@@ -384,3 +394,98 @@ class Feedback:
             offset += len(page["items"])
             if not page["items"] or offset >= page["total"]:
                 return
+
+    # ---------- 收藏：一条消息收藏一次，存证据快照 ----------
+
+    def star(self, ai: str, session_id: str, message_id: str) -> dict[str, Any]:
+        """收藏这条消息；已收藏的原样返回。"""
+        self._check_identity(ai, session_id, message_id)
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
+                             (ai, session_id, message_id)).fetchone()
+        if row:
+            return _favorite(row)
+        items, cwd = self.resolve(ai, session_id)
+        snapshot = {**message_context(items, message_id), "cwd": cwd}
+        with self._lock, self._connect() as db:
+            db.execute("INSERT OR IGNORE INTO favorites (ai, session_id, message_id, role, snapshot, created_at)"
+                       " VALUES (?, ?, ?, ?, ?, ?)",
+                       (ai, session_id, message_id, snapshot["role"], json.dumps(snapshot, ensure_ascii=False), time.time()))
+            row = db.execute("SELECT * FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
+                             (ai, session_id, message_id)).fetchone()
+        return _favorite(row)
+
+    def unstar(self, ai: str, session_id: str, message_id: str) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?", (ai, session_id, message_id))
+
+    def starred(self, ai: str, session_id: str) -> list[str]:
+        """这个会话里收藏了的消息 id。"""
+        with self._connect() as db:
+            rows = db.execute("SELECT message_id FROM favorites WHERE ai = ? AND session_id = ?", (ai, session_id)).fetchall()
+        return [row[0] for row in rows]
+
+    def collection(self, kind: str = "", ai: str = "", role: str = "", tag: str = "", category: str = "", q: str = "",
+                   limit: int = 100, offset: int = 0) -> dict[str, Any]:
+        """评论与收藏一起按时间倒序：kind 为 comment / favorite 只看一种，空为全部；tag、category 只筛评论。
+        每项带 kind；收藏的 id 为 fav:<ai>/<会话>/<消息>。"""
+        parts, args = [], []
+        if kind in ("", "comment"):
+            where, a = ["1"], []
+            for column, value in (("ai", ai), ("role", role), ("tag", tag)):
+                if value:
+                    where.append(f"{column} = ?")
+                    a.append(value)
+            if category:
+                where.append("EXISTS (SELECT 1 FROM json_each(categories) WHERE value = ?)")
+                a.append(category)
+            if q:
+                where.append("(remark LIKE ? OR comment LIKE ? OR expected LIKE ? OR snapshot LIKE ?)")
+                a += [f"%{q}%"] * 4
+            parts.append(f"SELECT 'comment' AS kind, id AS ref, updated_at AS at FROM feedback WHERE {' AND '.join(where)}")
+            args += a
+        if kind in ("", "favorite") and not tag and not category:
+            where, a = ["1"], []
+            for column, value in (("ai", ai), ("role", role)):
+                if value:
+                    where.append(f"{column} = ?")
+                    a.append(value)
+            if q:
+                where.append("snapshot LIKE ?")
+                a.append(f"%{q}%")
+            parts.append("SELECT 'favorite' AS kind, ai || '/' || session_id || '/' || message_id AS ref, created_at AS at"
+                         f" FROM favorites WHERE {' AND '.join(where)}")
+            args += a
+        if not parts:
+            return {"total": 0, "items": []}
+        union = " UNION ALL ".join(parts)
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM ({union})", args).fetchone()[0]
+            page = db.execute(f"SELECT kind, ref FROM ({union}) ORDER BY at DESC LIMIT ? OFFSET ?",
+                              (*args, limit, offset)).fetchall()
+            items = []
+            for kind_, ref in page:
+                if kind_ == "comment":
+                    row = db.execute("SELECT * FROM feedback WHERE id = ?", (ref,)).fetchone()
+                    items.append({**_decode(row), "kind": "comment"})
+                else:
+                    ai_, sid, mid = ref.split("/", 2)
+                    row = db.execute("SELECT * FROM favorites WHERE ai = ? AND session_id = ? AND message_id = ?",
+                                     (ai_, sid, mid)).fetchone()
+                    items.append(_favorite(row))
+        return {"total": total, "items": items}
+
+    def counts(self) -> dict[str, Any]:
+        """页签左栏的计数：收藏数、评论数、各评论标签的条数（按次数排）。"""
+        with self._connect() as db:
+            favorites = db.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
+            comments = db.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]
+            tags = db.execute("SELECT tag, COUNT(*) FROM feedback WHERE tag != '' GROUP BY tag ORDER BY COUNT(*) DESC, tag").fetchall()
+        return {"favorite": favorites, "comment": comments, "tags": [{"tag": t, "count": n} for t, n in tags]}
+
+
+def _favorite(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    item["snapshot"] = json.loads(item["snapshot"] or "{}")
+    return {**item, "kind": "favorite", "id": f"fav:{item['ai']}/{item['session_id']}/{item['message_id']}",
+            "updated_at": item["created_at"]}

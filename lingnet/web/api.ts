@@ -157,6 +157,8 @@ export interface Session {
   name: string; cwd: string
   /** 毫秒 */
   updated_at: number; status: SessionStatus
+  /** 会话创建时间（毫秒），不知道为 0 */
+  created_at?: number
   /** 网页组正在跑的 SDK run */
   run_id: string | null
   /** 正在运行的代理数（主代理 + 子代理）和它们最近一分钟平均每秒输出的 tokens：会话栏转圈的弧段数和转速 */
@@ -232,6 +234,15 @@ export interface FeedbackRecord {
   tag: string
   created_at: number; updated_at: number
 }
+/** 收藏：一条消息收藏一次，存证据快照；id 为 fav:<ai>/<会话>/<消息> */
+export interface FavoriteRecord {
+  kind: 'favorite'; id: string; ai: FeedbackAi; session_id: string; message_id: string; role: 'assistant' | 'user'
+  snapshot: FeedbackSnapshot; created_at: number; updated_at: number
+}
+/** 「评论收藏」页签的一项 */
+export type CollectionItem = (FeedbackRecord & { kind: 'comment' }) | FavoriteRecord
+export interface CollectionFilters { kind?: '' | 'comment' | 'favorite'; ai?: string; role?: string; tag?: string; category?: string; q?: string }
+export interface CollectionCounts { favorite: number; comment: number; tags: { tag: string; count: number }[] }
 export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string; remark: string; tag?: string }
 export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string; tag?: string }
 
@@ -343,6 +354,15 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.post<{ item: FeedbackRecord | null }>(`${ADMIN}/feedback`, { ai, session_id: sessionId, message_id: messageId, ...input, id }))
         .then(r => r.item),
     deleteFeedback: (id: string) => http.delete(`${ADMIN}/feedback/${id}`),
+    collection: (filters: CollectionFilters = {}, limit = 100, offset = 0) =>
+      data(http.get<{ total: number; items: CollectionItem[] }>(`${ADMIN}/collection`, { params: { ...filters, limit, offset } })),
+    collectionCounts: () => data(http.get<CollectionCounts>(`${ADMIN}/collection/counts`)),
+    /** 这个会话里收藏了的消息 id */
+    starred: (ai: FeedbackAi, sessionId: string) => data(http.get<string[]>(`${ADMIN}/favorites`, { params: { ai, session_id: sessionId } })),
+    star: (ai: FeedbackAi, sessionId: string, messageId: string) =>
+      data(http.post<FavoriteRecord>(`${ADMIN}/favorites`, { ai, session_id: sessionId, message_id: messageId })),
+    unstar: (ai: FeedbackAi, sessionId: string, messageId: string) =>
+      http.delete(`${ADMIN}/favorites?${new URLSearchParams({ ai, session_id: sessionId, message_id: messageId })}`),
     async exportFeedback(filters: FeedbackFilters = {}) {
       const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as [string, string][]).toString()
       const response = await fetch(`${binding.apiRoot ?? '/api'}${ADMIN}/feedback/export${query ? `?${query}` : ''}`, { headers: binding.authHeaders() })

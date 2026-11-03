@@ -251,3 +251,26 @@ def test_remark_tag_defaults_and_custom(store):
     assert store.query(tag="文风")["total"] == 1 and store.query(tag="评论")["total"] == 0
     assert store.query(q="啰嗦")["total"] == 1
     assert store.tags() == ["文风", "评论"]
+
+
+def test_favorites_and_collection(store):
+    fav = store.star("claude-code", CLAUDE_SID, "a3")
+    assert fav["kind"] == "favorite" and fav["snapshot"]["text"] == "设置页做好了，加了六个按钮。"
+    assert store.star("claude-code", CLAUDE_SID, "a3")["created_at"] == fav["created_at"]  # 重复收藏不变
+    store.star("codex", CODEX_SID, "msg_c1")
+    store.save("claude-code", CLAUDE_SID, "u2", remark="按钮太多要记住", tag="前端")
+    assert store.starred("claude-code", CLAUDE_SID) == ["a3"]
+
+    every = store.collection()
+    assert every["total"] == 3 and every["items"][0]["kind"] == "comment"
+    assert [i["message_id"] for i in store.collection(kind="favorite")["items"]] == ["msg_c1", "a3"]
+    # 标签只筛评论；搜索同时搜收藏的原文
+    assert [i["kind"] for i in store.collection(tag="前端")["items"]] == ["comment"]
+    assert [i["message_id"] for i in store.collection(q="六个按钮")["items"]] == ["a3"]
+    assert store.collection(ai="codex")["total"] == 1
+    assert store.counts() == {"favorite": 2, "comment": 1, "tags": [{"tag": "前端", "count": 1}]}
+
+    store.unstar("claude-code", CLAUDE_SID, "a3")
+    assert store.starred("claude-code", CLAUDE_SID) == []
+    with pytest.raises(LingnetError):
+        store.star("claude-code", CLAUDE_SID, "bad id!")

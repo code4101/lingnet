@@ -183,10 +183,13 @@ def test_index_is_cached(client, local, monkeypatch):
     assert len(calls) == 1
 
 
-def test_rename_any_group_and_web_order(client, local):
+def test_terminal_name_follows_terminal_and_web_order(client, local):
     register(local.dir, ME, "term")
-    assert client.post(f"{S}/claude-code/term/rename", headers=ADMIN, json={"name": "我的终端"}).status_code == 200
-    assert client.get(S, headers=ADMIN).json()["terminal"][0]["name"] == "我的终端"
+    before = client.get(S, headers=ADMIN).json()["terminal"][0]["name"]
+    response = client.post(f"{S}/claude-code/term/rename", headers=ADMIN, json={"name": "我的终端"})
+    assert response.status_code == 409 and "iTerm2" in response.json()["detail"]
+    local.node.store.rename_session("claude-code", "term", "灵网旧名")  # 以前存下的名字不覆盖终端标题
+    assert client.get(S, headers=ADMIN).json()["terminal"][0]["name"] == before
     for sid in ("a", "b", "c"):
         local.node.sessions.add_web("claude-code", sid)
     local.node.sessions.add_web("codex", "x")

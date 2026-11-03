@@ -130,6 +130,12 @@ class SkillToggle(BaseModel):
     enabled: bool
 
 
+class FavoriteTarget(BaseModel):
+    ai: Literal["claude-code", "codex"]
+    session_id: str = Field(min_length=1, max_length=80)
+    message_id: str = Field(min_length=1, max_length=130)
+
+
 class FeedbackSave(BaseModel):
     """一条消息的反馈；同一条消息可以有多条（每条评论一行）：不带 id 是新增，带 id 是改那一条。"""
     ai: Literal["claude-code", "codex"]
@@ -739,6 +745,30 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         return {"item": _call(feedback.save, payload.ai, payload.session_id, payload.message_id, payload.rating,
                               payload.categories, payload.comment, payload.expected, payload.derived,
                               payload.remark, payload.tag, payload.id)}
+
+    @router.get("/collection")
+    def list_collection(kind: str = "", ai: str = "", role: str = "", tag: str = "", category: str = "", q: str = "",
+                        limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)):
+        """「评论收藏」页签：评论与收藏一起按时间倒序检索。"""
+        return feedback.collection(kind, ai, role, tag, category, q, limit, offset)
+
+    @router.get("/collection/counts")
+    def collection_counts():
+        return feedback.counts()
+
+    @router.get("/favorites")
+    def list_starred(ai: str, session_id: str):
+        """这个会话里收藏了的消息 id。"""
+        return feedback.starred(ai, session_id)
+
+    @router.post("/favorites")
+    def star_message(payload: FavoriteTarget):
+        return _call(feedback.star, payload.ai, payload.session_id, payload.message_id)
+
+    @router.delete("/favorites")
+    def unstar_message(ai: str, session_id: str, message_id: str):
+        feedback.unstar(ai, session_id, message_id)
+        return {"ok": True}
 
     @router.get("/feedback/{feedback_id}")
     def get_feedback(feedback_id: str):

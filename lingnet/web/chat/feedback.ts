@@ -12,6 +12,9 @@ export interface FeedbackContext {
   save: (mid: string, input: FeedbackInput, id?: string) => Promise<void>
   remove: (mid: string, id: string) => Promise<void>
   addCategory: (label: string) => Promise<FeedbackCategory>
+  /** 这个会话里收藏了的消息 id */
+  starred: Ref<Set<string>>
+  toggleStar: (mid: string) => Promise<void>
 }
 
 export const FEEDBACK_KEY: InjectionKey<FeedbackContext> = Symbol('lingnet-feedback')
@@ -23,11 +26,15 @@ let categoriesLoad: Promise<void> | undefined
 export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string | null | undefined>>): FeedbackContext {
   const api = useApi()
   const records = ref(new Map<string, FeedbackRecord[]>())
+  const starred = ref(new Set<string>())
   const shared = useCategories()
 
   watch(sessionId, async id => {
     records.value = new Map()
+    starred.value = new Set()
     if (!id) return
+    api.starred(ai, id).then(ids => { if (sessionId.value === id) starred.value = new Set(ids) })
+      .catch(error => console.warn('读取收藏失败', error))
     try {
       const page = await api.feedbackList({ ai, session_id: id }, 500)
       if (sessionId.value !== id) return
@@ -67,6 +74,19 @@ export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string |
       update(mid, list => list.filter(r => r.id !== recordId))
     },
     addCategory: shared.add,
+    starred,
+    async toggleStar(mid) {
+      const id = sessionId.value
+      if (!id) return
+      const on = starred.value.has(mid)
+      if (on) await api.unstar(ai, id, mid)
+      else await api.star(ai, id, mid)
+      if (sessionId.value !== id) return
+      const next = new Set(starred.value)
+      if (on) next.delete(mid)
+      else next.add(mid)
+      starred.value = next
+    },
   }
   provide(FEEDBACK_KEY, context)
   return context

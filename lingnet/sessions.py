@@ -113,8 +113,11 @@ class Sessions:
             key = (TERMINAL_AI, item["session_id"])
             known = by_key.get(key) or {}
             return {"ai": TERMINAL_AI, "id": item["session_id"], "group": group,
-                    "name": names.get(key) or item["name"] or known.get("name") or item["session_id"],
+                    # 终端组以 iTerm2 标签标题为准，灵网存的重命名不覆盖它
+                    "name": (item["name"] if group == "terminal" else names.get(key) or item["name"])
+                            or known.get("name") or item["session_id"],
                     "cwd": item["cwd"] or known.get("cwd") or "", "updated_at": item["updated_at"] or 0,
+                    "created_at": known.get("created_at") or 0,
                     "status": item["status"] or "idle", "run_id": None, "pid": item["pid"],
                     "control": group == "terminal" and bool(item["control"]), **self._live_rate(key)}
 
@@ -196,6 +199,7 @@ class Sessions:
                 "name": names.get((ai, sid)) or entry.get("name") or prompt[:80] or sid,
                 "cwd": entry.get("cwd") or "",
                 "updated_at": max(entry.get("updated_at") or 0, latest, int(created_at * 1000)),
+                "created_at": entry.get("created_at") or int(created_at * 1000),
                 "status": "busy" if active else "idle", "run_id": active.id if active else None,
                 "pid": None, "control": False, **self._live_rate((ai, sid), active)}
 
@@ -228,6 +232,7 @@ class Sessions:
             items.append({"ai": entry["ai"], "id": entry["id"], "group": "history",
                           "name": names.get((entry["ai"], entry["id"])) or entry.get("name") or entry["id"],
                           "cwd": entry.get("cwd") or "", "updated_at": entry.get("updated_at") or 0,
+                          "created_at": entry.get("created_at") or 0,
                           "status": "closed", "run_id": None, "pid": None, "control": False})
         return {"items": items, "has_more": len(entries) > offset + limit}
 
@@ -245,6 +250,8 @@ class Sessions:
     def rename(self, ai: str, session_id: str, name: str) -> dict[str, str]:
         self._check_ai(ai)
         name = check_name(name)
+        if self.in_terminal(ai, session_id):
+            raise Conflict("终端组会话的名字以 iTerm2 标签为准，请在 iTerm2 里改")
         if not session_id or len(session_id) > 200:
             raise LingnetError("会话 id 无效")
         self.store.rename_session(ai, session_id, name)

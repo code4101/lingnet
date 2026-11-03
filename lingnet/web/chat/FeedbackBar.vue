@@ -11,6 +11,10 @@ import { useFeedback } from './feedback'
 const props = defineProps<{ mid: string; align?: 'start' | 'end' }>()
 const feedback = useFeedback()!
 const list = computed(() => feedback.records.value.get(props.mid) ?? [])
+const starred = computed(() => feedback.starred.value.has(props.mid))
+async function toggleStar() {
+  try { await feedback.toggleStar(props.mid) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
 
 const api = useApi()
 const DEFAULT_TAG = '评论'
@@ -55,12 +59,15 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: list.length > 0, open: !!editing }]">
+  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: list.length > 0 || starred, open: !!editing }]">
     <!-- 图标一行：时间等附注（插槽）贴着图标，靠外侧；评论内容另起行，不会把时间推开 -->
     <div class="bar">
       <slot v-if="align === 'end'" />
       <button class="icon" :class="{ on: editing === 'new' || list.length > 0 }" title="写一条评论" @click="toggleNew">
         <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" /></svg>
+      </button>
+      <button class="icon star" :class="{ on: starred }" :title="starred ? '取消收藏' : '收藏'" @click="toggleStar">
+        <svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg>
       </button>
       <slot v-if="align !== 'end'" />
     </div>
@@ -95,6 +102,8 @@ function onKey(event: KeyboardEvent) {
 .icon:hover { background: #f0f2f5; color: #606266; }
 .icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .icon.on { color: #409eff; }
+.icon.star.on { color: #e6a23c; }
+.icon.star.on svg { fill: currentColor; }
 .remark { display: flex; flex-direction: column; gap: 6px; width: 560px; max-width: 100%; }
 .remark-ops { display: flex; justify-content: flex-end; }
 .tag-input { width: 140px; }
