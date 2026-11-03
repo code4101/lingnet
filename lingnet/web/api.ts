@@ -264,11 +264,11 @@ export interface ComboResource {
 export interface ComboRule { id: string; provider: string; resource: string; harness: string; model: string; note: string; created_at: number }
 export interface ComboCheck { status: 'ok' | 'blocked' | 'no-protocol' | 'missing'; protocol?: string; rule?: ComboRule }
 export interface ComboOption extends ComboCheck { resource: string }
-export interface ComboRoute { cells: Record<string, string[]>; default: string }
+export interface ComboRoute { cells: Record<string, string[]> }
 export interface ComboTry { ok: boolean; detail: string; seconds: number; at: number }
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
-  routes: Record<string, ComboRoute>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
+  routes: Record<string, ComboRoute>; defaults: Record<string, string>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   rules: { shared: ComboRule[]; local: ComboRule[]; local_is_shared: boolean }
   source: string; cli: string; errors: string[]
 }
@@ -370,6 +370,7 @@ export function createApi(binding: LingnetHostBinding) {
     deleteComboRule: (id: string) => http.delete(`${ADMIN}/combos/rules/${id}`),
     saveRoute: (model: string, route: Partial<ComboRoute>) =>
       data(http.put<ComboRoute>(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`, route)),
+    setComboDefault: (harness: string, model: string) => http.put(`${ADMIN}/combos/defaults/${harness}`, { model }),
     deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
     tryCombo: (model: string, harness: string, resource: string) =>
       data(http.post<ComboTry>(`${ADMIN}/combos/try`, { model, harness, resource }, { timeout: 240_000 })),

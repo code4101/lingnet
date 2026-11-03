@@ -4,7 +4,7 @@
 - 供应商、API 资源：全网共用，在资源宿主（CodeYun 的 AI 配置）统一管理，本机只读元数据，Key 只在启动那一刻取。
 - harness：每台设备自己装的不一样，本机探测。
 - 黑名单：资源宿主上的那份全网共用，各设备另可加本机的。规则里留空的字段匹配任意值。
-- 搭配：本机保存的“模型 × harness → 按顺序排的资源”，格子留空就是这台设备不提供；每个模型选一个 harness 作默认。
+- 搭配：本机保存的“模型 × harness → 按顺序排的资源”，格子留空就是这台设备不提供；每个 harness 选一个模型作默认。
   启动时用排第一的资源、生成独立配置目录，不碰日常 ~/.claude、~/.codex，所以官方 GUI 照常用自己的登录，两边可以同时跑。
 """
 
@@ -71,6 +71,23 @@ def _provider_of(item: dict[str, Any]) -> tuple[str, str, dict[str, str]]:
     return pid, label, {}
 
 
+#: 模型家族：按名字前缀归（去掉 vendor/ 前缀），认不出的取第一段。
+FAMILIES: list[tuple[str, str]] = [
+    (r"claude", "Claude"), (r"(gpt|o\d|codex|chatgpt)", "GPT"), (r"(qwen|qwq)", "Qwen"), (r"(gemini|gemma)", "Gemini"),
+    (r"deepseek", "DeepSeek"), (r"(glm|chatglm)", "GLM"), (r"(kimi|moonshot)", "Kimi"), (r"(minimax|abab)", "MiniMax"),
+    (r"grok", "Grok"), (r"doubao", "豆包"), (r"llama", "Llama"), (r"mistral", "Mistral"),
+]
+
+
+def family_of(model: str) -> str:
+    name = model.lower().rsplit("/", 1)[-1]
+    for pattern, label in FAMILIES:
+        if re.match(pattern, name):
+            return label
+    head = re.split(r"[-_:.\d]", name)[0] or name
+    return head[:1].upper() + head[1:]
+
+
 def _version(executable: str) -> str:
     try:
         out = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10).stdout
@@ -112,13 +129,20 @@ class Combos:
         data.setdefault("rules", [])
         data.setdefault("routes", {})
         data.setdefault("tries", {})
+        data.setdefault("defaults", {})
+        data.setdefault("families", {})
         for old in data.pop("combos", []):  # 旧版逐条存的搭配并进格子
-            route = data["routes"].setdefault(old["model"], {"default": old["harness"], "cells": {}})
+            data["defaults"].setdefault(old["harness"], old["model"])
+            route = data["routes"].setdefault(old["model"], {"cells": {}})
             cell = route["cells"].setdefault(old["harness"], [])
             if old["resource"] not in cell:
                 cell.append(old["resource"])
             if old.get("last_try"):
                 data["tries"][f"{old['model']}|{old['harness']}|{old['resource']}"] = old["last_try"]
+        for model, route in data["routes"].items():  # 上一版默认按模型记，改成按 harness 记
+            old_default = route.pop("default", "")
+            if old_default:
+                data["defaults"].setdefault(old_default, model)
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -192,7 +216,8 @@ class Combos:
         return any(fnmatch.fnmatch(model, p) for p in account.get("models", []))
 
     def view(self) -> dict[str, Any]:
-        """列是模型，行是 harness；每格是这个模型在这个 harness 下按顺序用的资源，options 是能放进这格的全部资源。"""
+        """行是模型，列是 harness；每格是这个模型在这个 harness 下按顺序用的渠道，options 是能放进这格的全部渠道；
+        defaults 是每个 harness 默认用的模型。"""
         harnesses = self.harnesses()
         resources, resource_error = self.resources()
         shared, local, rule_error = self.rules()
@@ -205,7 +230,7 @@ class Combos:
                                 for r in resources if model in r["models"])] for h in harnesses}
             for model in data["routes"]}
         return {"harnesses": harnesses, "resources": resources, "models": models,
-                "routes": data["routes"], "options": options, "tries": data["tries"],
+                "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "rules": {"shared": shared, "local": local, "local_is_shared": self._shared is None},
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
                 "errors": [e for e in (resource_error, rule_error) if e]}
@@ -231,8 +256,8 @@ class Combos:
 
     # ---------- 搭配 ----------
 
-    def set_route(self, model: str, cells: dict[str, list[str]], default: str = "") -> dict[str, Any]:
-        """整列保存：每个 harness 的资源顺序，空列表就是不提供；default 是这个模型默认用的 harness。"""
+    def set_route(self, model: str, cells: dict[str, list[str]]) -> dict[str, Any]:
+        """整行保存：这个模型在每个 harness 下的渠道顺序，空列表就是不提供。"""
         model = model.strip()
         if not model:
             raise LingnetError("缺少模型")
@@ -260,33 +285,62 @@ class Combos:
                     raise LingnetError(f"{by_h[hid]['label']} 不支持 {by_id[rid]['label']} 的协议")
             if ids:
                 clean[hid] = ids
-        if default and default not in clean:
-            raise LingnetError("默认的 harness 那格要先配资源")
-        route = {"cells": clean, "default": default or next(iter(clean), "")}
+        route = {"cells": clean}
         with self._lock:
             data = self._data()
             data["routes"][model] = route
+            self._fix_defaults(data)
             self._save(data)
         return route
+
+    @staticmethod
+    def _fix_defaults(data: dict[str, Any]) -> None:
+        """默认模型那格被清空就换成这列里第一个配了渠道的模型；一列只要有配了的格子就一定有默认。"""
+        harnesses = {h for route in data["routes"].values() for h in route["cells"]} | set(data["defaults"])
+        for hid in harnesses:
+            current = data["defaults"].get(hid, "")
+            if current and data["routes"].get(current, {}).get("cells", {}).get(hid):
+                continue
+            first = next((m for m, route in data["routes"].items() if route["cells"].get(hid)), "")
+            if first:
+                data["defaults"][hid] = first
+            else:
+                data["defaults"].pop(hid, None)
+
+    def set_default(self, harness: str, model: str) -> None:
+        with self._lock:
+            data = self._data()
+            if not data["routes"].get(model, {}).get("cells", {}).get(harness):
+                raise LingnetError("这一格要先配渠道才能设为默认")
+            data["defaults"][harness] = model
+            self._save(data)
 
     def delete_route(self, model: str) -> None:
         with self._lock:
             data = self._data()
             data["routes"].pop(model, None)
+            self._fix_defaults(data)
             self._save(data)
 
-    def pick(self, model: str, harness: str = "", resource: str = "") -> tuple[str, str]:
-        """按格子取 (harness, 资源)：不指定 harness 用这列的默认，不指定资源用格子里排第一的。"""
-        route = self._data()["routes"].get(model)
+    def pick(self, model: str = "", harness: str = "", resource: str = "") -> tuple[str, str, str]:
+        """按格子取 (模型, harness, 渠道)：不指定模型用这个 harness 的默认模型；不指定 harness 用把这个模型设为默认的、
+        否则第一个配了渠道的 harness；不指定渠道用格子里排第一的。"""
+        data = self._data()
+        if not model:
+            model = data["defaults"].get(harness, "")
+            if not model:
+                raise LookupError(f"{harness or '没指定 harness'}，也没有默认模型")
+        route = data["routes"].get(model)
         if not route:
             raise LookupError(f"没配过模型 {model}")
-        harness = harness or route.get("default", "")
+        if not harness:
+            harness = next((h for h, m in data["defaults"].items() if m == model), "") or next(iter(route["cells"]), "")
         cell = route["cells"].get(harness) or []
         if not cell:
             raise LookupError(f"{model} 在 {harness or '默认 harness'} 下没配资源")
         if resource and resource not in cell:
             raise LookupError(f"{resource} 不在 {model} + {harness} 这格里")
-        return harness, resource or cell[0]
+        return model, harness, resource or cell[0]
 
     def _record_try(self, key: str, result: dict[str, Any]) -> None:
         with self._lock:
@@ -299,10 +353,10 @@ class Combos:
     def home(self, harness: str, model: str) -> Path:
         return self.dir / "combos" / harness / re.sub(r"[^\w.\-]+", "_", model)
 
-    def launch(self, model: str, harness: str = "", resource: str = "",
+    def launch(self, model: str = "", harness: str = "", resource: str = "",
                args: list[str] | None = None) -> tuple[list[str], dict[str, str], str]:
         """按格子生成启动方式，返回 (命令, 环境, 用的渠道)。环境里有 Key，调用方只交给子进程，不打印。"""
-        hid, rid = self.pick(model, harness, resource)
+        model, hid, rid = self.pick(model, harness, resource)
         harness = next((h for h in self.harnesses() if h["id"] == hid), None)
         if not harness:
             raise LingnetError(f"不认识的 harness {hid}")
@@ -359,9 +413,9 @@ class Combos:
             env |= {"HOME": str(home), "GEMINI_API_KEY": key, "GOOGLE_GEMINI_BASE_URL": base, "GEMINI_MODEL": model}
         return command, env, rid
 
-    def try_combo(self, model: str, harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
+    def try_combo(self, model: str = "", harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
         """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个渠道答话。"""
-        hid, rid = self.pick(model, harness, resource)
+        model, hid, rid = self.pick(model, harness, resource)
         prompt = "只回复两个字母：OK"
         flags = {"claude-code": ["-p", prompt, "--max-turns", "1"],
                  "codex": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", prompt],

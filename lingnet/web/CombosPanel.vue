@@ -4,8 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { errorMessage, formatTime, useApi, type ComboOption, type ComboRule, type CombosView, type Harness } from './api'
 
-/** AI 搭配：列是模型，行是本机的 harness；每格是这个模型在这个 harness 下按顺序用的来源渠道，留空即不提供；
- *  每列有一格高亮作默认。渠道 = CodeYun 上的 API Key，或 harness 自带的官方账号。 */
+/** AI 搭配：行是模型（按家族分组），列是本机的 harness；每格是这个模型在这个 harness 下按顺序用的来源渠道，留空即不提供；
+ *  每列有一格高亮，是这个 harness 默认用的模型。渠道 = CodeYun 上的 API Key，或 harness 自带的官方账号。 */
 const api = useApi()
 const view = ref<CombosView>()
 const loading = ref(false)
@@ -25,12 +25,36 @@ onMounted(load)
 
 const harnesses = computed(() => view.value?.harnesses ?? [])
 const resources = computed(() => view.value?.resources ?? [])
-const columns = computed(() => Object.keys(view.value?.routes ?? {}))
-const addable = computed(() => (view.value?.models ?? []).filter(m => !view.value?.routes[m]))
+/** 模型家族：按名字前缀归，认不出的取第一段。 */
+const FAMILIES: [RegExp, string][] = [
+  [/^claude/, 'Claude'], [/^(gpt|o\d|codex|chatgpt)/, 'GPT'], [/^(qwen|qwq)/, 'Qwen'], [/^(gemini|gemma)/, 'Gemini'],
+  [/^deepseek/, 'DeepSeek'], [/^(glm|chatglm)/, 'GLM'], [/^(kimi|moonshot)/, 'Kimi'], [/^(minimax|abab)/, 'MiniMax'],
+  [/^grok/, 'Grok'], [/^doubao/, '豆包'], [/^llama/, 'Llama'], [/^mistral/, 'Mistral'],
+]
+function familyOf(model: string) {
+  const name = model.toLowerCase().split('/').pop() ?? ''
+  const hit = FAMILIES.find(([re]) => re.test(name))
+  if (hit) return hit[1]
+  const head = name.split(/[-_:.\d]/)[0] || name
+  return head.charAt(0).toUpperCase() + head.slice(1)
+}
+function groupByFamily(models: string[]) {
+  const map = new Map<string, string[]>()
+  for (const m of [...models].sort()) {
+    const f = familyOf(m)
+    if (!map.has(f)) map.set(f, [])
+    map.get(f)!.push(m)
+  }
+  return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, items]) => ({ family, items }))
+}
+const rows = computed(() => groupByFamily(Object.keys(view.value?.routes ?? {})))
+const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m])))
 const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
 
 const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
-const isDefault = (model: string, h: Harness) => view.value?.routes[model]?.default === h.id && cellOf(model, h).length > 0
+const isDefault = (model: string, h: Harness) => view.value?.defaults[h.id] === model && cellOf(model, h).length > 0
+/** 这个 harness 配了渠道的模型，可选作默认。 */
+const servedBy = (h: Harness) => rows.value.flatMap(g => g.items).filter(m => cellOf(m, h).length)
 const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
 /** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
 const editorRows = (model: string, h: Harness) => {
@@ -53,15 +77,11 @@ function optionNote(o: ComboOption, h: Harness) {
 const tryKey = (model: string, h: Harness, id: string) => `${model}|${h.id}|${id}`
 const lastTry = (model: string, h: Harness, id: string) => view.value?.tries[tryKey(model, h, id)]
 
-async function saveRoute(model: string, cells: Record<string, string[]>, def?: string) {
-  try {
-    const route = view.value?.routes[model]
-    if (!route) return
-    route.cells = Object.fromEntries(Object.entries(cells).filter(([, v]) => v.length))
-    if (def !== undefined) route.default = def
-    if (!route.cells[route.default]) route.default = Object.keys(route.cells)[0] ?? ''
-    await api.saveRoute(model, route)
-  } catch (error) { ElMessage.error(errorMessage(error)) }
+async function saveRoute(model: string, cells: Record<string, string[]>) {
+  const route = view.value?.routes[model]
+  if (!route) return
+  route.cells = Object.fromEntries(Object.entries(cells).filter(([, v]) => v.length))
+  try { await api.saveRoute(model, route) } catch (error) { ElMessage.error(errorMessage(error)) }
   await load()
 }
 const setCell = (model: string, h: Harness, ids: string[]) => saveRoute(model, { ...view.value?.routes[model]?.cells, [h.id]: ids })
@@ -79,18 +99,18 @@ function dropOn(model: string, h: Harness, index: number) {
   void setCell(model, h, ids)
 }
 function makeDefault(model: string, h: Harness) {
-  const route = view.value?.routes[model]
-  if (route && cellOf(model, h).length && !isDefault(model, h)) void saveRoute(model, route.cells, h.id)
+  if (!cellOf(model, h).length || isDefault(model, h)) return
+  api.setComboDefault(h.id, model).then(load, error => ElMessage.error(errorMessage(error)))
 }
 
-async function addColumn(model: string) {
+async function addRow(model: string) {
   adding.value = ''
   if (!model) return
   try { await api.saveRoute(model, { cells: {} }); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
-async function removeColumn(model: string) {
+async function removeRow(model: string) {
   try {
-    await ElMessageBox.confirm(`从搭配里去掉 ${model} 这一列？`, '去掉模型', { confirmButtonText: '去掉' })
+    await ElMessageBox.confirm(`从搭配里去掉 ${model} 这一行？`, '去掉模型', { confirmButtonText: '去掉' })
   } catch { return }
   try { await api.deleteRoute(model); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
@@ -107,9 +127,9 @@ async function tryChannel(model: string, h: Harness, id: string) {
     const next = new Set(trying.value); next.delete(key); trying.value = next
   }
 }
-async function copyCommand(model: string, h?: Harness) {
+async function copyCommand(model: string, h: Harness) {
   try {
-    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${model}${h ? ` --harness ${h.id}` : ''}`)
+    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${model} --harness ${h.id}`)
     ElMessage.success('启动命令已复制')
   } catch { ElMessage.error('复制失败') }
 }
@@ -147,33 +167,33 @@ function ruleText(r: ComboRule) {
     <section class="card">
       <header>
         <h3>搭配</h3>
-        <span class="muted">格子里是按顺序用的来源渠道，留空即不提供；★ 是该模型默认的 harness</span>
+        <span class="muted">格子里是按顺序用的来源渠道，留空即不提供</span>
       </header>
-      <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${columns.length}, minmax(120px, max-content)) max-content` }">
+      <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(130px, max-content))` }">
         <div class="corner" />
-        <div v-for="m in columns" :key="m" class="col">
-          <b class="model" :title="`点击复制启动命令（默认 harness）`" @click="copyCommand(m)">{{ m }}</b>
-          <button class="x" title="去掉这一列" @click="removeColumn(m)">×</button>
-        </div>
-        <div class="col add-col">
-          <el-select v-model="adding" placeholder="+ 模型" size="small" filterable allow-create class="w-m" @change="addColumn">
-            <el-option v-for="m in addable" :key="m" :label="m" :value="m" />
+        <div v-for="h in harnesses" :key="h.id" class="col" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
+          <b>{{ h.label }}</b>
+          <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+          <el-select v-if="servedBy(h).length" :model-value="view?.defaults[h.id]" size="small" class="default" title="不指定模型时用这个"
+                     @change="(m: string) => makeDefault(m, h)">
+            <template #prefix>默认</template>
+            <el-option v-for="m in servedBy(h)" :key="m" :label="m" :value="m" />
           </el-select>
         </div>
-        <template v-for="h in harnesses" :key="h.id">
-          <div class="harness" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
-            <b>{{ h.label }}</b>
-            <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+        <template v-for="g in rows" :key="g.family">
+          <div class="family">{{ g.family }}</div>
+          <template v-for="m in g.items" :key="m">
+          <div class="model-row">
+            <span>{{ m }}</span>
+            <button class="x" title="去掉这一行" @click="removeRow(m)">×</button>
           </div>
-          <el-popover v-for="m in columns" :key="m" trigger="click" placement="bottom-start" width="auto">
+          <el-popover v-for="h in harnesses" :key="h.id" trigger="click" placement="bottom-start" width="auto">
             <template #reference>
-              <div class="cell" :class="{ on: isDefault(m, h), absent: !h.installed, empty: !cellOf(m, h).length }">
+              <div class="cell" :class="{ absent: !h.installed, empty: !cellOf(m, h).length }">
                 <ol v-if="cellOf(m, h).length">
                   <li v-for="id in cellOf(m, h)" :key="id">{{ channelLabel(id, h) }}</li>
                 </ol>
                 <span v-else-if="optionsOf(m, h).some(o => o.status === 'ok')" class="plus">+</span>
-                <button v-if="cellOf(m, h).length" class="star" :class="{ on: isDefault(m, h) }"
-                        :title="isDefault(m, h) ? '默认' : '设为默认'" @click.stop="makeDefault(m, h)">★</button>
               </div>
             </template>
             <div class="editor">
@@ -203,8 +223,15 @@ function ruleText(r: ComboRule) {
               <el-button v-if="cellOf(m, h).length" size="small" text class="copy" @click="copyCommand(m, h)">复制启动命令</el-button>
             </div>
           </el-popover>
-          <div />
+          </template>
         </template>
+        <div class="add-row">
+          <el-select v-model="adding" placeholder="+ 模型" size="small" filterable allow-create class="w-m" @change="addRow">
+            <el-option-group v-for="g in addable" :key="g.family" :label="g.family">
+              <el-option v-for="m in g.items" :key="m" :label="m" :value="m" />
+            </el-option-group>
+          </el-select>
+        </div>
       </div>
     </section>
 
@@ -250,22 +277,20 @@ function ruleText(r: ComboRule) {
 .bad { color: #f56c6c; font-size: 12px; }
 .matrix { display: grid; align-items: stretch; overflow-x: auto; font-size: 13px; }
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
-.col { display: flex; align-items: center; gap: 4px; padding: 4px 10px 8px; }
-.model { cursor: copy; }
-.x { border: 0; background: none; color: #c0c4cc; cursor: pointer; font-size: 14px; padding: 0 2px; }
+.col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
+.col.absent { opacity: .45; }
+.family { grid-column: 1 / -1; padding: 10px 0 4px; font-weight: 600; color: #606266; background: #fafbfc; }
+.model-row { display: flex; align-items: center; gap: 4px; padding: 6px 16px 6px 12px; }
+.x { visibility: hidden; border: 0; background: none; color: #c0c4cc; cursor: pointer; font-size: 14px; padding: 0 2px; }
+.model-row:hover .x { visibility: visible; }
 .x:hover { color: #f56c6c; }
-.harness { display: flex; flex-direction: column; padding: 6px 16px 6px 0; }
-.harness.absent { opacity: .45; }
+.add-row { grid-column: 1 / -1; padding: 8px 0 0; border-bottom: 0 !important; }
 .cell { position: relative; padding: 6px 22px 6px 10px; cursor: pointer; border-left: 1px solid #f5f6f8; }
 .cell:hover { background: #f5f7fa; }
-.cell.on { background: #ecf5ff; box-shadow: inset 0 0 0 1px #a0cfff; }
 .cell.absent { opacity: .45; }
 .cell ol { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; white-space: nowrap; }
-.cell ol li:first-child { font-weight: 600; }
 .plus { color: #c0c4cc; }
-.star { position: absolute; top: 4px; right: 4px; border: 0; background: none; padding: 0; cursor: pointer; color: #dcdfe6; font-size: 12px; }
-.star.on { color: #409eff; }
-.cell:hover .star:not(.on) { color: #a8abb2; }
+.default { width: 190px; margin-top: 4px; }
 .editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
 .opts { display: grid; grid-template-columns: auto 14px max-content max-content max-content max-content; column-gap: 8px; }

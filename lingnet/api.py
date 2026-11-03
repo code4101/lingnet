@@ -285,7 +285,10 @@ class ComboRule(BaseModel):
 
 class ComboRoute(BaseModel):
     cells: dict[str, list[str]] = {}
-    default: str = ""
+
+
+class ComboDefault(BaseModel):
+    model: str
 
 
 class ComboTry(BaseModel):
@@ -710,7 +713,12 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.put("/combos/routes/{model:path}")
     def set_combo_route(model: str, payload: ComboRoute):
-        return _call(combos.set_route, model, payload.cells, payload.default)
+        return _call(combos.set_route, model, payload.cells)
+
+    @router.put("/combos/defaults/{harness}")
+    def set_combo_default(harness: str, payload: ComboDefault):
+        _call(combos.set_default, harness, payload.model)
+        return {"ok": True}
 
     @router.delete("/combos/routes/{model:path}")
     def delete_combo_route(model: str):

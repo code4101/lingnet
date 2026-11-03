@@ -46,10 +46,16 @@ def test_options_follow_protocols_rules_and_account(combos):
 
 def test_route_order_default_and_rules(combos):
     route = combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude", "account"], "codex": []})
-    assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account"]}, "default": "claude-code"}
-    assert combos.pick("claude-opus-5-5") == ("claude-code", "custom-hahamodel-claude")
-    with pytest.raises(LingnetError, match="先配资源"):
-        combos.set_route("claude-opus-5-5", {"claude-code": ["account"]}, default="codex")
+    assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account"]}}
+    assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
+    assert combos.pick(harness="claude-code") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
+    combos.set_route("deepseek-v4-flash", {"claude-code": ["deepseek"]})
+    combos.set_default("claude-code", "deepseek-v4-flash")
+    assert combos.pick(harness="claude-code")[0] == "deepseek-v4-flash"
+    combos.set_route("deepseek-v4-flash", {})  # 默认那格清空，默认回到这列还配着的模型
+    assert combos.view()["defaults"] == {"claude-code": "claude-opus-5-5"}
+    with pytest.raises(LingnetError, match="先配渠道"):
+        combos.set_default("codex", "claude-opus-5-5")
     with pytest.raises(LingnetError, match="自带账号"):
         combos.set_route("deepseek-v4-flash", {"codex": ["account"]})
     combos.add_rule(model="deepseek-*", harness="claude-code")
@@ -65,14 +71,15 @@ def test_old_combos_migrate(combos, tmp_path):
         {"id": "a", "name": "x", "harness": "codex", "resource": "deepseek", "model": "deepseek-v4-flash",
          "last_try": {"ok": True}}]}))
     view = combos.view()
-    assert view["routes"] == {"deepseek-v4-flash": {"default": "codex", "cells": {"codex": ["deepseek"]}}}
+    assert view["routes"] == {"deepseek-v4-flash": {"cells": {"codex": ["deepseek"]}}}
+    assert view["defaults"] == {"codex": "deepseek-v4-flash"}
     assert view["tries"] == {"deepseek-v4-flash|codex|deepseek": {"ok": True}}
 
 
 def test_launch_isolates_config(combos, tmp_path):
     combos.set_route("claude-opus-5-5", {"codex": ["custom-hahamodel-claude"],
-                                         "claude-code": ["custom-hahamodel-claude", "account"]}, default="codex")
-    command, env, channel = combos.launch("claude-opus-5-5", args=["exec", "hi"])
+                                         "claude-code": ["custom-hahamodel-claude", "account"]})
+    command, env, channel = combos.launch(harness="codex", args=["exec", "hi"])
     assert command[1:] == ["exec", "hi"] and channel == "custom-hahamodel-claude"
     home = tmp_path / "combos" / "codex" / "claude-opus-5-5" / "codex"
     assert env["CODEX_HOME"] == str(home) and env["LINGNET_COMBO_API_KEY"].startswith("sk-secret")
