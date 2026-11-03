@@ -394,6 +394,19 @@ class Feedback:
             if not db.execute("DELETE FROM feedback WHERE id = ?", (feedback_id,)).rowcount:
                 raise LookupError("没有这条反馈")
 
+    def rename_tag(self, old: str, new: str) -> int:
+        """所有评论里的标签 old 改成 new（new 可以是逗号隔开的几个，合并后去重）；返回改了几条。"""
+        old, targets = old.strip(), split_tags(new)
+        if not old or not targets:
+            raise LingnetError("标签不能为空")
+        changed = 0
+        with self._connect() as db:
+            for fid, tag in db.execute(f"SELECT id, tag FROM feedback WHERE {_TAG_SQL}", (f"%,{old},%",)).fetchall():
+                tags = [t for one in split_tags(tag) for t in (targets if one == old else [one])]
+                db.execute("UPDATE feedback SET tag = ? WHERE id = ?", (",".join(dict.fromkeys(tags))[:TAG_LIMIT], fid))
+                changed += 1
+        return changed
+
     def tags(self) -> list[str]:
         """用过的评论标签，按使用次数从多到少；默认标签总在里面。"""
         with self._connect() as db:

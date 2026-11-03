@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -32,6 +32,37 @@ function pick(key: string) {
   const [kind, value = ''] = key.split(/:(.*)/s)
   filters.value = { ...filters.value, kind: kind === 'tag' || kind === 'cat' ? 'comment' : kind as CollectionFilters['kind'],
     tag: kind === 'tag' ? value : '', category: kind === 'cat' ? value : '' }
+}
+
+/** 左栏双击标签或类别就地改名：renaming 是 tag:<标签> / cat:<key>。改标签会改掉所有评论里的这个标签，改成已有标签即合并。 */
+const renaming = ref(''), renameText = ref('')
+const renameInput = ref<HTMLInputElement[]>()
+async function startRename(key: string, label: string) {
+  renaming.value = key
+  renameText.value = label
+  await nextTick()
+  renameInput.value?.[0]?.select()
+}
+async function finishRename() {
+  const key = renaming.value, name = renameText.value.trim()
+  if (!key) return
+  renaming.value = ''
+  const [kind, value = ''] = key.split(/:(.*)/s)
+  try {
+    if (kind === 'tag') {
+      if (!name || name === value) return
+      await api.renameFeedbackTag(value, name)
+      if (filters.value.tag === value) filters.value = { ...filters.value, tag: name.split(/[,，、]/)[0].trim() }
+      else void load()
+    } else {
+      const category = categories.value.find(c => c.key === value)
+      if (!name || !category || name === category.label) return
+      await api.updateFeedbackCategory(value, { label: name })
+      await reloadCategories()
+      void load()
+    }
+    void loadCounts()
+  } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
 async function load(more = false) {
@@ -94,14 +125,20 @@ async function exportAll() {
       <button class="cat" :class="{ active: side === 'comment' }" @click="pick('comment')">
         <span class="cat-label">评论</span><span class="count">{{ counts.comment || '' }}</span>
       </button>
-      <button
-        v-for="t in counts.tags" :key="t.tag" class="cat sub" :class="{ active: side === `tag:${t.tag}` }"
-        @click="pick(`tag:${t.tag}`)"
-      ><span class="cat-label">{{ t.tag }}</span><span class="count">{{ t.count }}</span></button>
-      <button
-        v-for="c in usedCategories" :key="c.key" class="cat sub" :class="{ active: side === `cat:${c.key}` }" :title="c.description"
-        @click="pick(`cat:${c.key}`)"
-      ><span class="cat-label">{{ c.label }}</span><span class="count">{{ c.count }}</span></button>
+      <template v-for="t in counts.tags" :key="t.tag">
+        <input v-if="renaming === `tag:${t.tag}`" ref="renameInput" v-model="renameText" class="cat sub rename" maxlength="40"
+               @keydown.enter.prevent="(e: KeyboardEvent) => !e.isComposing && finishRename()" @keydown.esc="renaming = ''" @blur="finishRename" />
+        <button v-else class="cat sub" :class="{ active: side === `tag:${t.tag}` }" title="双击改名，改成已有标签即合并"
+                @click="pick(`tag:${t.tag}`)" @dblclick="startRename(`tag:${t.tag}`, t.tag)"
+        ><span class="cat-label">{{ t.tag }}</span><span class="count">{{ t.count }}</span></button>
+      </template>
+      <template v-for="c in usedCategories" :key="c.key">
+        <input v-if="renaming === `cat:${c.key}`" ref="renameInput" v-model="renameText" class="cat sub rename" maxlength="40"
+               @keydown.enter.prevent="(e: KeyboardEvent) => !e.isComposing && finishRename()" @keydown.esc="renaming = ''" @blur="finishRename" />
+        <button v-else class="cat sub" :class="{ active: side === `cat:${c.key}` }" :title="[c.description, '双击改名'].filter(Boolean).join('\n')"
+                @click="pick(`cat:${c.key}`)" @dblclick="startRename(`cat:${c.key}`, c.label)"
+        ><span class="cat-label">{{ c.label }}</span><span class="count">{{ c.count }}</span></button>
+      </template>
     </aside>
 
     <section class="main">
@@ -139,7 +176,7 @@ async function exportAll() {
             </span>
           </header>
           <template v-if="item.kind === 'comment'">
-            <FeedbackEditor v-if="editing === item.id" v-model="draft" :saving="saving" @save="save(item)" @close="editing = ''" />
+            <FeedbackEditor v-if="editing === item.id" v-model="draft" :remark="!!item.remark" :saving="saving" @save="save(item)" @close="editing = ''" />
             <template v-else>
               <p v-if="item.remark" class="comment">{{ item.remark }}</p>
               <p v-if="item.comment" class="comment">{{ item.comment }}</p>
@@ -175,6 +212,7 @@ async function exportAll() {
 .cat.sub { padding-left: 20px; color: #606266; }
 .cat:hover { background: #f0f2f5; }
 .cat.active { background: #e6f0fc; }
+.cat.rename { box-sizing: border-box; border: 1px solid #409eff; background: #fff; outline: none; cursor: text; }
 .cat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count { flex: none; color: #909399; font-variant-numeric: tabular-nums; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }

@@ -275,14 +275,6 @@ def _secret_path(path: Path) -> bool:
             or name.endswith(_SECRET_SUFFIX))
 
 
-class ComboRule(BaseModel):
-    provider: str = ""
-    resource: str = ""
-    harness: str = ""
-    model: str = ""
-    note: str = ""
-
-
 class ComboRoute(BaseModel):
     cells: dict[str, list[str]] = {}
 
@@ -346,11 +338,6 @@ def peer_router(node: Node) -> APIRouter:
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
         return item
-
-    @router.get("/combo-rules")
-    def combo_rules():
-        """本机的 AI 搭配黑名单；本机是资源宿主时，这就是各设备共用的那份。"""
-        return {"items": node.combos.local_rules()}
 
     @router.get("/sessions")
     def list_sessions(limit: int = Query(30, ge=1, le=200)):
@@ -694,22 +681,13 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
-    # ---------- AI 搭配：harness × API 资源 × 模型，黑名单禁掉不能用的组合 ----------
+    # ---------- AI 搭配：harness × API 资源 × 模型 ----------
 
     combos = node.combos
 
     @router.get("/combos")
     def combos_view():
         return combos.view()
-
-    @router.post("/combos/rules")
-    def add_combo_rule(payload: ComboRule):
-        return _call(combos.add_rule, **payload.model_dump())
-
-    @router.delete("/combos/rules/{rule_id}")
-    def delete_combo_rule(rule_id: str):
-        combos.delete_rule(rule_id)
-        return {"ok": True}
 
     @router.put("/combos/routes/{model:path}")
     def set_combo_route(model: str, payload: ComboRoute):
@@ -798,6 +776,15 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def feedback_tags():
         """用过的评论标签（按次数排），输入标签时给候选。"""
         return feedback.tags()
+
+    class TagRename(BaseModel):
+        old: str
+        new: str
+
+    @router.post("/feedback/tags/rename")
+    def rename_feedback_tag(body: TagRename):
+        """把所有评论里的一个标签改名（改成已有标签即合并）。"""
+        return {"changed": feedback.rename_tag(body.old, body.new)}
 
     @router.get("/feedback")
     def list_feedback(filters: dict = Depends(feedback_filters), limit: int = Query(100, ge=1, le=500),

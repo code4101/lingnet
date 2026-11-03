@@ -308,3 +308,13 @@ def test_multiple_tags_counted_and_filtered_one_by_one(store):
     assert store.query(tag="创新")["total"] == 1 and store.query(tag="设计")["total"] == 2
     assert store.collection(tag="设计")["total"] == 2 and store.query(tag="创")["total"] == 0
     assert store.tags() == ["设计", "创新", "评论"]
+
+
+def test_rename_tag_everywhere_and_merge(store):
+    store.save("claude-code", CLAUDE_SID, "a3", remark="一", tag="创新,设计")
+    store.save("claude-code", CLAUDE_SID, "a4", remark="二", tag="设计")
+    assert store.rename_tag("设计", "版式") == 2
+    assert [t["tag"] for t in store.counts()["tags"]] == ["版式", "创新"]
+    # 改成已有标签即合并，不重复
+    assert store.rename_tag("创新", "版式") == 1
+    assert store.counts()["tags"] == [{"tag": "版式", "count": 2}]
