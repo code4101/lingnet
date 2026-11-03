@@ -42,7 +42,14 @@ let seq = 0
 let timers: number[] = []
 interface CachedSession {
   items: DisplayItem[]; offset: number; start: number; scrollTop: number; atBottom: boolean; open: Set<string>
+  /** 上次整页读取的时间 */
+  fullAt: number
 }
+/** 切回缓存的会话：缓存超过这么久就整页重读一次（解析规则更新、记录被改写都能跟上），之内只增量读，快速来回切换不重复全量读。 */
+const REVALIDATE_MS = 10_000
+let fullAt = 0
+/** 这次读取是整页重读：结果回来后替换掉正在显示的缓存。 */
+let replacing = false
 const sessionCache = new TerminalSessionCache<CachedSession>()
 
 function saveView() {
@@ -50,7 +57,7 @@ function saveView() {
   const weight = items.value.reduce((sum, item) => sum + ('text' in item ? item.text.length + (item.kind === 'user' ? (item.images ?? []).join('').length : 0) :
     item.kind === 'image' ? item.src.length : item.kind === 'tool' ? JSON.stringify(item.input).length + (item.result?.content.length || 0) : 0) + 128, 0)
   sessionCache.set(loadedSession, { items: items.value, offset, start, scrollTop: scroller.value?.scrollTop || 0,
-    atBottom: nearBottom(), open: openProcesses.value }, weight)
+    atBottom: nearBottom(), open: openProcesses.value, fullAt }, weight)
 }
 
 function activateSession(next: string | undefined) {
@@ -62,7 +69,10 @@ function activateSession(next: string | undefined) {
   screen.value = ''
   const cached = next ? sessionCache.get(next) : undefined
   items.value = cached?.items || []
-  offset = cached?.offset
+  // 缓存过了阈值：先照样显示，同时整页重读，回来后替换
+  replacing = !!cached && Date.now() - cached.fullAt > REVALIDATE_MS
+  offset = replacing ? undefined : cached?.offset
+  fullAt = cached?.fullAt ?? 0
   start = cached?.start || 0
   openProcesses.value = cached?.open || new Set()
   loading.value = !!next && !cached
@@ -136,17 +146,23 @@ async function pullItems() {
       openProcesses.value = new Set()
       sessionCache.delete(session.id)
     }
-    if (first) start = page.start ?? 0
+    const refreshed = first && replacing
+    if (first) {
+      start = page.start ?? 0
+      fullAt = Date.now()
+      if (replacing) { items.value = []; replacing = false }
+    }
     offset = page.offset
     if (page.items.length) {
       appendCompleted(items.value, page.items, () => `t${seq++}`)
-      await scrollToBottom(first || follow)
+      await scrollToBottom((first && !refreshed) || follow)
     }
     // 第一页撑不满一屏时没法往上翻，直接再取一页
     const el = scroller.value
     if (first && el && el.scrollHeight <= el.clientHeight) void loadOlder()
   } catch (error) {
-    if (reads.isCurrent(ticket, current.value.id) && offset === undefined) items.value = []
+    // 整页重读失败时保留正在显示的缓存，下次轮询再试
+    if (reads.isCurrent(ticket, current.value.id) && offset === undefined && !replacing) items.value = []
   } finally { if (reads.finish(ticket)) loading.value = false }
 }
 

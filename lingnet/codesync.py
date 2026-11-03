@@ -213,5 +213,24 @@ class CodeSync:
         return result.text.strip()[:500]
 
 
+def run_when_idle(platform: Platform, command: str, busy: Callable[[], bool], *, poll: float = 5) -> None:
+    """等宿主空闲（没有在跑的轮次和对话）后，脱离当前进程执行一条命令（如重启宿主、发布前端）。
+    命令会重启宿主时也不受影响：它不是宿主的子进程组，宿主退出不会连带结束它。"""
+    def wait_and_run() -> None:
+        while busy():
+            time.sleep(poll)
+        kwargs = dict(platform.popen_kwargs())
+        if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
+            kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.DETACHED_PROCESS | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        try:
+            subprocess.Popen(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **kwargs)
+        except OSError:  # 所在作业不允许脱离时退回普通方式
+            kwargs["creationflags"] = kwargs.get("creationflags", 0) & ~getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+            subprocess.Popen(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **kwargs)
+    threading.Thread(target=wait_and_run, name="lingnet-after-update", daemon=True).start()
+
+
 class SyncError(Exception):
     pass

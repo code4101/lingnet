@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
-from lingnet.codesync import CodeSync
+from lingnet.codesync import CodeSync, run_when_idle
 from lingnet.errors import Conflict, LingnetError, PeerError, Uncertain
 from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
@@ -464,10 +464,16 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     # ---------- 代码同步：一键与 GitHub 一致且最新 ----------
 
     def code_updated() -> str:
-        if service is None:
+        if service is not None:
+            service["request_restart"]()
+            return "空闲后重启生效"
+        # 嵌入模式：设备设置里配了「代码更新后执行」（如 mf 上重启 CodeYun 并发布公网前端）就空闲后执行。
+        command = str(node.config_store.local_setting("after_code_update") or "").strip()
+        if not command:
             return "宿主重启后生效"
-        service["request_restart"]()
-        return "空闲后重启生效"
+        run_when_idle(node.platform, command, lambda: bool(node.running_turns()) or any(
+            not run.done for chat in chats.values() for run in chat.runs.values()))
+        return "空闲后执行更新命令（重启宿主、发布）"
 
     code_sync = CodeSync(node.platform, lambda: node.display_name(), on_updated=code_updated)
 

@@ -122,6 +122,10 @@ class ConfigStore:
         config["node_id"], config["token"] = stored["node_id"], stored["token"]
         return config
 
+    def local_setting(self, key: str) -> Any:
+        """只在本机 node.json 手工配置、不在页面上编辑的项（如 after_code_update）。"""
+        return self._stored().get(key)
+
     def save_node(self, changes: dict[str, Any], *, validate=None) -> dict[str, Any]:
         self._stored()
         with self._lock:
