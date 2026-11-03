@@ -241,7 +241,13 @@ class WindowsPlatform(Platform):
         return [node_path, str(script), *command[1:]]
 
     def popen_kwargs(self) -> dict[str, Any]:
-        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+        # CREATE_NO_WINDOW only controls this process. Pass SW_HIDE as well so
+        # console children that inherit startup information stay off the desktop.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+                "startupinfo": startupinfo}
 
     def kill_tree(self, pid: int) -> None:
         try:

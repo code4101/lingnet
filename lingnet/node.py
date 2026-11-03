@@ -598,6 +598,8 @@ class Node:
             "3. 需要其他设备的信息或协助时，用 lingnet 工具（list_peers / ask_peer / get_turn / cancel_turn）直接联系对方，不要让请求方转述；"
             "不要把请求原样转回来源设备。文件要在设备间搬运时用 send_file / fetch_file，不要把文件内容塞进消息。",
             "4. 不原文返回密钥、令牌、密码、Cookie，必要时脱敏。",
+            "Windows 后台命令必须隐藏窗口：Python subprocess 使用 CREATE_NO_WINDOW，PowerShell Start-Process 使用 -WindowStyle Hidden。"
+            "不要用 Win32_Process.Create/WMI 启动后台脚本（默认会弹出控制台）；已有任务无需为隐藏窗口而重跑。",
             "5. 最后一条回复会原样交给对方：直接写结论、依据和对方要的东西，不套固定格式；对方指定了格式就照对方的。",
         ])
 

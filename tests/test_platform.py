@@ -7,6 +7,14 @@ import pytest
 from lingnet.platform import GenericPlatform, WindowsPlatform
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows startup information")
+def test_windows_background_processes_hide_console():
+    kwargs = WindowsPlatform().popen_kwargs()
+    assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+    assert kwargs["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
+    assert kwargs["startupinfo"].wShowWindow == subprocess.SW_HIDE
+
+
 def test_windows_npm_shim_runs_script_with_node(tmp_path):
     script = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
     script.parent.mkdir(parents=True)
