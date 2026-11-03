@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Bubble } from 'vue-element-plus-x'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import { fixCjkEmphasis } from './cjkEmphasis'
 import './markdown.css'
 
 import { errorMessage, formatSize, useApi } from '../api'
@@ -175,7 +176,7 @@ const meta = computed(() => {
     </div>
   </div>
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
-    <div ref="answerEl" @click="onAnswerClick"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" /></div>
+    <div ref="answerEl" @click="onAnswerClick"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="fixCjkEmphasis(item.text)" :enable-animate="!!item.live" /></div>
     <div v-if="turnEnd" class="foot">
       <FeedbackBar v-if="mid" :mid="mid"><span class="meta">{{ meta }}</span></FeedbackBar>
       <span v-else class="meta">{{ meta }}</span>

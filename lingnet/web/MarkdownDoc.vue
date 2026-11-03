@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Comment, computed, ref, useSlots, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import { fixCjkEmphasis } from './chat/cjkEmphasis'
 import 'x-markdown-vue/style'
 import './chat/markdown.css'
 
@@ -73,7 +74,7 @@ defineExpose({ confirmLeave, dirty })
     <div
       v-else-if="text !== null" class="markdown" :class="{ editable }"
       :title="editable ? '双击编辑，⌘S 保存' : ''" @dblclick="start"
-    ><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="body" /></div>
+    ><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="fixCjkEmphasis(body)" /></div>
   </div>
 </template>
 

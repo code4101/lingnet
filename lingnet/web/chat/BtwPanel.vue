@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
+import { fixCjkEmphasis } from './cjkEmphasis'
 import './markdown.css'
 
 import { errorMessage, useApi } from '../api'
@@ -81,7 +82,7 @@ function onKeydown(event: KeyboardEvent) {
         <div class="q"><span class="text">{{ e.question }}</span><button v-if="!e.pending" class="x" title="删除" @click="remove(e)">×</button></div>
         <div v-if="e.pending" class="wait"><span class="spinner" />在读会话上下文…</div>
         <div v-else-if="e.error" class="error">{{ e.error }}</div>
-        <MarkdownRenderer v-else class="x-md-renderer lingnet-markdown a" :markdown="e.answer" />
+        <MarkdownRenderer v-else class="x-md-renderer lingnet-markdown a" :markdown="fixCjkEmphasis(e.answer)" />
         <div v-if="!e.pending && e.seconds" class="meta">用时 {{ e.seconds }} 秒</div>
       </div>
     </div>
