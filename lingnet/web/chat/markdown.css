@@ -16,3 +16,27 @@
   vertical-align: baseline;
   padding: 0 .3em;
 }
+
+/* 表格：组件本身不带表格样式，单元格挤在一起。留出内边距、行间分隔线、表头浅底；太宽时表格内横向滚动，不撑宽消息。 */
+.lingnet-markdown.x-md-renderer table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border-collapse: collapse;
+  font-size: .95em;
+}
+.lingnet-markdown.x-md-renderer th,
+.lingnet-markdown.x-md-renderer td {
+  padding: 7px 16px;
+  border-bottom: 1px solid #ebeef5;
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.6;
+}
+.lingnet-markdown.x-md-renderer th {
+  background: #f5f7fa;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.lingnet-markdown.x-md-renderer tr:last-child td { border-bottom: 0; }

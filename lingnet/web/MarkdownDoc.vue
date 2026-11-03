@@ -2,6 +2,7 @@
 import { Comment, computed, ref, useSlots, watch } from 'vue'
 import { MarkdownRenderer } from 'x-markdown-vue'
 import 'x-markdown-vue/style'
+import './chat/markdown.css'
 
 /** 一份 Markdown：渲染查看，可编辑时双击正文改源码，⌘S 保存、Esc 退出。开头的 --- 元信息不进渲染（标题处已显示）。
  *  save 由使用方实现（带上打开时的修改时间防覆盖），抛错就留在编辑状态。 */
@@ -72,7 +73,7 @@ defineExpose({ confirmLeave, dirty })
     <div
       v-else-if="text !== null" class="markdown" :class="{ editable }"
       :title="editable ? '双击编辑，⌘S 保存' : ''" @dblclick="start"
-    ><MarkdownRenderer :markdown="body" /></div>
+    ><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="body" /></div>
   </div>
 </template>
 
