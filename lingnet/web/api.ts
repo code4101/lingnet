@@ -106,6 +106,8 @@ export type RunEvent = { seq: number; ts: number } & (
   | { type: 'usage'; output_tokens: number }
   /** 「猜你下一句」：这一轮结束后 AI 预测的用户下一句话。 */
   | { type: 'suggestion'; text: string }
+  // 中途 API 报错自动重试：delay 秒后在同一会话「继续」；gave_up：连续失败到上限，不再重试
+  | { type: 'retry'; attempt: number; max: number; delay?: number; reason: string; gave_up?: boolean }
   /** 这一轮已出结果，进程只是在等收尾消息（如「猜你下一句」）：页面按结束处理，事件流继续收。 */
   | { type: 'settled'; session_id?: string | null }
   | { type: 'done'; session_id?: string | null }

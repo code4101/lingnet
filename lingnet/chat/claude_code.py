@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -33,6 +34,25 @@ ECHO_GRACE = 30
 ANSWER_GRACE = 15
 #: 一轮出结果后再等这么久收「猜你下一句」（prompt_suggestion，实测结果后约 3 秒到）。
 SUGGEST_GRACE = 8
+#: 中途 API 报错（499、5xx、过载、断连、超时）自动重试：等一会儿在同一会话发「继续」，连续失败这么多次才结束。
+#: AI 中间正常输出过内容就重新计数。认证、欠费、上下文超长等重试无用的错误不重试，用户手动停止也不重试。
+RETRY_MAX = 5
+RETRY_DELAYS = (15, 30, 60, 60, 60)
+RETRY_PROMPT = "继续"
+_TRANSIENT = re.compile(
+    r"API Error:?\s*(408|409|429|499|5\d\d)\b|overloaded|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up"
+    r"|Connection (error|closed|reset)|Request timed out|timed? ?out|fetch failed|network error|terminated|stream (closed|ended)",
+    re.IGNORECASE)
+_PERMANENT = re.compile(r"\b(401|403)\b|authenticat|credit balance|billing|quota|prompt is too long|context (length|window)"
+                        r"|invalid api key|output token", re.IGNORECASE)
+
+
+def transient_error(text: str | None) -> bool:
+    """中途的 API 报错是否值得自动重试。"""
+    text = text or ""
+    return bool(_TRANSIENT.search(text)) and not _PERMANENT.search(text)
+
+
 #: SDK 不认识、会直接丢掉的消息类型：自己从原始消息里截下来。
 RAW_TYPES = ("prompt_suggestion", "active_goal")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -188,6 +208,8 @@ class ClaudeRun(Run):
         #: 这一轮已输出的 tokens：之前各条消息的合计 + 当前消息（message_delta 给的是当前消息的累计数）
         self._tokens_done = 0
         self._tokens_now = 0
+        #: 这个客户端里 AI 正常输出过内容（中途报错时据此重新计数重试次数）
+        self._progressed = False
 
     @property
     def output_tokens(self) -> int | None:  # type: ignore[override]
@@ -285,10 +307,40 @@ class ClaudeRun(Run):
                        "num_turns": message.num_turns, "total_cost_usd": message.total_cost_usd})
 
     async def execute(self) -> None:
+        """跑完这一轮；中途临时性的 API 报错（结果出错或 CLI 进程断开）自动在同一会话「继续」，见 RETRY_MAX。"""
+        prompt: Any = self.content(self.prompt, self.attachments) if self.attachments else self.prompt
+        failures = 0
+        while True:
+            try:
+                error = await self._session(prompt)
+            except Exception as exc:  # noqa: BLE001 - 进程断开等：能续接的重试，其余照常报错
+                if self.interrupted or not self.session_id or not transient_error(str(exc)) or failures >= RETRY_MAX:
+                    raise
+                error = f"{type(exc).__name__}: {exc}"
+            if error is None:
+                return
+            if self._progressed:
+                failures = 0
+            if failures >= RETRY_MAX:
+                self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True, "reason": error})
+                return
+            failures += 1
+            delay = RETRY_DELAYS[min(failures, len(RETRY_DELAYS)) - 1]
+            self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "delay": delay, "reason": error})
+            await asyncio.sleep(delay)
+            if self.interrupted:
+                return
+            prompt = RETRY_PROMPT
+
+    async def _session(self, prompt: Any) -> str | None:
+        """一个 CLI 客户端跑到底。临时性 API 报错就地「继续」不在这里做：返回报错文字由 execute 等待后另起客户端续接
+        （同一会话 resume）；正常结束返回 None。"""
+        self._progressed = False
+        self._accepting = True
         try:
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
-                await client.query(self.content(self.prompt, self.attachments) if self.attachments else self.prompt)
+                await client.query(prompt)
                 messages = _receive(client).__aiter__()
                 echoed = 0
                 suggesting = False  # 已出最终结果，只等「猜你下一句」
@@ -307,6 +359,13 @@ class ClaudeRun(Run):
                         echoed += 1
                         self._closing = False
                         continue
+                    if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
+                        self._progressed = True
+                    if (isinstance(message, ResultMessage) and message.is_error and not self.interrupted
+                            and transient_error(message.result)):
+                        # 中途 API 报错：不当这一轮结束，交给 execute 等一会儿续接
+                        self.handle(message)
+                        return message.result or message.subtype
                     self.handle(message)
                     if suggesting:
                         if isinstance(message, dict) and message.get("type") == "prompt_suggestion":
@@ -324,9 +383,13 @@ class ClaudeRun(Run):
                         # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
                         self._closing = True
                         steers_at_close = self._steers
+            return None
         finally:
-            self._accepting = False
             self.client = None
+            # 重试的等待期间不收追加的消息（没有客户端），页面会先排队，等这一轮结束再发
+            self._accepting = False
+            self._steers = 0
+            self._closing = False
 
     async def steer(self, prompt: str, attachments: list[dict[str, Any]]) -> bool:
         if self.done or not self.client or not self._accepting:

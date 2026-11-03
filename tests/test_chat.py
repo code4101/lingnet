@@ -294,3 +294,59 @@ def test_session_items_include_messages_sent_mid_turn(lingnet, monkeypatch):
     assert [(i["kind"], i.get("text", "")) for i in items] == [
         ("user", "先做这个"), ("text", "好的"), ("user", "[Image #1] 顺便看下这个"), ("image", ""), ("user", "还有一句"),
         ("text", "做完了")]
+
+
+class FlakyClient(FakeClient):
+    """每个客户端按剧本走一次：'error' 中途 API 报错（结果出错），'ok' 正常回复。记下每次收到的提问和续接的会话。"""
+    script: list[str] = []
+    seen: list[tuple[str, str | None]] = []
+
+    async def receive_messages(self):
+        prompt = await self.inputs.get()
+        FlakyClient.seen.append((prompt, self.options.resume))
+        outcome = FlakyClient.script.pop(0)
+        yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "claude-test", "permissionMode": "bypassPermissions"})
+        yield UserMessage(content=prompt)
+        if outcome == "error":
+            yield ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=True, num_turns=1,
+                                session_id="s1", result="API Error: 499 Client Closed Request")
+        else:
+            yield AssistantMessage(content=[TextBlock(text=f"ok:{prompt}")], model="m")
+            yield self.result()
+        await asyncio.Event().wait()
+
+
+@pytest.fixture
+def flaky(monkeypatch):
+    monkeypatch.setattr(chat_module, "ClaudeSDKClient", FlakyClient)
+    monkeypatch.setattr(chat_module, "RETRY_DELAYS", (0, 0, 0, 0, 0))
+    monkeypatch.setattr(chat_module, "SUGGEST_GRACE", 0.05)
+    FlakyClient.seen = []
+    return FlakyClient
+
+
+def test_api_error_retries_with_continue(client, lingnet, flaky):
+    flaky.script = ["error", "error", "ok"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    seen = list(events(client, run["run_id"]))
+    retries = [e for e in seen if e["type"] == "retry"]
+    assert [(r["attempt"], r["max"]) for r in retries] == [(1, 5), (2, 5)] and "499" in retries[0]["reason"]
+    # 续接同一会话、发「继续」，最后正常结束，不报错
+    assert flaky.seen == [("干活", None), ("继续", "s1"), ("继续", "s1")]
+    assert any(e["type"] == "items" and e["items"][0].get("text") == "ok:继续" for e in seen)
+    assert not [e for e in seen if e["type"] == "error"] and seen[-1]["type"] == "done"
+
+
+def test_api_error_gives_up_after_max(client, lingnet, flaky):
+    flaky.script = ["error"] * 6
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    retries = [e for e in events(client, run["run_id"]) if e["type"] == "retry"]
+    assert [r["attempt"] for r in retries] == [1, 2, 3, 4, 5, 5] and retries[-1]["gave_up"]
+    assert len(flaky.seen) == 6 and not flaky.script
+
+
+def test_permanent_errors_not_retried():
+    assert chat_module.transient_error("API Error: 499 Client Closed Request")
+    assert chat_module.transient_error("API Error: 529 overloaded_error")
+    for text in ("API Error: 401 authentication_error", "Prompt is too long", "Credit balance is too low", "error_during_execution", None):
+        assert not chat_module.transient_error(text)
