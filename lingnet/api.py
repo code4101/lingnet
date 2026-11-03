@@ -267,6 +267,22 @@ def _secret_path(path: Path) -> bool:
             or name.endswith(_SECRET_SUFFIX))
 
 
+class ComboRule(BaseModel):
+    provider: str = ""
+    resource: str = ""
+    harness: str = ""
+    model: str = ""
+    note: str = ""
+
+
+class ComboSave(BaseModel):
+    harness: str
+    resource: str
+    model: str
+    name: str = ""
+    id: str = ""
+
+
 def _call(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
@@ -316,6 +332,11 @@ def peer_router(node: Node) -> APIRouter:
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
         return item
+
+    @router.get("/combo-rules")
+    def combo_rules():
+        """本机的 AI 搭配黑名单；本机是资源宿主时，这就是各设备共用的那份。"""
+        return {"items": node.combos.local_rules()}
 
     @router.get("/sessions")
     def list_sessions(limit: int = Query(30, ge=1, le=200)):
@@ -658,6 +679,36 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             return backend(ai).get_run(run_id)
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    # ---------- AI 搭配：harness × API 资源 × 模型，黑名单禁掉不能用的组合 ----------
+
+    combos = node.combos
+
+    @router.get("/combos")
+    def combos_view():
+        return combos.view()
+
+    @router.post("/combos/rules")
+    def add_combo_rule(payload: ComboRule):
+        return _call(combos.add_rule, **payload.model_dump())
+
+    @router.delete("/combos/rules/{rule_id}")
+    def delete_combo_rule(rule_id: str):
+        combos.delete_rule(rule_id)
+        return {"ok": True}
+
+    @router.post("/combos")
+    def save_combo(payload: ComboSave):
+        return _call(combos.save_combo, payload.harness, payload.resource, payload.model, payload.name, payload.id)
+
+    @router.delete("/combos/{combo_id}")
+    def delete_combo(combo_id: str):
+        combos.delete_combo(combo_id)
+        return {"ok": True}
+
+    @router.post("/combos/{combo_id}/try")
+    async def try_combo(combo_id: str):
+        return await run_in_threadpool(_call, combos.try_combo, combo_id)
 
     skills = node.skills
 

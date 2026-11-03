@@ -246,6 +246,25 @@ export interface CollectionCounts { favorite: number; comment: number; tags: { t
 export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string; remark: string; tag?: string }
 export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string; tag?: string }
 
+// ---------- AI 搭配 ----------
+
+export interface Harness { id: string; label: string; protocols: string[]; installed: boolean; path: string; version: string }
+export interface ComboResource {
+  id: string; label: string; provider: string; provider_label: string; protocols: string[]
+  models: string[]; default_model: string; key_hint: string
+}
+export interface ComboRule { id: string; provider: string; resource: string; harness: string; model: string; note: string; created_at: number }
+export interface ComboCheck { status: 'ok' | 'blocked' | 'no-protocol' | 'missing'; protocol?: string; rule?: ComboRule }
+export interface Combo {
+  id: string; name: string; harness: string; resource: string; model: string; created_at: number; check: ComboCheck
+  last_try?: { ok: boolean; detail: string; seconds: number; at: number }
+}
+export interface CombosView {
+  harnesses: Harness[]; resources: ComboResource[]; cells: Record<string, ComboCheck>
+  rules: { shared: ComboRule[]; local: ComboRule[]; local_is_shared: boolean }
+  combos: Combo[]; source: string; cli: string; errors: string[]
+}
+
 export function createApi(binding: LingnetHostBinding) {
   const { http } = binding
   const data = <T>(promise: Promise<{ data: T }>) => promise.then(r => r.data)
@@ -332,6 +351,13 @@ export function createApi(binding: LingnetHostBinding) {
     setMemoryEnabled: (id: string, enabled: boolean) => data(http.put<MemoryView>(`${ADMIN}/memories/${id}/enabled`, { enabled })),
     memoryFile: (id: string) => data(http.get<MemoryFile>(`${ADMIN}/memories/${id}/file`)),
     saveMemoryFile: (id: string, text: string, mtime: number) => data(http.put<MemoryFile>(`${ADMIN}/memories/${id}/file`, { text, mtime })),
+    combos: () => data(http.get<CombosView>(`${ADMIN}/combos`)),
+    addComboRule: (rule: Partial<Omit<ComboRule, 'id' | 'created_at'>>) => data(http.post<ComboRule>(`${ADMIN}/combos/rules`, rule)),
+    deleteComboRule: (id: string) => http.delete(`${ADMIN}/combos/rules/${id}`),
+    saveCombo: (combo: { harness: string; resource: string; model: string; name?: string; id?: string }) =>
+      data(http.post<Combo>(`${ADMIN}/combos`, combo)),
+    deleteCombo: (id: string) => http.delete(`${ADMIN}/combos/${id}`),
+    tryCombo: (id: string) => data(http.post<NonNullable<Combo['last_try']>>(`${ADMIN}/combos/${id}/try`, undefined, { timeout: 240_000 })),
     skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),
     setSkillEnabled: (id: string, enabled: boolean) => data(http.put<SkillItem>(`${ADMIN}/skills/${id}/enabled`, { enabled })),
     skillFiles: (id: string) => data(http.get<string[]>(`${ADMIN}/skills/${id}/files`)),

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from lingnet.auth import FailureLimiter
+from lingnet.combos import for_node
 from lingnet.control import Control
 from lingnet.config import ConfigStore, normalize_url, parse_connection
 from lingnet.errors import LingnetError
@@ -102,6 +103,7 @@ class Node:
         self.sessions = Sessions(self.terminals, self.chats, self.store)
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
+        self.combos = for_node(self.dir, self.platform, host, self.config_store)
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
 
