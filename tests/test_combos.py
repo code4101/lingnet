@@ -66,6 +66,19 @@ def test_route_order_default_and_rules(combos):
         combos.add_rule()
 
 
+def test_family_row_is_inherited(combos):
+    combos.set_route("claude-opus-5-5", {})
+    assert status(combos.view(), "@Claude", "claude-code") == {"account": "ok", "custom-hahamodel-claude": "ok"}
+    combos.set_route("@Claude", {"claude-code": ["account", "custom-hahamodel-claude"]})
+    # 模型那格空着就沿用家族那格，也能当默认
+    assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "account")
+    assert combos.view()["defaults"] == {"claude-code": "claude-opus-5-5"}
+    combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude"]})  # 单独配了就以模型行为准
+    assert combos.pick("claude-opus-5-5")[2] == "custom-hahamodel-claude"
+    with pytest.raises(LingnetError, match="不提供"):
+        combos.set_route("@Claude", {"codex": ["deepseek"]})
+
+
 def test_old_combos_migrate(combos, tmp_path):
     (tmp_path / "combos.json").write_text(json.dumps({"rules": [], "combos": [
         {"id": "a", "name": "x", "harness": "codex", "resource": "deepseek", "model": "deepseek-v4-flash",

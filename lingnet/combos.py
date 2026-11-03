@@ -88,6 +88,23 @@ def family_of(model: str) -> str:
     return head[:1].upper() + head[1:]
 
 
+#: 家族行在 routes 里的键：@家族名。模型那格空着就沿用家族那格。
+FAMILY_PREFIX = "@"
+
+
+def family_key(model: str) -> str:
+    return FAMILY_PREFIX + family_of(model)
+
+
+def effective_cell(routes: dict[str, Any], model: str, harness: str) -> tuple[list[str], bool]:
+    """(这格实际用的渠道, 是否沿用家族)。"""
+    own = routes.get(model, {}).get("cells", {}).get(harness) or []
+    if own or model.startswith(FAMILY_PREFIX):
+        return own, False
+    inherited = routes.get(family_key(model), {}).get("cells", {}).get(harness) or []
+    return inherited, bool(inherited)
+
+
 def _version(executable: str) -> str:
     try:
         out = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10).stdout
@@ -130,7 +147,6 @@ class Combos:
         data.setdefault("routes", {})
         data.setdefault("tries", {})
         data.setdefault("defaults", {})
-        data.setdefault("families", {})
         for old in data.pop("combos", []):  # 旧版逐条存的搭配并进格子
             data["defaults"].setdefault(old["harness"], old["model"])
             route = data["routes"].setdefault(old["model"], {"cells": {}})
@@ -217,18 +233,27 @@ class Combos:
 
     def view(self) -> dict[str, Any]:
         """行是模型，列是 harness；每格是这个模型在这个 harness 下按顺序用的渠道，options 是能放进这格的全部渠道；
-        defaults 是每个 harness 默认用的模型。"""
+        @家族 那行是全族共用的格子，模型那格空着就沿用；defaults 是每个 harness 默认用的模型。"""
         harnesses = self.harnesses()
         resources, resource_error = self.resources()
         shared, local, rule_error = self.rules()
         everything = [*shared, *local]
         data = self._data()
         models = sorted({m for r in resources for m in r["models"]})
+        rows = [m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)]
+        families = {k[1:] for k in data["routes"] if k.startswith(FAMILY_PREFIX)} | {family_of(m) for m in rows}
         options = {
             model: {h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if self.account_serves(h, model) else []),
                               *({"resource": r["id"], **self.check(r, h, model, everything)}
                                 for r in resources if model in r["models"])] for h in harnesses}
-            for model in data["routes"]}
+            for model in rows}
+        for family in families:  # 家族行：族里任一模型能用的渠道都可选
+            members = [m for m in {*models, *rows} if family_of(m) == family]
+            options[FAMILY_PREFIX + family] = {
+                h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if any(self.account_serves(h, m) for m in members)
+                            else []),
+                          *({"resource": r["id"], **self.check(r, h, "", everything)}
+                            for r in resources if any(m in r["models"] for m in members))] for h in harnesses}
         return {"harnesses": harnesses, "resources": resources, "models": models,
                 "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "rules": {"shared": shared, "local": local, "local_is_shared": self._shared is None},
@@ -265,6 +290,10 @@ class Combos:
         by_id = {r["id"]: r for r in resources}
         by_h = {h["id"]: h for h in self.harnesses()}
         shared, local, _ = self.rules()
+        family = model[len(FAMILY_PREFIX):] if model.startswith(FAMILY_PREFIX) else ""
+        if family:  # 家族行：族里任一模型能用就行
+            members = [m for m in {*(m for r in resources for m in r["models"]), *self._data()["routes"]}
+                       if not m.startswith(FAMILY_PREFIX) and family_of(m) == family]
         clean: dict[str, list[str]] = {}
         for hid, ids in cells.items():
             if hid not in by_h:
@@ -272,12 +301,14 @@ class Combos:
             ids = list(dict.fromkeys(ids))
             for rid in ids:
                 if rid == ACCOUNT:
-                    if not self.account_serves(by_h[hid], model):
+                    if not any(self.account_serves(by_h[hid], m) for m in (members if family else [model])):
                         raise LingnetError(f"{by_h[hid]['label']} 自带账号不提供 {model}")
                     continue
                 if rid not in by_id:
                     raise LingnetError(error or f"没有资源 {rid}")
-                state = self.check(by_id[rid], by_h[hid], model, [*shared, *local])
+                if family and not any(m in by_id[rid]["models"] for m in members):
+                    raise LingnetError(f"{by_id[rid]['label']} 不提供 {family} 家族的模型")
+                state = self.check(by_id[rid], by_h[hid], "" if family else model, [*shared, *local])
                 if state["status"] == "blocked":
                     raise LingnetError(f"{by_id[rid]['label']} + {by_h[hid]['label']} 在黑名单里"
                                        + (f"：{state['rule']['note']}" if state["rule"].get("note") else ""))
@@ -296,12 +327,14 @@ class Combos:
     @staticmethod
     def _fix_defaults(data: dict[str, Any]) -> None:
         """默认模型那格被清空就换成这列里第一个配了渠道的模型；一列只要有配了的格子就一定有默认。"""
-        harnesses = {h for route in data["routes"].values() for h in route["cells"]} | set(data["defaults"])
+        routes = data["routes"]
+        harnesses = {h for route in routes.values() for h in route["cells"]} | set(data["defaults"])
+        models = [m for m in routes if not m.startswith(FAMILY_PREFIX)]
         for hid in harnesses:
             current = data["defaults"].get(hid, "")
-            if current and data["routes"].get(current, {}).get("cells", {}).get(hid):
+            if current in models and effective_cell(routes, current, hid)[0]:
                 continue
-            first = next((m for m, route in data["routes"].items() if route["cells"].get(hid)), "")
+            first = next((m for m in models if effective_cell(routes, m, hid)[0]), "")
             if first:
                 data["defaults"][hid] = first
             else:
@@ -310,7 +343,7 @@ class Combos:
     def set_default(self, harness: str, model: str) -> None:
         with self._lock:
             data = self._data()
-            if not data["routes"].get(model, {}).get("cells", {}).get(harness):
+            if model.startswith(FAMILY_PREFIX) or not effective_cell(data["routes"], model, harness)[0]:
                 raise LingnetError("这一格要先配渠道才能设为默认")
             data["defaults"][harness] = model
             self._save(data)
@@ -330,12 +363,19 @@ class Combos:
             model = data["defaults"].get(harness, "")
             if not model:
                 raise LookupError(f"{harness or '没指定 harness'}，也没有默认模型")
-        route = data["routes"].get(model)
-        if not route:
-            raise LookupError(f"没配过模型 {model}")
+        routes = data["routes"]
+        if model.startswith(FAMILY_PREFIX):
+            raise LookupError("要指定具体模型，不能只给家族")
+        hids = list(dict.fromkeys([*routes.get(model, {}).get("cells", {}), *routes.get(family_key(model), {}).get("cells", {})]))
+        if not hids:
+            raise LookupError(f"没配过模型 {model}，它的家族也没配")
         if not harness:
-            harness = next((h for h, m in data["defaults"].items() if m == model), "") or next(iter(route["cells"]), "")
-        cell = route["cells"].get(harness) or []
+            harness = next((h for h, m in data["defaults"].items() if m == model), "") or hids[0]
+        cell, inherited = effective_cell(routes, model, harness)
+        if inherited:  # 家族那格里挑提供这个模型的渠道
+            harness_row = next((h for h in self.harnesses() if h["id"] == harness), {})
+            served = {m for r in self.resources()[0] if model in r["models"] for m in [r["id"]]}
+            cell = [c for c in cell if (c == ACCOUNT and self.account_serves(harness_row, model)) or c in served]
         if not cell:
             raise LookupError(f"{model} 在 {harness or '默认 harness'} 下没配资源")
         if resource and resource not in cell:

@@ -47,14 +47,28 @@ function groupByFamily(models: string[]) {
   }
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, items]) => ({ family, items }))
 }
-const rows = computed(() => groupByFamily(Object.keys(view.value?.routes ?? {})))
+const FAMILY = '@'
+const isFamily = (key: string) => key.startsWith(FAMILY)
+/** 每个家族一组：先是家族行（键 @家族，全族共用），再是单配的模型行。 */
+const rows = computed(() => {
+  const keys = Object.keys(view.value?.routes ?? {})
+  const groups = groupByFamily(keys.filter(k => !isFamily(k)))
+  for (const k of keys.filter(isFamily)) {
+    if (!groups.some(g => g.family === k.slice(1))) groups.push({ family: k.slice(1), items: [] })
+  }
+  return groups.sort((a, b) => a.family.localeCompare(b.family))
+})
 const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m])))
+const modelRows = computed(() => rows.value.flatMap(g => g.items))
 const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
 
 const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
-const isDefault = (model: string, h: Harness) => view.value?.defaults[h.id] === model && cellOf(model, h).length > 0
+/** 模型那格空着时沿用的家族渠道（只留提供这个模型的）。 */
+const inheritedOf = (model: string, h: Harness) => isFamily(model) || cellOf(model, h).length ? []
+  : (view.value?.routes[FAMILY + familyOf(model)]?.cells[h.id] ?? []).filter(id => optionsOf(model, h).some(o => o.resource === id))
+const shownOf = (model: string, h: Harness) => cellOf(model, h).length ? cellOf(model, h) : inheritedOf(model, h)
 /** 这个 harness 配了渠道的模型，可选作默认。 */
-const servedBy = (h: Harness) => rows.value.flatMap(g => g.items).filter(m => cellOf(m, h).length)
+const servedBy = (h: Harness) => modelRows.value.filter(m => shownOf(m, h).length)
 const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
 /** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
 const editorRows = (model: string, h: Harness) => {
@@ -78,8 +92,7 @@ const tryKey = (model: string, h: Harness, id: string) => `${model}|${h.id}|${id
 const lastTry = (model: string, h: Harness, id: string) => view.value?.tries[tryKey(model, h, id)]
 
 async function saveRoute(model: string, cells: Record<string, string[]>) {
-  const route = view.value?.routes[model]
-  if (!route) return
+  const route = view.value?.routes[model] ?? { cells: {} }
   route.cells = Object.fromEntries(Object.entries(cells).filter(([, v]) => v.length))
   try { await api.saveRoute(model, route) } catch (error) { ElMessage.error(errorMessage(error)) }
   await load()
@@ -99,7 +112,7 @@ function dropOn(model: string, h: Harness, index: number) {
   void setCell(model, h, ids)
 }
 function makeDefault(model: string, h: Harness) {
-  if (!cellOf(model, h).length || isDefault(model, h)) return
+  if (view.value?.defaults[h.id] === model) return
   api.setComboDefault(h.id, model).then(load, error => ElMessage.error(errorMessage(error)))
 }
 
@@ -110,7 +123,8 @@ async function addRow(model: string) {
 }
 async function removeRow(model: string) {
   try {
-    await ElMessageBox.confirm(`从搭配里去掉 ${model} 这一行？`, '去掉模型', { confirmButtonText: '去掉' })
+    await ElMessageBox.confirm(isFamily(model) ? `清空 ${model.slice(1)} 家族行的配置？` : `去掉 ${model} 这一行？之后沿用家族配置`,
+      '去掉', { confirmButtonText: '去掉' })
   } catch { return }
   try { await api.deleteRoute(model); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
@@ -174,30 +188,32 @@ function ruleText(r: ComboRule) {
         <div v-for="h in harnesses" :key="h.id" class="col" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
           <b>{{ h.label }}</b>
           <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
-          <el-select v-if="servedBy(h).length" :model-value="view?.defaults[h.id]" size="small" class="default" title="不指定模型时用这个"
-                     @change="(m: string) => makeDefault(m, h)">
-            <template #prefix>默认</template>
-            <el-option v-for="m in servedBy(h)" :key="m" :label="m" :value="m" />
-          </el-select>
+          <el-dropdown v-if="servedBy(h).length" trigger="click" @command="(m: string) => makeDefault(m, h)">
+            <span class="default" title="不指定模型时用这个">默认 <b>{{ view?.defaults[h.id] }}</b> ▾</span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="m in servedBy(h)" :key="m" :command="m" :class="{ picked: m === view?.defaults[h.id] }">{{ m }}</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
         <template v-for="g in rows" :key="g.family">
-          <div class="family">{{ g.family }}</div>
-          <template v-for="m in g.items" :key="m">
-          <div class="model-row">
-            <span>{{ m }}</span>
-            <button class="x" title="去掉这一行" @click="removeRow(m)">×</button>
+          <template v-for="m in [FAMILY + g.family, ...g.items]" :key="m">
+          <div class="model-row" :class="{ family: isFamily(m) }" :title="isFamily(m) ? `${g.family} 全族共用；族里模型没单配的格子沿用这一行` : ''">
+            <span>{{ isFamily(m) ? g.family : m }}</span>
+            <button v-if="!isFamily(m) || view?.routes[m]" class="x" :title="isFamily(m) ? '清空家族配置' : '去掉这一行'" @click="removeRow(m)">×</button>
           </div>
           <el-popover v-for="h in harnesses" :key="h.id" trigger="click" placement="bottom-start" width="auto">
             <template #reference>
-              <div class="cell" :class="{ absent: !h.installed, empty: !cellOf(m, h).length }">
-                <ol v-if="cellOf(m, h).length">
-                  <li v-for="id in cellOf(m, h)" :key="id">{{ channelLabel(id, h) }}</li>
+              <div class="cell" :class="{ absent: !h.installed, empty: !shownOf(m, h).length, inherited: inheritedOf(m, h).length, family: isFamily(m) }">
+                <ol v-if="shownOf(m, h).length">
+                  <li v-for="id in shownOf(m, h)" :key="id">{{ channelLabel(id, h) }}</li>
                 </ol>
                 <span v-else-if="optionsOf(m, h).some(o => o.status === 'ok')" class="plus">+</span>
               </div>
             </template>
             <div class="editor">
-              <div class="editor-head"><b>{{ m }}</b> · {{ h.label }}<span class="muted">勾选提供，拖动排顺序，排第一的先用</span></div>
+              <div class="editor-head"><b>{{ isFamily(m) ? `${g.family} 全族` : m }}</b> · {{ h.label }}<span class="muted">勾选提供，拖动排顺序，排第一的先用{{ inheritedOf(m, h).length ? `；不勾就沿用 ${g.family} 家族` : '' }}</span></div>
               <p v-if="!editorRows(m, h).length" class="muted">没有渠道提供这个模型</p>
               <div class="opts">
               <div v-for="(o, i) in editorRows(m, h)" :key="o.resource" class="opt"
@@ -215,12 +231,12 @@ function ruleText(r: ComboRule) {
                   · {{ formatTime(lastTry(m, h, o.resource)!.at) }}
                 </span>
                 <span v-else />
-                <el-button v-if="cellOf(m, h).includes(o.resource)" size="small" text :disabled="!h.installed"
+                <el-button v-if="!isFamily(m) && cellOf(m, h).includes(o.resource)" size="small" text :disabled="!h.installed"
                            :loading="trying.has(tryKey(m, h, o.resource))" @click="tryChannel(m, h, o.resource)">试跑</el-button>
                 <span v-else />
               </div>
               </div>
-              <el-button v-if="cellOf(m, h).length" size="small" text class="copy" @click="copyCommand(m, h)">复制启动命令</el-button>
+              <el-button v-if="!isFamily(m) && cellOf(m, h).length" size="small" text class="copy" @click="copyCommand(m, h)">复制启动命令</el-button>
             </div>
           </el-popover>
           </template>
@@ -279,7 +295,10 @@ function ruleText(r: ComboRule) {
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
 .col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
 .col.absent { opacity: .45; }
-.family { grid-column: 1 / -1; padding: 10px 0 4px; font-weight: 600; color: #606266; background: #fafbfc; }
+.model-row:not(.family) { padding-left: 26px; }
+.model-row.family, .cell.family { background: #fafbfc; font-weight: 600; border-top: 1px solid #ebeef5; }
+.cell.family ol { font-weight: 400; }
+.cell.inherited ol { color: #c0c4cc; }
 .model-row { display: flex; align-items: center; gap: 4px; padding: 6px 16px 6px 12px; }
 .x { visibility: hidden; border: 0; background: none; color: #c0c4cc; cursor: pointer; font-size: 14px; padding: 0 2px; }
 .model-row:hover .x { visibility: visible; }
@@ -290,7 +309,9 @@ function ruleText(r: ComboRule) {
 .cell.absent { opacity: .45; }
 .cell ol { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; white-space: nowrap; }
 .plus { color: #c0c4cc; }
-.default { width: 190px; margin-top: 4px; }
+.default { font-size: 12px; color: #909399; cursor: pointer; }
+.default b { font-weight: 500; color: #409eff; }
+:global(.el-dropdown-menu__item.picked) { color: #409eff; }
 .editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
 .opts { display: grid; grid-template-columns: auto 14px max-content max-content max-content max-content; column-gap: 8px; }
