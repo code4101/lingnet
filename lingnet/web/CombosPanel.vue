@@ -23,7 +23,8 @@ async function load() {
 }
 onMounted(load)
 
-const harnesses = computed(() => view.value?.harnesses ?? [])
+// 本机没装的 harness 不显示
+const harnesses = computed(() => (view.value?.harnesses ?? []).filter(h => h.installed))
 const resources = computed(() => view.value?.resources ?? [])
 /** 模型家族：按名字前缀归，认不出的取第一段。 */
 const FAMILIES: [RegExp, string][] = [
@@ -200,9 +201,9 @@ function ruleText(r: ComboRule) {
           {{ c.span > 1 ? (c.group === 'api' ? '纯 API' : 'Agent') : '' }}
         </div>
         <div class="corner" />
-        <div v-for="h in harnesses" :key="h.id" class="col" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
+        <div v-for="h in harnesses" :key="h.id" class="col" :title="[h.path, h.protocols.map(p => PROTOCOL[p]).join(' / ')].filter(Boolean).join('\n')">
           <b>{{ h.label }}</b>
-          <span class="muted">{{ h.group === 'api' ? '脚本直接调' : h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+          <span class="muted">{{ h.group === 'api' ? '脚本直接调' : (h.version || '已装') }}</span>
           <el-dropdown v-if="servedBy(h).length" trigger="click" @command="(m: string) => makeDefault(m, h)">
             <span class="default" title="不指定模型时用这个">默认 <b>{{ view?.defaults[h.id] }}</b> ▾</span>
             <template #dropdown>

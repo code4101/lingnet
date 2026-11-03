@@ -22,7 +22,8 @@ class Installed(GenericPlatform):
 
 
 @pytest.fixture
-def combos(tmp_path):
+def combos(tmp_path, monkeypatch):
+    monkeypatch.setattr("lingnet.combos.account_logged_in", lambda hid: True)
     secrets = {r["id"]: {**r, "api_key": "sk-secret-" + r["id"]} for r in RESOURCES}
     shared = [{"id": "s1", "provider": "", "resource": "302ai", "harness": "codex", "model": "", "note": "测过不行"}]
     return Combos(tmp_path, Installed(), resources=lambda: RESOURCES, secret=secrets.__getitem__,
@@ -116,3 +117,15 @@ def test_launch_isolates_config(combos, tmp_path):
     command, env, channel = combos.launch("claude-opus-5-5", "claude-code", "account")
     assert command[1:3] == ["--model", "claude-opus-5-5"]
     assert "sk-secret" not in json.dumps(combos.view())
+
+
+def test_account_needs_login(combos, monkeypatch):
+    """官方账号渠道只在本机登录了才有：没登录就不列出、不能保存，已配的也不再用。"""
+    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account"]})
+    monkeypatch.setattr("lingnet.combos.account_logged_in", lambda hid: False)
+    combos._logins.clear()
+    assert status(combos.view(), "@Claude", "claude-code") == {"custom-hahamodel-claude": "ok"}
+    assert combos.view()["harnesses"][0]["account"] is None
+    with pytest.raises(LingnetError, match="没有登录"):
+        combos.set_route("claude-opus-5-5", {"claude-code": ["account"]})
+    assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")

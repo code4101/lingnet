@@ -4,7 +4,8 @@
 - 供应商、API 资源：全网共用，在资源宿主（CodeYun 的 AI 配置）统一管理，本机只读元数据，Key 只在启动那一刻取。
 - harness：每台设备自己装的不一样，本机探测。
 - 黑名单：资源宿主上的那份全网共用，各设备另可加本机的。规则里留空的字段匹配任意值。
-- 搭配：本机保存的“模型 × harness → 按顺序排的资源”，格子留空就是这台设备不提供；每个 harness 选一个模型作默认。
+- 搭配：本机保存的“模型 × harness → 按顺序排的资源”，默认按家族（@Claude、@DeepSeek……）配，具体模型行只在要单配时加，
+  空着的格子沿用家族；格子留空就是这台设备不提供；每个 harness 选一个模型作默认。“纯 API”列不经 agent，供脚本直接调。
   启动时用排第一的资源、生成独立配置目录，不碰日常 ~/.claude、~/.codex，所以官方 GUI 照常用自己的登录，两边可以同时跑。
 """
 
@@ -30,7 +31,8 @@ from lingnet.platform import Platform
 PROTOCOL_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini"}
 
 #: 已知 harness：能说的协议按优先顺序排。
-#: account：harness 自带的官方账号登录（订阅额度）也是一个渠道，按模型名通配判断它给不给这个模型。
+#: account：harness 自带的官方账号登录（订阅额度）也是一个渠道，按模型名通配判断它给不给这个模型；
+#: 只有本机真登录了（见 account_logged_in）才算有这个渠道。
 API = "api"
 HARNESSES: dict[str, dict[str, Any]] = {
     "claude-code": {"label": "Claude Code", "executable": "claude", "protocols": ["anthropic"],
@@ -38,8 +40,7 @@ HARNESSES: dict[str, dict[str, Any]] = {
     "codex": {"label": "Codex", "executable": "codex", "protocols": ["openai"],
               "account": {"label": "ChatGPT 账号", "models": ["gpt-*", "codex-*"]}},
     "opencode": {"label": "OpenCode", "executable": "opencode", "protocols": ["anthropic", "openai", "gemini"]},
-    "gemini-cli": {"label": "Gemini CLI", "executable": "gemini", "protocols": ["gemini"],
-                   "account": {"label": "Google 账号", "models": ["gemini-*"]}},
+    "dsh": {"label": "DeepSeek Harness", "executable": "dsh", "protocols": ["openai"]},
     # 纯 API：不经 agent，脚本直接按协议调接口；combo run 把地址、Key、模型放进环境变量交给后面的命令
     API: {"label": "纯 API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
@@ -120,6 +121,32 @@ def _version(executable: str) -> str:
     return match.group(0) if match else ""
 
 
+def account_logged_in(hid: str) -> bool:
+    """本机这个 harness 有没有登录官方账号：只看登录凭据在不在，不读内容里的令牌。
+    API Key 方式（Codex auth.json 里只有 OPENAI_API_KEY）不算账号。"""
+    home = Path.home()
+    if hid == "claude-code":
+        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or (home / ".claude" / ".credentials.json").is_file():
+            return True
+        if sys.platform == "darwin":
+            try:
+                return subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials"],
+                                      capture_output=True, timeout=5).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        return False
+    if hid == "codex":
+        path = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "auth.json"
+        try:
+            auth = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return bool(auth.get("tokens")) and auth.get("auth_mode") != "apikey"
+    if hid == "gemini-cli":
+        return (home / ".gemini" / "oauth_creds.json").is_file()
+    return False
+
+
 def rule_matches(rule: dict[str, Any], provider: str, resource: str, harness: str, model: str = "") -> bool:
     return all([
         not rule.get("provider") or rule["provider"] == provider,
@@ -143,6 +170,7 @@ class Combos:
         self.source_label = source_label
         self._lock = threading.Lock()
         self._versions: dict[str, tuple[float, str]] = {}
+        self._logins: dict[str, tuple[float, bool]] = {}
 
     # ---------- 存储 ----------
 
@@ -191,7 +219,14 @@ class Combos:
                     cached = (time.time(), _version(path))
                     self._versions[path] = cached
                 version = cached[1]
-            rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"], "account": spec.get("account"),
+            account = None
+            if path and spec.get("account"):
+                login = self._logins.get(hid)
+                if not login or time.time() - login[0] > 60:
+                    login = (time.time(), account_logged_in(hid))
+                    self._logins[hid] = login
+                account = spec["account"] if login[1] else None
+            rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"], "account": account,
                          "installed": bool(path), "path": path, "version": version, "group": "agent"})
         return rows
 
@@ -313,6 +348,8 @@ class Combos:
             ids = list(dict.fromkeys(ids))
             for rid in ids:
                 if rid == ACCOUNT:
+                    if not by_h[hid]["account"]:
+                        raise LingnetError(f"本机 {by_h[hid]['label']} 没有登录官方账号")
                     if not any(self.account_serves(by_h[hid], m) for m in (members if family else [model])):
                         raise LingnetError(f"{by_h[hid]['label']} 自带账号不提供 {model}")
                     continue
@@ -402,8 +439,8 @@ class Combos:
                 resources: list[dict[str, Any]]) -> list[str]:
         """这格实际能用的渠道：自己配的照用；沿用家族的只留提供这个模型的。"""
         cell, inherited = effective_cell(routes, model, harness["id"])
-        if not inherited:
-            return cell
+        if not inherited:  # 自己配的照用，只是账号退出登录后不再用它
+            return [c for c in cell if c != ACCOUNT or self.account_serves(harness, model)]
         served = {r["id"] for r in resources if model in r["models"]}
         return [c for c in cell if (c == ACCOUNT and self.account_serves(harness, model)) or c in served]
 
@@ -442,6 +479,8 @@ class Combos:
         if not harness["installed"]:
             raise LingnetError(f"本机没装 {harness['label']}")
         if rid == ACCOUNT:
+            if not harness["account"]:
+                raise LingnetError(f"本机 {harness['label']} 没有登录官方账号")
             # 自带账号：就用日常配置目录里的官方登录，只指定模型
             flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"],
                     "gemini-cli": ["--model", model]}.get(hid, [])
@@ -545,8 +584,9 @@ def _api_request(protocol: str, base: str, key: str, model: str, prompt: str, ti
     if protocol == "anthropic":
         return "".join(b.get("text", "") for b in data.get("content", []))
     if protocol == "gemini":
-        return "".join(p.get("text", "") for c in data.get("candidates", []) for p in c["content"].get("parts", []))
-    return data["choices"][0]["message"].get("content") or ""
+        return "".join(p.get("text", "") for c in data.get("candidates") or [] for p in (c.get("content") or {}).get("parts", []))
+    choices = data.get("choices") or [{}]
+    return (choices[0].get("message") or {}).get("content") or ""
 
 
 def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) -> Combos:
