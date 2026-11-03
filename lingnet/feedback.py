@@ -87,6 +87,24 @@ JSON_FIELDS = ("categories", "snapshot", "derived")
 #: 评论的分类标签默认值；用户可以改写成任意标签
 DEFAULT_TAG = "评论"
 TAG_LIMIT = 40
+#: 一条评论可打多个标签，用逗号（中英文）或顿号隔开；存成英文逗号连接
+_TAG_SPLIT = re.compile(r"[,，、]")
+#: SQL 里把标签列规整成 ",a,b," 的样子，便于按单个标签匹配（兼容旧数据里的中文逗号、顿号）
+_TAG_SQL = "(',' || REPLACE(REPLACE(REPLACE(tag, '，', ','), '、', ','), ' ', '') || ',') LIKE ?"
+
+
+def split_tags(tag: str) -> list[str]:
+    """标签文字拆成单个标签，去空、去重、保持顺序。"""
+    return list(dict.fromkeys(t.strip() for t in _TAG_SPLIT.split(tag or "") if t.strip()))
+
+
+def _count_tags(rows: list[tuple[str]]) -> list[tuple[str, int]]:
+    """各单个标签被多少条评论用到（一条多标签的评论每个标签各算一次，合计可能超过评论数）。"""
+    counts: dict[str, int] = {}
+    for (tag,) in rows:
+        for one in split_tags(tag):
+            counts[one] = counts.get(one, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 ID_PATTERN = re.compile(r"[\w-]{1,80}")
 MID_PATTERN = re.compile(r"[\w-]{1,120}(#\d{1,4})?")
 
@@ -322,7 +340,7 @@ class Feedback:
         existing = self.get(feedback_id) if feedback_id else None
         if existing and (existing["ai"], existing["session_id"], existing["message_id"]) != (ai, session_id, message_id):
             raise LingnetError("这条反馈不属于这条消息")
-        tag = ((tag if tag is not None else (existing or {}).get("tag")) or "").strip()[:TAG_LIMIT]
+        tag = ",".join(split_tags((tag if tag is not None else (existing or {}).get("tag")) or ""))[:TAG_LIMIT]
         tag = (tag or DEFAULT_TAG) if remark else ""
         if empty:
             if existing:
@@ -379,16 +397,19 @@ class Feedback:
     def tags(self) -> list[str]:
         """用过的评论标签，按使用次数从多到少；默认标签总在里面。"""
         with self._connect() as db:
-            rows = db.execute("SELECT tag FROM feedback WHERE tag != '' GROUP BY tag ORDER BY COUNT(*) DESC, tag").fetchall()
-        return list(dict.fromkeys([*(row[0] for row in rows), DEFAULT_TAG]))
+            rows = db.execute("SELECT tag FROM feedback WHERE tag != ''").fetchall()
+        return list(dict.fromkeys([*(t for t, _ in _count_tags(rows)), DEFAULT_TAG]))
 
     def query(self, ai: str = "", session_id: str = "", category: str = "", rating: str = "", role: str = "",
               q: str = "", tag: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
         where, args = [], []
-        for column, value in (("ai", ai), ("session_id", session_id), ("rating", rating), ("role", role), ("tag", tag)):
+        for column, value in (("ai", ai), ("session_id", session_id), ("rating", rating), ("role", role)):
             if value:
                 where.append(f"{column} = ?")
                 args.append(value)
+        if tag:  # 按单个标签筛：多标签的评论只要含这个标签就算
+            where.append(_TAG_SQL)
+            args.append(f"%,{tag.strip()},%")
         if category:
             where.append("EXISTS (SELECT 1 FROM json_each(categories) WHERE value = ?)")
             args.append(category)
@@ -489,10 +510,13 @@ class Feedback:
         parts, args = [], []
         if kind in ("", "comment"):
             where, a = ["1"], []
-            for column, value in (("ai", ai), ("role", role), ("tag", tag)):
+            for column, value in (("ai", ai), ("role", role)):
                 if value:
                     where.append(f"{column} = ?")
                     a.append(value)
+            if tag:
+                where.append(_TAG_SQL)
+                a.append(f"%,{tag.strip()},%")
             if category:
                 where.append("EXISTS (SELECT 1 FROM json_each(categories) WHERE value = ?)")
                 a.append(category)
@@ -532,11 +556,11 @@ class Feedback:
         return {"total": total, "items": items}
 
     def counts(self) -> dict[str, Any]:
-        """页签左栏的计数：收藏数、评论数、各评论标签的条数（按次数排）。"""
+        """页签左栏的计数：收藏数、评论数、各单个评论标签的条数（按次数排；多标签的评论每个标签各算一次）。"""
         with self._connect() as db:
             favorites = db.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
             comments = db.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]
-            tags = db.execute("SELECT tag, COUNT(*) FROM feedback WHERE tag != '' GROUP BY tag ORDER BY COUNT(*) DESC, tag").fetchall()
+            tags = _count_tags(db.execute("SELECT tag FROM feedback WHERE tag != ''").fetchall())
         return {"favorite": favorites, "comment": comments, "tags": [{"tag": t, "count": n} for t, n in tags]}
 
 

@@ -296,3 +296,15 @@ def test_old_answer_favorites_move_to_prompt(store, tmp_path):
     items = again.collection(kind="favorite")["items"]
     assert [(i["message_id"], i["role"]) for i in items] == [("u2#0", "user"), ("u1", "user")]
     assert items[0]["snapshot"]["answer"] == "已精简" and items[0]["snapshot"]["answer_mid"] == "a4"
+
+
+def test_multiple_tags_counted_and_filtered_one_by_one(store):
+    # 逗号隔开是多个标签：各标签分别计数（合计可超过评论数），按任一标签都能筛到
+    first = store.save("claude-code", CLAUDE_SID, "a3", remark="新点子", tag="创新， 设计,创新")
+    assert first["tag"] == "创新,设计"
+    store.save("claude-code", CLAUDE_SID, "a4", remark="版面乱", tag="设计")
+    counts = store.counts()
+    assert counts["comment"] == 2 and counts["tags"] == [{"tag": "设计", "count": 2}, {"tag": "创新", "count": 1}]
+    assert store.query(tag="创新")["total"] == 1 and store.query(tag="设计")["total"] == 2
+    assert store.collection(tag="设计")["total"] == 2 and store.query(tag="创")["total"] == 0
+    assert store.tags() == ["设计", "创新", "评论"]

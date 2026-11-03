@@ -24,10 +24,15 @@ const saving = ref(false), draft = ref(''), tag = ref(DEFAULT_TAG)
 /** 标签候选：用过的标签按次数从多到少，打开编辑时取一次。可以下拉选，也可以直接输入新标签。
  *  框里的字只匹配到它自己（如已填好的「前端」）或什么都没匹配到时，列出全部，免得下拉只剩一项。 */
 const tagOptions = ref<string[]>([DEFAULT_TAG])
+// 多个标签用逗号隔开：联想只针对最后一段，选中后接在前面已输入的标签后面
 function suggestTags(query: string, done: (items: { value: string }[]) => void) {
-  const q = query.trim()
-  const hits = tagOptions.value.filter(t => !q || t.includes(q))
-  done((hits.length > 1 || (hits.length === 1 && hits[0] !== q) ? hits : tagOptions.value).map(value => ({ value })))
+  const cut = Math.max(query.lastIndexOf(','), query.lastIndexOf('，'), query.lastIndexOf('、'))
+  const prefix = cut >= 0 ? query.slice(0, cut + 1) : ''
+  const q = query.slice(cut + 1).trim()
+  const used = new Set(prefix.split(/[,，、]/).map(t => t.trim()).filter(Boolean))
+  const pool = tagOptions.value.filter(t => !used.has(t))
+  const hits = pool.filter(t => !q || t.includes(q))
+  done((hits.length > 1 || (hits.length === 1 && hits[0] !== q) ? hits : pool).map(t => ({ value: prefix + t })))
 }
 const labels = computed(() => new Map(feedback.categories.value.map(c => [c.key, c.label])))
 /** 一条反馈收起时的一行字：评论正文；没有正文的旧记录显示当时的类别和说明。 */
@@ -80,7 +85,7 @@ function onKey(event: KeyboardEvent) {
     <div v-if="editing" class="remark">
       <div class="tag-input"><el-autocomplete
         v-model="tag" size="small" :fetch-suggestions="suggestTags" :trigger-on-focus="true"
-        placeholder="标签" maxlength="40" title="分类标签：下拉选用过的（按次数排），也可以直接输入新的" @keydown.esc="editing = ''"
+        placeholder="标签" maxlength="40" title="分类标签：下拉选用过的（按次数排），也可以直接输入新的；多个标签用逗号隔开" @keydown.esc="editing = ''"
       ><template #suffix><span class="caret">⌄</span></template></el-autocomplete></div>
       <el-input
         v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" placeholder="评论（⌘/Ctrl+Enter 保存）"
