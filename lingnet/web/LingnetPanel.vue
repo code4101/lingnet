@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, provide, ref, type PropType } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, type PropType } from 'vue'
 
 import { API_KEY, createApi, type HttpClient } from './api'
 import CodeSyncButton from './CodeSyncButton.vue'
-import FeedbackPanel from './FeedbackPanel.vue'
+import CollectionPanel from './CollectionPanel.vue'
 import MemoryPanel from './MemoryPanel.vue'
 import NodePanel from './NodePanel.vue'
 import SkillsPanel from './SkillsPanel.vue'
@@ -23,16 +23,16 @@ const props = defineProps({
 })
 const api = createApi(props)
 provide(API_KEY, api)
-type Tab = 'sessions' | 'skills' | 'memory' | 'feedback' | 'node'
+type Tab = 'sessions' | 'collection' | 'skills' | 'memory' | 'node'
 /** 三组：会话（本机 AI 与设备间消息）、调教本机 AI、本机与其他设备的设置。 */
 const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
     { key: 'sessions', label: '会话', hint: '本机 Claude Code / Codex 会话：网页、终端、自动、历史四组' },
+    { key: 'collection', label: '评论收藏', hint: '会话里收藏的消息和写的评论，可检索' },
   ],
   [
     { key: 'skills', label: '技能', hint: '本机 AI 装的 skill，可开关、查看、编辑' },
     { key: 'memory', label: '记忆', hint: '本机 AI 的记忆和常驻指令' },
-    { key: 'feedback', label: '反馈', hint: '对 AI 消息写的评论' },
   ],
   [
     { key: 'node', label: '设备设置', hint: '本机地址、令牌、AI，以及连上的其他设备' },
@@ -42,9 +42,10 @@ const KEYS = new Set<string>(GROUPS.value.flat().map(t => t.key))
 const TAB_KEY = 'lingnet:tab'
 /** 当前页签记在地址的 #，可收藏、可新标签打开；没有时用上次看的。 */
 function readTab(): Tab {
-  // #sessions/<ai>/<id> 带着选中的会话；旧地址 #chat、#terminal、#collab、#messages 落到「会话」。
+  // #sessions/<ai>/<id> 带着选中的会话；旧地址 #chat、#terminal、#collab、#messages 落到「会话」，#feedback 落到「评论收藏」。
   const hash = window.location.hash.slice(1).split('/')[0]!
   if (['chat', 'terminal', 'collab', 'messages'].includes(hash)) return 'sessions'
+  if (hash === 'feedback') return 'collection'
   if (KEYS.has(hash)) return hash as Tab
   try { const saved = localStorage.getItem(TAB_KEY); if (saved && KEYS.has(saved)) return saved as Tab } catch { /* 隐私模式 */ }
   return 'sessions'
@@ -52,6 +53,15 @@ function readTab(): Tab {
 const helpOpen = ref(false)
 const tab = ref<Tab>(readTab())
 const visited = ref(new Set<Tab>([tab.value]))
+/** 页内链接改了地址的 #（如评论收藏里的「打开会话」）时跟着切页签 */
+function onHash() {
+  const next = readTab()
+  if (next === tab.value) return
+  tab.value = next
+  visited.value.add(next)
+}
+onMounted(() => window.addEventListener('hashchange', onHash))
+onBeforeUnmount(() => window.removeEventListener('hashchange', onHash))
 
 function select(next: Tab) {
   tab.value = next
@@ -92,7 +102,7 @@ function onTab(event: MouseEvent, next: Tab) {
       <SessionsPanel v-if="visited.has('sessions')" v-show="tab === 'sessions'" />
       <SkillsPanel v-if="visited.has('skills')" v-show="tab === 'skills'" />
       <MemoryPanel v-if="visited.has('memory')" v-show="tab === 'memory'" />
-      <FeedbackPanel v-if="visited.has('feedback')" v-show="tab === 'feedback'" />
+      <CollectionPanel v-if="visited.has('collection')" v-show="tab === 'collection'" />
       <div v-show="tab === 'node'" class="scroll">
         <NodePanel />
       </div>

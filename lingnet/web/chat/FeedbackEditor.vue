@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import { errorMessage, type FeedbackInput } from '../api'
 import { useCategories } from './feedback'
 
-/** 反馈的类别、评论、期望做法；消息下的评论框和反馈页共用。都不必填。 */
+/** 反馈的类别、评论、期望做法；消息下的评论框和评论收藏页共用。都不必填。 */
 const draft = defineModel<FeedbackInput>({ required: true })
 defineProps<{ saving?: boolean }>()
 const emit = defineEmits<{ save: []; close: [] }>()

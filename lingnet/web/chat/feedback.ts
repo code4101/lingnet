@@ -94,7 +94,7 @@ export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string |
 
 export const useFeedback = () => inject(FEEDBACK_KEY, null)
 
-/** 共享的类别词表（反馈页改了类别后直接写回）。 */
+/** 共享的类别词表（评论收藏页改了类别后直接写回）。 */
 export function useCategories() {
   const api = useApi()
   categoriesLoad ??= api.feedbackCategories().then(list => { sharedCategories.value = list })

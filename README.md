@@ -112,10 +112,13 @@ server: { fs: { allow: ['..', '<灵网仓库>/lingnet/web'] } },
 - 附件：页面上可直接粘贴、拖入或点“＋”选择图片与文件，先上传到 `<数据目录>/lingnet/uploads/`。图片直接交给 AI（Claude Code 为图片块，Codex 为 `--image`），其他文件在消息末尾列出本机路径由 AI 自行读取；发送时只接受上传目录内的文件。
 - 两种 AI 都挂灵网 MCP 工具并默认放行（Claude Code 用 `--allowedTools mcp__lingnet`，Codex 用 `default_tools_approval_mode = "approve"`）。
 
-## 人工反馈
+## 评论与收藏
 
 本机对话（Claude Code、Codex）和 CC 终端里，用户消息与一轮的最终回答下悬停出现「点评」：一个文本框写一段话，不分好坏（`remark` 字段），
-先只存原文、以后再定归类；清空保存即删除。早先的赞踩、类别（`rating`、`categories`、`comment`、`expected`）照旧保存，「反馈」页可查可改。「反馈」页签按类别、评价、AI、消息类型检索，可改、删、导出 JSONL；类别右键改名或停用。
+先只存原文、以后再定归类；清空保存即删除。早先的赞踩、类别（`rating`、`categories`、`comment`、`expected`）照旧保存，仍可在「评论收藏」页查看、修改。
+消息下的 ☆ 收藏这条消息（`favorites` 表，同样存证据快照，一条消息收藏一次）。
+「评论收藏」页签把评论和收藏按时间倒序列在一起，左栏按收藏、评论、评论标签筛，可按 AI、消息方、关键词（评论和消息原文）检索，
+点「打开会话」回到原会话；评论可改、删、导出 JSONL（`/collection`、`/favorites` 接口）。
 
 - 身份：`(ai, session_id, message_id)`，message_id 取自 AI 自己的会话记录（Claude Code 记录 uuid，Codex item id；同一记录的第 n 块加 `#n`），
   历史条目以 `mid` 字段带给页面，刷新、分页、流式结束后都不变；实时输出的条目在运行结束后按历史补上 id（正文对不上就不补）。

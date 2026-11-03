@@ -95,7 +95,7 @@ async function exportAll() {
         <span class="cat-label">收藏</span><span class="count">{{ counts.favorite || '' }}</span>
       </button>
       <button class="cat" :class="{ active: side === 'comment' }" @click="pick('comment')">
-        <span class="cat-label">评论</span><span class="count">{{ counts.comment || '' }}</span>
+        <span class="cat-label">全部评论</span><span class="count">{{ counts.comment || '' }}</span>
       </button>
       <button
         v-for="t in counts.tags" :key="t.tag" class="cat sub" :class="{ active: side === `tag:${t.tag}` }"

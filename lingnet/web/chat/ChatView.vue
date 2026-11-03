@@ -20,6 +20,7 @@ import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './tra
 import { provideFeedback } from './feedback'
 import { formatChineseCompactNumber } from '../numberFormat'
 import { currentStep, formatElapsed } from './progress'
+import { ComposerDraft } from './composerDraft'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
@@ -272,6 +273,7 @@ async function loadEarlier() {
 }
 
 function detach() {
+  awaitingInput.value = null
   queued.value = []
   queuePaused.value = false
   controller?.abort()
@@ -286,10 +288,15 @@ function onEvent(event: RunEvent) {
   switch (event.type) {
     case 'session':
       if (sessionId.value !== event.session_id) {
+        savedDraft.move(ai, event.session_id)
         sessionId.value = event.session_id
         emit('session', event.session_id)
       }
       if (run.value) run.value.session_id = event.session_id
+      if (awaitingInput.value) {
+        acknowledgeInput(awaitingInput.value.snapshot, awaitingInput.value.ready)
+        awaitingInput.value = null
+      }
       break
     case 'delta': {
       if (!event.text) break
@@ -351,6 +358,9 @@ function onEvent(event: RunEvent) {
     case 'done':
       // settled 之后同一条事件流还会来 suggestion 和 done，done 时不再重复收尾
       if (event.type === 'done' && !run.value) break
+      // SDK 尚未给新会话分配 ID 就失败：原文进队列，标成未能发送。
+      if (awaitingInput.value) failInput(awaitingInput.value.snapshot, awaitingInput.value.text, awaitingInput.value.ready)
+      awaitingInput.value = null
       run.value = null
       settleLive()
       permissions.value = []
@@ -384,6 +394,7 @@ function attach(summary: RunSummary, after: number) {
   permissions.value = [...summary.pending_permissions]
   api.streamRun(ai, summary.run_id, after, onEvent, current.signal).catch(error => {
     if (controller !== current) return
+    awaitingInput.value = null
     run.value = null
     // 404：服务重启后这一轮已不在（嵌入 CodeYun 时随宿主重启）；会话记录还在，接着发消息就能续上。
     const lost = errorMessage(error) === 'HTTP 404'
@@ -399,7 +410,8 @@ async function openSession(id: string | null) {
   suggestion.value = ''
   items.value = []
   historyStart.value = 0
-  if (!id) return
+  await restoreDraft(id)
+  if (sessionId.value !== id || !id) return
   loadingHistory.value = true
   void loadGoal(id)
   try {
@@ -479,7 +491,37 @@ const queuePaused = ref(false)
 let stopping = false
 const canSteer = computed(() => !!props.info.steerable && !!run.value)
 const draft = ref(false)
-function onDraftChange() { draft.value = !!sender.value?.getModelValue().text.trim() }
+const savedDraft = new ComposerDraft({
+  getItem: key => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: key => localStorage.removeItem(key),
+})
+const awaitingInput = shallowRef<{ snapshot: ReturnType<ComposerDraft['snapshot']>; text: string; ready: Pending[] } | null>(null)
+let restoringDraft = false
+function onDraftChange() {
+  if (restoringDraft) return
+  const text = sender.value?.getModelValue().text ?? ''
+  draft.value = !!text.trim()
+  savedDraft.update(text)
+}
+async function restoreDraft(id: string | null) {
+  const text = savedDraft.activate(ai, id)
+  const snapshot = savedDraft.snapshot()
+  restoringDraft = true
+  draft.value = !!text.trim()
+  try {
+    await nextTick()
+    if (!savedDraft.isCurrent(snapshot)) return
+    const editor = sender.value?.getSender()
+    if (!editor) return
+    await editor.reset()
+    if (savedDraft.isCurrent(snapshot) && text) {
+      await editor.setChatNode(text.split('\n').map(line => [{ type: 'Write' as const, text: line }]))
+    }
+  } finally {
+    if (savedDraft.isCurrent(snapshot)) restoringDraft = false
+  }
+}
 
 /** 输入框里的文字和已上传附件；附件还在上传或有失败的不收。 */
 function takeInput() {
@@ -493,14 +535,17 @@ function takeInput() {
 function clearInput() {
   sender.value?.clear()
   draft.value = false
+  savedDraft.update('')
   pending.value = []
 }
 
 async function submit() {
+  // 请求在途时输入框还保留原文，重复点击不能把同一份文字再排队、再清空。
+  if (starting.value || awaitingInput.value || restoringDraft || loadingHistory.value) return
   const input = takeInput()
   if (!input) return
   // 队列暂停时（手动停止过）新发的消息直接发，不排在暂停的队列后面
-  if (run.value || starting.value || (queued.value.length && !queuePaused.value)) {
+  if (run.value || starting.value || (queued.value.some(q => !q.state) && !queuePaused.value)) {
     queued.value.push({ key: nextKey(), ...input })
     clearInput()
     void flushQueued()
@@ -511,6 +556,7 @@ async function submit() {
 
 /** ⌘/Ctrl+回车：运行中直接引导，不进队列；这一轮已在收尾就排进队列。 */
 async function steerInput() {
+  if (starting.value || awaitingInput.value || restoringDraft || loadingHistory.value) return
   const input = takeInput()
   if (!input) return
   clearInput()
@@ -528,48 +574,77 @@ function onComposerKeydown(event: KeyboardEvent) {
   acceptSuggestion(event)
 }
 
-/** 开始新的一轮；发出去的消息显示在列表里。fromInput：直接从输入框发的，发出后清空输入框。 */
+/** 开始新的一轮；fromInput：确认接收后，仅清理提交时的那一版草稿。 */
 async function send(text: string, ready: Pending[], fromInput = false) {
+  onDraftChange()
+  const snapshot = savedDraft.snapshot()
+  const newSession = !sessionId.value
   starting.value = true
   suggestion.value = ''
   try {
     const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
       model.value, effort.value, runCwd())
-    echoSent(text, ready, fromInput)
+    if (!savedDraft.isCurrent(snapshot)) return true
+    // 新会话的 HTTP 成功只代表任务已排上；SDK 初始化失败时仍要保留原文。
+    echoSent(text, ready)
+    if (fromInput) {
+      if (newSession) awaitingInput.value = { snapshot, text, ready }
+      else acknowledgeInput(snapshot, ready)
+    }
     attach(summary, 0)
     emit('changed')
     return true
   } catch (error) {
     ElMessage.error(errorMessage(error))
+    if (fromInput) failInput(snapshot, text, ready)
     return false
   } finally {
     starting.value = false
   }
 }
 
-/** 发出的消息显示在列表里；从输入框发的同时清空输入框和待发附件（排队里发出的不动正在写的草稿）。steered：引导进当前这一轮的。 */
-function echoSent(text: string, ready: Pending[], fromInput = false, steered = false) {
+/** 从输入框发的消息没发出去：原文连同附件挪进队列，标成未能发送，等手动改完重新发送。 */
+function failInput(snapshot: ReturnType<ComposerDraft['snapshot']>, text: string, ready: Pending[]) {
+  // 已切到别的会话：原文还留在原会话的草稿里，不塞进这个会话的队列
+  if (!savedDraft.isCurrent(snapshot)) return
+  queuePaused.value = true
+  queued.value.push({ key: nextKey(), text, ready, state: 'failed' })
+  acknowledgeInput(snapshot, ready)
+}
+
+/** 只确认此次发送的草稿与附件，不覆盖等待期间新写的内容。 */
+function acknowledgeInput(snapshot: ReturnType<ComposerDraft['snapshot']>, ready: Pending[]) {
+  onDraftChange()
+  if (savedDraft.acknowledge(snapshot)) {
+    sender.value?.clear()
+    draft.value = false
+  }
+  pending.value = pending.value.filter(p => !ready.includes(p))
+}
+
+/** 发出的消息显示在列表里；steered 表示引导进当前这一轮。 */
+function echoSent(text: string, ready: Pending[], steered = false) {
   lastActivity = Date.now()
   const images = ready.flatMap(p => p.kind === 'image' && p.preview ? [p.preview] : [])
   const files = ready.flatMap(p => p.kind === 'file' && p.uploaded ? [{ path: p.uploaded.path, name: p.uploaded.name, size: p.uploaded.size }] : [])
   if (text || files.length || images.length) {
     items.value.push({ key: nextKey(), kind: 'user', text, ts: lastActivity, images, files, steered })
   }
-  if (fromInput) {
-    sender.value?.clear()
-    draft.value = false
-    // 预览图已交给消息列表显示，这里只清空待发列表，不回收 URL。
-    pending.value = []
-  }
   void scrollToBottom(true)
 }
 
 /** 这一轮结束（或没在运行）：发出队列第 1 条，其余继续排着，等下一轮结束再发。队列暂停时不发。 */
 async function flushQueued() {
-  const first = queued.value[0]
+  const first = queued.value.find(q => !q.state)
   if (!first || run.value || starting.value || queuePaused.value) return
-  queued.value = queued.value.slice(1)
-  if (!await send(first.text, first.ready)) queued.value = [{ ...first, state: 'failed' }, ...queued.value]
+  first.state = 'sending'
+  if (await send(first.text, first.ready)) {
+    queued.value = queued.value.filter(q => q !== first)
+    return
+  }
+  // 没发出去：留在原位标成未能发送，不再自动重发；后面待发的接着发
+  first.state = 'failed'
+  void flushQueued()
 }
 function resumeQueue() {
   queuePaused.value = false
@@ -579,10 +654,11 @@ function resumeQueue() {
 /** 引导：把排队的这条直接并入正在运行的这一轮；没在运行（如失败重试）就按顺序发出。 */
 async function steerQueued(item: Queued) {
   if (item.state === 'sending') return
-  if (!run.value) {
+  if (editingQueued.value === item.key) saveQueuedEdit(item)
+  // 没在运行（失败重发）、或不能引导的 AI 在运行：原位改回待发，按顺序发出
+  if (!run.value || !canSteer.value) {
     item.state = undefined
     queuePaused.value = false
-    queued.value = [item, ...queued.value.filter(q => q !== item)]
     void flushQueued()
     return
   }
@@ -595,11 +671,29 @@ async function steerQueued(item: Queued) {
       return
     }
     queued.value = queued.value.filter(q => q !== item)
-    echoSent(item.text, item.ready, false, true)
+    echoSent(item.text, item.ready, true)
   } catch (error) {
     item.state = 'failed'
     ElMessage.error(errorMessage(error))
   }
+}
+
+/** 未能发送的消息就地修改，原位不动，改完点重新发送。 */
+const editingQueued = ref('')
+const queuedDraft = ref('')
+function startQueuedEdit(item: Queued) {
+  editingQueued.value = item.key
+  queuedDraft.value = item.text
+}
+function saveQueuedEdit(item: Queued) {
+  if (editingQueued.value !== item.key) return
+  item.text = queuedDraft.value.trim()
+  editingQueued.value = ''
+}
+function onQueuedEditKey(event: KeyboardEvent, item: Queued) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); saveQueuedEdit(item) }
+  else if (event.key === 'Escape') { event.preventDefault(); editingQueued.value = '' }
 }
 
 /** 编辑：取回输入框（连同附件），改完再发就重新排到队尾。 */
@@ -762,13 +856,21 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
         <div v-if="queued.length" class="queue">
           <div v-if="queuePaused && !running" class="queue-paused">
-            <span>已停止这一轮，队列已暂停</span>
+            <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '已停止这一轮，队列已暂停' }}</span>
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
           <div class="queue-list">
-            <div v-for="item in queued" :key="item.key" class="queued" :class="item.state">
+            <div v-for="item in queued" :key="item.key" class="queued" :class="[item.state, { editing: editingQueued === item.key }]">
               <span class="queued-mark">↳</span>
-              <span class="queued-text" :title="item.text">{{ item.text || (item.ready.length ? '' : '（空）') }}</span>
+              <textarea
+                v-if="editingQueued === item.key" v-model="queuedDraft" class="queued-edit" rows="3"
+                :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
+                @keydown="onQueuedEditKey($event, item)" @blur="saveQueuedEdit(item)"
+              />
+              <span
+                v-else class="queued-text" :title="item.state === 'failed' ? '点击修改' : item.text"
+                @click="item.state === 'failed' && startQueuedEdit(item)"
+              >{{ item.text || (item.ready.length ? '' : '（空）') }}</span>
               <span v-if="item.ready.length" class="queued-files">
                 <template v-for="p in item.ready" :key="p.key">
                   <img v-if="p.preview" :src="p.preview" alt="" :title="p.name" />
@@ -778,7 +880,10 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
               <span v-if="item.state === 'sending'" class="queued-state">正在发送…</span>
               <span v-else-if="item.state === 'failed'" class="queued-state failed">未能发送</span>
               <span class="queued-tools">
-                <button class="queued-icon" title="编辑：取回输入框修改，再发重新排队" @click="editQueued(item)">
+                <button
+                  class="queued-icon" :title="item.state === 'failed' ? '就地修改，改完点重新发送' : '编辑：取回输入框修改，再发重新排队'"
+                  @click="item.state === 'failed' ? startQueuedEdit(item) : editQueued(item)"
+                >
                   <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" /></svg>
                 </button>
                 <button class="queued-icon" title="删除排队的消息" @click="removeQueued(item)">
@@ -800,7 +905,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
           </div>
         </div>
         <XSender
-          ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="false"
+          ref="sender" variant="updown" :submit-type="narrow ? 'shiftEnter' : 'enter'" :loading="starting || !!awaitingInput || (running && !draft && !pending.length)" :auto-focus="false"
           :placeholder="running ? (narrow ? '运行中发的消息会排队' : canSteer ? '运行中发的消息会排队；⌘ 回车直接引导进这一轮' : '运行中发的消息会排队，这一轮结束后自动发出') : suggestion && !narrow ? `${suggestion}（Tab 填入）` : narrow ? `给 ${info.label} 发消息` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
           @submit="submit" @cancel="stop" @change="onDraftChange" @paste-file="onPasteFile"
         >
@@ -922,6 +1027,9 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 .queue-resume:hover { background: #e5e6eb; }
 .queued { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; }
 .queued + .queued { border-top: 1px solid #f5f6f7; }
+.queued.editing { height: auto; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.queued.failed .queued-text { cursor: text; }
+.queued-edit { flex: 1; min-width: 0; resize: vertical; font: inherit; line-height: 1.5; padding: 3px 6px; border: 1px solid #409eff; border-radius: 4px; outline: none; }
 .queued:hover { background: #fafbfc; }
 .queued-mark { flex: none; color: #c0c4cc; }
 .queued-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
