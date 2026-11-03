@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
@@ -12,14 +12,14 @@ import {
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
+import StickyPrompt from './StickyPrompt.vue'
 import PermissionCard from './PermissionCard.vue'
 import ToolGroup from './ToolGroup.vue'
 import { adoptMessageIds } from './messageIds'
 import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './transcript'
 import { provideFeedback } from './feedback'
 import { formatChineseCompactNumber } from '../numberFormat'
-import { formatElapsed } from './progress'
-import { toolSummary, toolVerb } from './toolSummary'
+import { currentStep, formatElapsed } from './progress'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
@@ -99,7 +99,7 @@ async function fillSuggestion() {
   suggestion.value = ''
   await editor.reset()
   await editor.setChatNode(text.split('\n').map(line => [{ type: 'Write' as const, text: line }]))
-  editor.focus('end')
+  editor.focus('last')
   onDraftChange()
 }
 
@@ -229,16 +229,7 @@ watch(() => !!run.value, active => {
   now.value = Date.now()
   clock = window.setInterval(() => { now.value = Date.now() }, 1000)
 }, { immediate: true })
-const step = computed(() => {
-  const last = items.value[items.value.length - 1]
-  if (last?.kind === 'thinking' && last.live) return '思考中'
-  if (last?.kind === 'text' && last.live) return '回复中'
-  if (last?.kind === 'tool' && !last.result) {
-    const summary = toolSummary(last.name, last.input)
-    return `正在${toolVerb(last.name)}${summary ? ` ${summary.length > 40 ? `${summary.slice(0, 40)}…` : summary}` : ''}`
-  }
-  return '工作中'
-})
+const step = computed(() => currentStep(items.value) || '工作中')
 const progressLine = computed(() => {
   const started = run.value?.started_at
   const parts = [started ? formatElapsed((now.value - started) / 1000) : '',
@@ -282,6 +273,7 @@ async function loadEarlier() {
 
 function detach() {
   queued.value = []
+  queuePaused.value = false
   controller?.abort()
   controller = undefined
   run.value = null
@@ -359,6 +351,8 @@ function onEvent(event: RunEvent) {
       permissions.value = []
       emit('changed')
       void adoptIds(event.session_id || sessionId.value)
+      if (stopping && queued.value.length) queuePaused.value = true
+      stopping = false
       void flushQueued()
       break
   }
@@ -418,7 +412,8 @@ async function openSession(id: string | null) {
 
 // ---------- 附件：粘贴、拖入或选择文件，先上传，发送时随消息带上 ----------
 
-interface Pending { key: string; name: string; kind: 'image' | 'file'; preview?: string; uploaded?: Attachment; failed?: boolean }
+/** file：原文件，上传失败时点卡片重传用。 */
+interface Pending { key: string; name: string; kind: 'image' | 'file'; preview?: string; uploaded?: Attachment; failed?: boolean; file?: File }
 const pending = ref<Pending[]>([])
 const fileInput = ref<HTMLInputElement>()
 const dragging = ref(false)
@@ -428,18 +423,28 @@ const imageIndex = (item: Pending) => pending.value.filter(p => p.kind === 'imag
 async function addFiles(files: File[]) {
   const fresh = files.filter(f => f.size > 0).map(file => ({
     key: nextKey(), name: file.name || '粘贴的图片', kind: file.type.startsWith('image/') ? 'image' : 'file',
-    preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+    preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined, file,
   }) as Pending)
   if (!fresh.length) return
   pending.value.push(...fresh)
+  await upload(fresh)
+}
+
+async function upload(items: Pending[]) {
+  // 从数组里取响应式代理再改，界面才会更新。
+  const live = (item: Pending) => pending.value.find(p => p.key === item.key)
+  items.forEach(item => { const p = live(item); if (p) p.failed = false })
   try {
-    const saved = await api.uploadFiles(files.filter(f => f.size > 0))
-    // 从数组里取响应式代理再改，界面才会更新。
-    fresh.forEach((item, i) => { const live = pending.value.find(p => p.key === item.key); if (live) live.uploaded = saved[i] })
+    const saved = await api.uploadFiles(items.map(item => item.file!))
+    items.forEach((item, i) => { const p = live(item); if (p) p.uploaded = saved[i] })
   } catch (error) {
-    fresh.forEach(item => { const live = pending.value.find(p => p.key === item.key); if (live) live.failed = true })
-    ElMessage.error(errorMessage(error))
+    items.forEach(item => { const p = live(item); if (p) p.failed = true })
+    ElMessage.error(`${errorMessage(error)}，点附件重传`)
   }
+}
+/** 上传失败的附件点一下重传。 */
+function retryUpload(item: Pending) {
+  if (item.failed && item.file) void upload([item])
 }
 
 function removePending(item: Pending) {
@@ -458,27 +463,62 @@ function onDrop(event: DragEvent) {
   if (event.dataTransfer?.files.length) void addFiles(Array.from(event.dataTransfer.files))
 }
 
-/** 运行中发的消息一律先排队（显示在输入框上方，可编辑、删除）；这一轮结束后自动发出队列第 1 条。
- *  支持执行中追加的 AI（Claude Code）可以点「引导」把某条直接并入正在运行的这一轮。 */
-interface Queued { key: string; text: string; ready: Pending[] }
+/** 运行中发的消息一律先排队（显示在输入框顶上，可编辑、删除）；这一轮正常结束后自动发出队列第 1 条，
+ *  手动停止后队列暂停，点「继续」才往下发（同 Codex）。
+ *  支持执行中追加的 AI（Claude Code）可以点「引导」把某条直接并入正在运行的这一轮，输入框里 ⌘/Ctrl+回车 直接引导。 */
+interface Queued { key: string; text: string; ready: Pending[]; state?: 'sending' | 'failed' }
 const queued = ref<Queued[]>([])
+const queuePaused = ref(false)
+let stopping = false
+const canSteer = computed(() => !!props.info.steerable && !!run.value)
 const draft = ref(false)
 function onDraftChange() { draft.value = !!sender.value?.getModelValue().text.trim() }
 
-async function submit() {
+/** 输入框里的文字和已上传附件；附件还在上传或有失败的不收。 */
+function takeInput() {
   const text = sender.value?.getModelValue().text.trim() ?? ''
-  if (uploading.value) { ElMessage.warning('附件还在上传'); return }
+  if (uploading.value) { ElMessage.warning('附件还在上传'); return null }
+  if (pending.value.some(p => p.failed)) { ElMessage.warning('有附件上传失败：点它重传，或移除后再发'); return null }
   const ready = pending.value.filter(p => p.uploaded)
-  if (!text && !ready.length) return
-  if (run.value || starting.value || queued.value.length) {
-    queued.value.push({ key: nextKey(), text, ready })
-    sender.value?.clear()
-    draft.value = false
-    pending.value = []
+  if (!text && !ready.length) return null
+  return { text, ready }
+}
+function clearInput() {
+  sender.value?.clear()
+  draft.value = false
+  pending.value = []
+}
+
+async function submit() {
+  const input = takeInput()
+  if (!input) return
+  // 队列暂停时（手动停止过）新发的消息直接发，不排在暂停的队列后面
+  if (run.value || starting.value || (queued.value.length && !queuePaused.value)) {
+    queued.value.push({ key: nextKey(), ...input })
+    clearInput()
     void flushQueued()
     return
   }
-  await send(text, ready, true)
+  await send(input.text, input.ready, true)
+}
+
+/** ⌘/Ctrl+回车：运行中直接引导，不进队列；这一轮已在收尾就排进队列。 */
+async function steerInput() {
+  const input = takeInput()
+  if (!input) return
+  clearInput()
+  queued.value.push({ key: nextKey(), ...input })
+  // 取回队列里的响应式对象（原对象与之不相等，后面按引用移出队列会失败）
+  await steerQueued(queued.value[queued.value.length - 1]!)
+}
+function onComposerKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && canSteer.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    void steerInput()
+    return
+  }
+  acceptSuggestion(event)
 }
 
 /** 开始新的一轮；发出去的消息显示在列表里。fromInput：直接从输入框发的，发出后清空输入框。 */
@@ -500,13 +540,13 @@ async function send(text: string, ready: Pending[], fromInput = false) {
   }
 }
 
-/** 发出的消息显示在列表里；从输入框发的同时清空输入框和待发附件（排队里发出的不动正在写的草稿）。 */
-function echoSent(text: string, ready: Pending[], fromInput = false) {
+/** 发出的消息显示在列表里；从输入框发的同时清空输入框和待发附件（排队里发出的不动正在写的草稿）。steered：引导进当前这一轮的。 */
+function echoSent(text: string, ready: Pending[], fromInput = false, steered = false) {
   lastActivity = Date.now()
   const images = ready.flatMap(p => p.kind === 'image' && p.preview ? [p.preview] : [])
   const files = ready.flatMap(p => p.kind === 'file' && p.uploaded ? [{ path: p.uploaded.path, name: p.uploaded.name, size: p.uploaded.size }] : [])
   if (text || files.length || images.length) {
-    items.value.push({ key: nextKey(), kind: 'user', text, ts: lastActivity, images, files })
+    items.value.push({ key: nextKey(), kind: 'user', text, ts: lastActivity, images, files, steered })
   }
   if (fromInput) {
     sender.value?.clear()
@@ -517,23 +557,42 @@ function echoSent(text: string, ready: Pending[], fromInput = false) {
   void scrollToBottom(true)
 }
 
-/** 这一轮结束（或没在运行）：发出队列第 1 条，其余继续排着，等下一轮结束再发。 */
+/** 这一轮结束（或没在运行）：发出队列第 1 条，其余继续排着，等下一轮结束再发。队列暂停时不发。 */
 async function flushQueued() {
   const first = queued.value[0]
-  if (!first || run.value || starting.value) return
+  if (!first || run.value || starting.value || queuePaused.value) return
   queued.value = queued.value.slice(1)
-  if (!await send(first.text, first.ready)) queued.value = [first, ...queued.value]
+  if (!await send(first.text, first.ready)) queued.value = [{ ...first, state: 'failed' }, ...queued.value]
+}
+function resumeQueue() {
+  queuePaused.value = false
+  void flushQueued()
 }
 
-/** 引导：把排队的这条直接并入正在运行的这一轮。 */
+/** 引导：把排队的这条直接并入正在运行的这一轮；没在运行（如失败重试）就按顺序发出。 */
 async function steerQueued(item: Queued) {
-  if (!run.value) return
+  if (item.state === 'sending') return
+  if (!run.value) {
+    item.state = undefined
+    queuePaused.value = false
+    queued.value = [item, ...queued.value.filter(q => q !== item)]
+    void flushQueued()
+    return
+  }
+  item.state = 'sending'
   try {
     const merged = (await api.steerRun(ai, run.value.run_id, item.text, item.ready.map(p => p.uploaded!))).ok
-    if (!merged) { ElMessage.info('这一轮正在收尾，已留在队列里'); return }
+    if (!merged) {
+      item.state = undefined
+      ElMessage.info('这一轮正在收尾，已排到下一轮')
+      return
+    }
     queued.value = queued.value.filter(q => q !== item)
-    echoSent(item.text, item.ready)
-  } catch (error) { ElMessage.error(errorMessage(error)) }
+    echoSent(item.text, item.ready, false, true)
+  } catch (error) {
+    item.state = 'failed'
+    ElMessage.error(errorMessage(error))
+  }
 }
 
 /** 编辑：取回输入框（连同附件），改完再发就重新排到队尾。 */
@@ -545,14 +604,32 @@ async function editQueued(item: Queued) {
   if (!editor) return
   await editor.reset()
   if (item.text) await editor.setChatNode(item.text.split('\n').map(line => [{ type: 'Write' as const, text: line }]))
-  editor.focus('end')
+  editor.focus('last')
   onDraftChange()
 }
-function removeQueued(item: Queued) { queued.value = queued.value.filter(q => q !== item) }
+/** 删除可撤销：几秒内点「撤销」放回原位置。 */
+function removeQueued(item: Queued) {
+  const index = queued.value.indexOf(item)
+  if (index < 0) return
+  queued.value = queued.value.filter(q => q !== item)
+  const toast = ElMessage({
+    duration: 5000,
+    message: h('span', { class: 'queue-undo' }, ['已删除排队的消息', h('button', {
+      class: 'queue-undo-btn',
+      onClick: () => {
+        toast.close()
+        const at = Math.min(index, queued.value.length)
+        queued.value = [...queued.value.slice(0, at), { ...item, state: undefined }, ...queued.value.slice(at)]
+      },
+    }, '撤销')]),
+  })
+}
 
+/** 手动停止：这一轮结束后队列暂停，不自动往下发。 */
 async function stop() {
   if (!run.value) return
-  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { ElMessage.error(errorMessage(error)) }
+  stopping = true
+  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { stopping = false; ElMessage.error(errorMessage(error)) }
 }
 
 async function answer(request: PermissionRequest, reply: PermissionAnswer) {
@@ -593,7 +670,19 @@ watch(() => props.runId, (next, previous) => {
   else if (!next && previous && previous !== attachedRun && !run.value) void openSession(sessionId.value)
 })
 
-onMounted(() => openSession(sessionId.value))
+onMounted(() => {
+  void openSession(sessionId.value)
+  // 不用输入框自带的自动聚焦：切换会话时本组件会重建，自带的聚焦会抢走侧栏重命名框等别处的焦点。
+  // 等编辑器就绪后，只在页面上没有别的焦点时才聚焦输入框。
+  let tries = 0
+  const focusWhenReady = () => {
+    const editor = sender.value?.getSender()
+    if (!editor) { if (++tries < 30) setTimeout(focusWhenReady, 100); return }
+    const active = document.activeElement
+    if (!active || active === document.body) editor.focus('last')
+  }
+  setTimeout(focusWhenReady, 100)
+})
 onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 </script>
 
@@ -601,6 +690,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
   <div class="lingnet-chat">
     <section class="chat">
       <div ref="scroller" v-loading="loadingHistory" class="messages">
+        <StickyPrompt :scroller="scroller" />
         <div v-if="historyStart > 0" class="earlier">
           <el-button link size="small" :loading="loadingEarlier" @click="loadEarlier">加载更早的消息（还有 {{ historyStart }} 条）</el-button>
         </div>
@@ -627,7 +717,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
       </div>
 
       <footer
-        class="composer" :class="{ dragging }" @keydown.capture="acceptSuggestion"
+        class="composer" :class="{ dragging }" @keydown.capture="onComposerKeydown"
         @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="onDrop"
       >
         <PermissionCard
@@ -641,28 +731,56 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
         </div>
         <!-- 手机键盘没有 Tab：建议显示成一条，点一下填进输入框 -->
         <button v-if="narrow && suggestion && !draft && !running" class="suggestion" @click="fillSuggestion">{{ suggestion }}</button>
-        <div v-if="queued.length" class="queue">
-          <div v-for="(item, index) in queued" :key="item.key" class="queued">
-            <span class="queued-no">{{ index + 1 }}</span>
-            <span class="queued-text" :title="item.text">{{ item.text || '（附件）' }}</span>
-            <span v-if="item.ready.length" class="queued-files">📎{{ item.ready.length }}</span>
-            <button v-if="info.steerable && run" class="queued-btn" title="并入正在运行的这一轮" @click="steerQueued(item)">引导</button>
-            <button class="queued-btn" title="取回输入框修改，再发重新排队" @click="editQueued(item)">编辑</button>
-            <button class="queued-btn" title="移出队列" @click="removeQueued(item)">✕</button>
-          </div>
-        </div>
         <div v-if="pending.length" class="pending">
-          <div v-for="item in pending" :key="item.key" class="pending-item" :class="{ failed: item.failed }" :title="item.name">
+          <div
+            v-for="item in pending" :key="item.key" class="pending-item" :class="{ failed: item.failed }"
+            :title="item.failed ? `${item.name}：上传失败，点击重传` : item.name" @click="retryUpload(item)"
+          >
             <img v-if="item.preview" :src="item.preview" alt="" />
             <span v-else class="file-name">📎 {{ item.name }}</span>
-            <span class="tag">{{ item.failed ? '上传失败' : !item.uploaded ? '上传中…' : item.kind === 'image' ? `[Image #${imageIndex(item)}]` : '' }}</span>
-            <button class="remove" title="移除" @click="removePending(item)">✕</button>
+            <span class="tag">{{ item.failed ? '上传失败，点击重传' : !item.uploaded ? '上传中…' : item.kind === 'image' ? `[Image #${imageIndex(item)}]` : '' }}</span>
+            <button class="remove" title="移除" @click.stop="removePending(item)">✕</button>
           </div>
         </div>
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
+        <div v-if="queued.length" class="queue">
+          <div v-if="queuePaused && !running" class="queue-paused">
+            <span>已停止这一轮，队列已暂停</span>
+            <button class="queue-resume" @click="resumeQueue">继续</button>
+          </div>
+          <div class="queue-list">
+            <div v-for="item in queued" :key="item.key" class="queued" :class="item.state">
+              <span class="queued-mark">↳</span>
+              <span class="queued-text" :title="item.text">{{ item.text || (item.ready.length ? '' : '（空）') }}</span>
+              <span v-if="item.ready.length" class="queued-files">
+                <template v-for="p in item.ready" :key="p.key">
+                  <img v-if="p.preview" :src="p.preview" alt="" :title="p.name" />
+                  <span v-else class="queued-file" :title="p.name">{{ p.name }}</span>
+                </template>
+              </span>
+              <span v-if="item.state === 'sending'" class="queued-state">正在发送…</span>
+              <span v-else-if="item.state === 'failed'" class="queued-state failed">未能发送</span>
+              <span class="queued-tools">
+                <button class="queued-icon" title="编辑：取回输入框修改，再发重新排队" @click="editQueued(item)">
+                  <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" /></svg>
+                </button>
+                <button class="queued-icon" title="删除排队的消息" @click="removeQueued(item)">
+                  <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg>
+                </button>
+              </span>
+              <button
+                v-if="item.state === 'failed'" class="queued-steer" title="重新发送" @click="steerQueued(item)"
+              >重试</button>
+              <button
+                v-else-if="canSteer" class="queued-steer" :disabled="item.state === 'sending'"
+                title="不打断当前运行，把这条插进这一轮" @click="steerQueued(item)"
+              >↳ 引导</button>
+            </div>
+          </div>
+        </div>
         <XSender
-          ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="true"
-          :placeholder="running ? (narrow ? '运行中也可以发，先排队' : '运行中也可以发，先排队，这一轮结束后自动发出') : suggestion && !narrow ? `${suggestion}（Tab 填入）` : narrow ? `给 ${info.label} 发消息` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
+          ref="sender" variant="updown" submit-type="enter" :loading="running && !draft && !pending.length" :auto-focus="false"
+          :placeholder="running ? (narrow ? '运行中发的消息会排队' : canSteer ? '运行中发的消息会排队；⌘ 回车直接引导进这一轮' : '运行中发的消息会排队，这一轮结束后自动发出') : suggestion && !narrow ? `${suggestion}（Tab 填入）` : narrow ? `给 ${info.label} 发消息` : `给 ${info.label} 发消息（Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片、文件）`"
           @submit="submit" @cancel="stop" @change="onDraftChange" @paste-file="onPasteFile"
         >
           <template #prefix>
@@ -706,6 +824,9 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 /* 版式左对齐：贴侧栏排，只限宽不居中 */
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; box-sizing: border-box; }
+/* 长链接、路径、代码这类断不开的串在窄屏会把整列撑宽、右边被滚动条盖住：允许任意处折行 */
+.messages { overflow-wrap: anywhere; }
+.messages :deep(pre) { overflow-x: auto; overflow-wrap: normal; }
 /* 消息多了会超出可视高度，竖向 flex 默认会压缩子项（工具卡片被压到只剩边框），一律保持原高、交给滚动。 */
 .messages > * { flex-shrink: 0; }
 .welcome { color: #606266; max-width: 520px; }
@@ -723,7 +844,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
 .composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 6px 16px 16px; max-width: 920px; box-sizing: border-box; }
 /* 输入框与 Codex 一致：大圆角卡片、浅边框和柔和阴影，聚焦时边框略加深，不用蓝色描边。 */
-.composer :deep(.elx-x-sender) { border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px #e5e6eb, 0 4px 16px rgba(15, 23, 42, .06); transition: box-shadow .15s; }
+.composer :deep(.elx-x-sender) { position: relative; border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px #e5e6eb, 0 4px 16px rgba(15, 23, 42, .06); transition: box-shadow .15s; }
 .composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
 /* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
 .composer :deep(.elx-x-sender::after) { display: none; }
@@ -742,7 +863,8 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 .pending { display: flex; flex-wrap: wrap; gap: 8px; }
 .pending-item { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 64px; max-width: 200px; height: 72px; padding: 4px; border: 1px solid #e4e7ed; border-radius: 8px; background: #fafbfc; font-size: 12px; }
 .pending-item img { max-width: 120px; max-height: 48px; border-radius: 4px; object-fit: cover; }
-.pending-item.failed { border-color: #f56c6c; }
+.pending-item.failed { border-color: #f56c6c; cursor: pointer; }
+.pending-item.failed .tag { color: #f56c6c; }
 .file-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; }
 .tag { color: #909399; font-size: 11px; }
 .remove { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: #909399; color: #fff; font-size: 10px; line-height: 18px; cursor: pointer; }
@@ -771,12 +893,38 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 .goal-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-used { flex: none; color: #909399; }
 .suggestion { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border: 1px dashed #c0c4cc; border-radius: 8px; background: #fff; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
-.queue { display: flex; flex-direction: column; gap: 2px; }
-.queued { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 8px; background: #f5f7fa; font-size: 13px; color: #606266; }
-.queued-no { flex: none; color: #c0c4cc; font-size: 12px; font-variant-numeric: tabular-nums; }
-.queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queued-files { flex: none; color: #909399; font-size: 12px; }
-.queued-btn { flex: none; padding: 1px 6px; border: 0; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
-.queued-btn:hover { background: #e9ecf1; color: #303133; }
+/* 排队区：贴在输入框顶上的一张卡片，比输入框略窄，下沿压进输入框，看起来是一体的（同 Codex）。 */
+.queue { margin: 0 14px -16px; padding: 4px 0 10px; border-radius: 14px 14px 0 0; background: #fff; box-shadow: 0 0 0 1px #e5e6eb; font-size: 13px; color: #303133; }
+.queue-list { max-height: 136px; overflow-y: auto; }
+.queue-paused { display: flex; align-items: center; gap: 8px; padding: 4px 12px 6px; border-bottom: 1px solid #f0f1f3; color: #909399; font-size: 12px; }
+.queue-resume { padding: 0 8px; border: 0; border-radius: 10px; background: #f2f3f5; color: #303133; font: inherit; line-height: 20px; cursor: pointer; }
+.queue-resume:hover { background: #e5e6eb; }
+.queued { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; }
+.queued + .queued { border-top: 1px solid #f5f6f7; }
+.queued:hover { background: #fafbfc; }
+.queued-mark { flex: none; color: #c0c4cc; }
+.queued-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-files { flex: none; display: flex; align-items: center; gap: 3px; max-width: 40%; overflow: hidden; }
+.queued-files img { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; border: 1px solid #ebeef5; }
+.queued-file { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; }
+.queued-state { flex: none; color: #909399; font-size: 12px; }
+.queued-state.failed { color: #f56c6c; }
+.queued.sending .queued-text { color: #a8abb2; }
+.queued-tools { flex: none; display: flex; margin-left: auto; gap: 2px; opacity: 0; transition: opacity .12s; }
+.queued:hover .queued-tools, .queued:focus-within .queued-tools { opacity: 1; }
+@media (hover: none) { .queued-tools { opacity: 1; } }
+.queued-icon { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: #909399; cursor: pointer; }
+.queued-icon:hover { background: #f2f3f5; color: #303133; }
+.queued-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.queued-steer { flex: none; padding: 0 10px; border: 1px solid #c6dcff; border-radius: 12px; background: #f0f6ff; color: #2f6fd6; font: inherit; font-size: 12px; line-height: 22px; cursor: pointer; }
+.queued-steer:hover { background: #e1edff; border-color: #a8c8ff; }
+.queued-steer:disabled { opacity: .5; cursor: default; }
+.queued.failed .queued-steer { border-color: #fbc4c4; background: #fef0f0; color: #f56c6c; }
 @keyframes spin { to { transform: rotate(360deg) } }
+</style>
+
+<style>
+/* 撤销删除的提示（ElMessage 挂在 body 上，不能用 scoped） */
+.queue-undo { display: inline-flex; align-items: center; gap: 10px; }
+.queue-undo-btn { padding: 0; border: 0; background: none; color: #409eff; font: inherit; cursor: pointer; }
 </style>
