@@ -229,7 +229,7 @@ const meta = computed(() => {
 .assistant :deep(.x-md-renderer) { padding: 0 !important; }
 .assistant :deep(.x-md-core > :first-child) { margin-top: 0; }
 .assistant :deep(.x-md-core > :last-child) { margin-bottom: 0; }
-/* 悬停显示时间和点赞点踩：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在评论的一直显示。 */
+/* 悬停显示时间、评论和收藏：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在评论的一直显示。 */
 .foot { display: flex; align-items: flex-start; gap: 8px; min-height: 22px; margin-top: 2px; }
 .foot.end { flex-direction: row-reverse; }
 .steered { flex: none; font-size: 11px; line-height: 22px; color: #8c9bb0; }
@@ -238,6 +238,8 @@ const meta = computed(() => {
 .foot > .feedback.end { flex: 0 1 auto; }
 /* 点开了评论框：鼠标移开也一直显示，不留一块透明的空位 */
 .msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback.open, .foot:has(> .feedback.open) .meta { opacity: 1; }
+/* 手机等不能悬停的设备：时间、评论、收藏一直显示，和电脑悬停看到的一样 */
+@media (hover: none) { .meta, .foot > .feedback { opacity: 1; } }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .retry-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b1b3b8; font-size: 12px; }
