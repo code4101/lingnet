@@ -25,12 +25,39 @@ def _toml(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+#: 应急：灵网调 Codex 时改走 CodeHub 登记的模型资源（默认 hahamodel.gpt），不动日常 ~/.codex 配置；
+#: 设 LINGNET_CODEX_RESOURCE= 空值即回到 Codex 自己的 OpenAI 登录。正式做法见 combos.py 的 AI 搭配。
+CODEX_RESOURCE = os.environ.get("LINGNET_CODEX_RESOURCE", "hahamodel.gpt")
+CODEX_RESOURCE_KEY_ENV = "LINGNET_CODEX_API_KEY"
+
+
+def _codex_resource() -> dict[str, Any] | None:
+    if not CODEX_RESOURCE:
+        return None
+    base = os.environ.get("CODEHUB_MODEL_RESOURCES_DIR") or (
+        str(Path(os.environ["CODEHUB_DATA_DIR"]) / "model-resources") if os.environ.get("CODEHUB_DATA_DIR")
+        else str(Path.home() / ".local/share/codehub/model-resources"))
+    try:
+        row = json.loads((Path(base) / "resources.json").read_text("utf-8"))["resources"][CODEX_RESOURCE]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if row.get("status") != 1 or not row.get("api_key") or not row.get("base_url"):
+        return None
+    return row
+
+
 def codex_command(executable: str, *, sandbox: str, resume: str | None = None, model: str = "",
                   mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
                   images: list[str] | None = None) -> list[str]:
     """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。"""
     command = [executable, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check"]
     config = {"sandbox_mode": sandbox, **(extra_config or {})}
+    resource = _codex_resource()
+    if resource:
+        config["model_provider"] = "lingnet_resource"
+        config["model_providers.lingnet_resource"] = {
+            "name": CODEX_RESOURCE, "base_url": str(resource["base_url"]).rstrip("/") + "/v1",
+            "env_key": CODEX_RESOURCE_KEY_ENV, "wire_api": "responses"}
     for name, server in (mcp_servers or {}).items():
         for key in ("command", "args", "env"):
             if key in server:
@@ -47,7 +74,11 @@ def codex_command(executable: str, *, sandbox: str, resume: str | None = None, m
 
 
 def codex_env(executable: str) -> dict[str, str]:
-    return {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+    env = {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+    resource = _codex_resource()
+    if resource:
+        env[CODEX_RESOURCE_KEY_ENV] = resource["api_key"]
+    return env
 
 
 class CodexRuntime(Runtime):
