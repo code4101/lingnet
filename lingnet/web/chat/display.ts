@@ -5,7 +5,7 @@ export type DisplayItem =
   // steered：运行中引导进这一轮的（只在当前页面里标出，会话记录里不区分）。
   | { key: string; kind: 'user'; text: string; ts?: number; mid?: string; images?: string[]; files?: FileRef[]; steered?: boolean }
   /** 灰色单行提示，如目标自动续跑时发的那段提示（不当成用户消息显示）。 */
-  | { key: string; kind: 'note'; text: string; ts?: number }
+  | { key: string; kind: 'note'; text: string; ts?: number; retry?: boolean; gaveUp?: boolean }
   /** retry：AI 自己在重连（Reconnecting... n/5），连续几次合成一行、灰色显示，不当错误。 */
   | { key: string; kind: 'error'; text: string; retry?: boolean }
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）；usage：本轮轮数与费用。

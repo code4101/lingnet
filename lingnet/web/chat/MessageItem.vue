@@ -187,7 +187,7 @@ const meta = computed(() => {
   />
   <ToolCard v-else-if="item.kind === 'tool'" :name="item.name" :input="item.input" :result="item.result" :running="running" />
   <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
-  <div v-else-if="item.kind === 'note'" class="retry-line">{{ item.text }}</div>
+  <div v-else-if="item.kind === 'note'" class="retry-line" :class="{ 'api-retry': item.retry, 'retry-failed': item.gaveUp }" :role="item.gaveUp ? 'alert' : undefined">{{ item.text }}</div>
   <div v-else-if="item.kind === 'error' && item.retry" class="retry-line" :title="item.text">↻ {{ item.text }}</div>
   <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
   <el-image-viewer
@@ -243,4 +243,6 @@ const meta = computed(() => {
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .retry-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b1b3b8; font-size: 12px; }
+.retry-line.api-retry { white-space: pre-wrap; overflow-wrap: anywhere; color: #8a6d3b; }
+.retry-line.retry-failed { color: #c45656; }
 </style>

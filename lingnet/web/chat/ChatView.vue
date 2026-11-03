@@ -333,11 +333,16 @@ function onEvent(event: RunEvent) {
       }
       break
     }
-    case 'retry':
-      items.value.push({ key: nextKey(), kind: 'note', ts: event.ts, text: event.gave_up
-        ? `API 连续报错 ${event.max} 次，已停止自动重试`
-        : `↻ API 报错，${event.delay} 秒后自动继续（第 ${event.attempt}/${event.max} 次）` })
+    case 'retry': {
+      settleLive()
+      const text = event.gave_up
+        ? `API 连续失败，已停止自动重试（最多 ${event.max} 次）：${event.reason}`
+        : `↻ API 请求失败，${event.delay} 秒后自动继续（第 ${event.attempt}/${event.max} 次）：${event.reason}`
+      const last = items.value[items.value.length - 1]
+      if (last?.kind === 'note' && last.retry) Object.assign(last, { text, ts: event.ts, gaveUp: !!event.gave_up })
+      else items.value.push({ key: nextKey(), kind: 'note', ts: event.ts, text, retry: true, gaveUp: !!event.gave_up })
       break
+    }
     case 'usage':
       outputTokens.value = event.output_tokens
       break

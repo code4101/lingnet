@@ -314,7 +314,7 @@ class ClaudeRun(Run):
             try:
                 error = await self._session(prompt)
             except Exception as exc:  # noqa: BLE001 - 进程断开等：能续接的重试，其余照常报错
-                if self.interrupted or not self.session_id or not transient_error(str(exc)) or failures >= RETRY_MAX:
+                if self.interrupted or not self.session_id or not transient_error(str(exc)):
                     raise
                 error = f"{type(exc).__name__}: {exc}"
             if error is None:
@@ -337,6 +337,7 @@ class ClaudeRun(Run):
         （同一会话 resume）；正常结束返回 None。"""
         self._progressed = False
         self._accepting = True
+        transient_message = None
         try:
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
@@ -360,12 +361,24 @@ class ClaudeRun(Run):
                         self._closing = False
                         continue
                     if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
-                        self._progressed = True
-                    if (isinstance(message, ResultMessage) and message.is_error and not self.interrupted
-                            and transient_error(message.result)):
-                        # 中途 API 报错：不当这一轮结束，交给 execute 等一会儿续接
-                        self.handle(message)
-                        return message.result or message.subtype
+                        if message.error:
+                            reason = '\n'.join(block.text for block in message.content if isinstance(block, TextBlock))
+                            if self.session_id and transient_error(reason):
+                                # 合成的报错消息不是正常进展，也不再与 result 和 retry 重复显示。
+                                transient_message = reason
+                                continue
+                        else:
+                            self._progressed = True
+                            transient_message = None
+                    if isinstance(message, ResultMessage) and message.is_error and not self.interrupted:
+                        reason = message.result or ''
+                        if reason == 'error_during_execution':
+                            reason = ''
+                        reason = reason or transient_message or ''
+                        if self.session_id and transient_error(reason):
+                            # 中途 API 报错：交给 execute 发送一次带原因的重试事件。
+                            return reason
+                        transient_message = None
                     self.handle(message)
                     if suggesting:
                         if isinstance(message, dict) and message.get("type") == "prompt_suggestion":
@@ -383,7 +396,7 @@ class ClaudeRun(Run):
                         # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
                         self._closing = True
                         steers_at_close = self._steers
-            return None
+            return transient_message if not self.interrupted else None
         finally:
             self.client = None
             # 重试的等待期间不收追加的消息（没有客户端），页面会先排队，等这一轮结束再发
