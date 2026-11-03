@@ -23,7 +23,7 @@ python -m lingnet --data-dir <灵网数据目录> render <设备> 模板 输出�
 python -m lingnet --data-dir <灵网数据目录> run <设备> --env 变量=id.字段 -- 命令  # 真值只进子进程环境
 
 python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的渠道顺序、黑名单
-python -m lingnet --data-dir <灵网数据目录> combo run [模型] [--harness h] [--channel 渠道] [-- harness 参数；纯 API 时是要跑的命令]
+python -m lingnet --data-dir <灵网数据目录> combo run [模型] [--harness h] [--channel 渠道] [-- harness 参数；API 时是要跑的命令]
                                                                              # 只给 harness 用它的默认模型；渠道取格子里排第一的；API Key 渠道用独立配置目录，不碰日常 ~/.claude、~/.codex
 python -m lingnet --data-dir <灵网数据目录> combo try [模型] [--harness h] [--channel 渠道]  # 真跑一句话，确认这一格能用
 
@@ -191,7 +191,7 @@ def combo_command(args, store: ConfigStore, extra: list[str]) -> None:
             return print(json.dumps(combos.try_combo(args.combo, args.harness, args.channel), ensure_ascii=False, indent=2))
         launch, env, _ = combos.launch(args.combo, args.harness, args.channel, extra)
         if not launch:
-            sys.exit("纯 API 没有自带程序：在 -- 后面写要跑的命令，它从 LINGNET_COMBO_BASE_URL / _API_KEY / _MODEL / _PROTOCOL 取配置")
+            sys.exit("API 没有自带程序：在 -- 后面写要跑的命令，它从 LINGNET_COMBO_BASE_URL / _API_KEY / _MODEL / _PROTOCOL 取配置")
     except (PeerError, LookupError, LingnetError) as exc:
         sys.exit(f"失败：{exc}")
     import subprocess

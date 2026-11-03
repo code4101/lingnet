@@ -188,12 +188,18 @@ function ruleText(r: ComboRule) {
         <div class="corner" />
         <div v-for="h in harnesses" :key="h.id" class="col" :title="[h.path, h.protocols.map(p => PROTOCOL[p]).join(' / ')].filter(Boolean).join('\n')">
           <b>{{ h.label }}</b>
-          <span class="muted">{{ h.group === 'api' ? '脚本直接调' : (h.version || '已装') }}</span>
+          <span v-if="h.group !== 'api'" class="muted">{{ h.version || '已装' }}</span>
+        </div>
+        <div class="model-row default-head" title="调用时没指定模型就用它">默认模型</div>
+        <div v-for="h in harnesses" :key="h.id" class="default-cell">
           <el-dropdown v-if="servedBy(h).length" trigger="click" @command="(m: string) => makeDefault(m, h)">
-            <span class="default" title="不指定模型时用这个">默认 <b>{{ view?.defaults[h.id] }}</b> ▾</span>
+            <span class="default">{{ view?.defaults[h.id] }} ▾</span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item v-for="m in servedBy(h)" :key="m" :command="m" :class="{ picked: m === view?.defaults[h.id] }">{{ m }}</el-dropdown-item>
+                <template v-for="(g, i) in groupByFamily(servedBy(h))" :key="g.family">
+                  <div class="menu-family" :class="{ divided: i > 0 }">{{ g.family }}</div>
+                  <el-dropdown-item v-for="m in g.items" :key="m" :command="m" :class="{ picked: m === view?.defaults[h.id] }">{{ m }}</el-dropdown-item>
+                </template>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -298,6 +304,7 @@ function ruleText(r: ComboRule) {
 .col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
 .col.absent { opacity: .45; }
 .model-row:not(.family) { padding-left: 26px; }
+.model-row.default-head { padding-left: 12px; }
 .model-row.family, .cell.family { background: #fafbfc; font-weight: 600; border-top: 1px solid #ebeef5; }
 .cell.family ol { font-weight: 400; }
 .cell.inherited ol { color: #c0c4cc; }
@@ -311,9 +318,14 @@ function ruleText(r: ComboRule) {
 .cell.absent { opacity: .45; }
 .cell ol { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.6; white-space: nowrap; }
 .plus { color: #c0c4cc; }
-.default { font-size: 12px; color: #909399; cursor: pointer; }
-.default b { font-weight: 500; color: #409eff; }
+/* 加号只在悬停到格子时出现；触屏没有悬停，照常显示 */
+@media (hover: hover) { .cell .plus { visibility: hidden; } .cell:hover .plus { visibility: visible; } }
+.default-cell { display: flex; align-items: center; padding: 6px 10px; border-left: 1px solid #f5f6f8; }
+.default { font-size: 12px; color: #409eff; cursor: pointer; white-space: nowrap; }
 :global(.el-dropdown-menu__item.picked) { color: #409eff; }
+/* 默认模型下拉按家族分组，组名样式同 el-select 的分组标题 */
+.menu-family { padding: 6px 16px 2px; color: #909399; font-size: 12px; line-height: 20px; }
+.menu-family.divided { margin-top: 4px; border-top: 1px solid #ebeef5; padding-top: 8px; }
 .editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
 .opts { display: grid; grid-template-columns: max-content 14px repeat(4, max-content); justify-content: start; column-gap: 8px; }

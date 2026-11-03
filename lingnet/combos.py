@@ -5,7 +5,7 @@
 - harness：每台设备自己装的不一样，本机探测。
 - 黑名单：资源宿主上的那份全网共用，各设备另可加本机的。规则里留空的字段匹配任意值。
 - 搭配：本机保存的“模型 × harness → 按顺序排的资源”，默认按家族（@Claude、@DeepSeek……）配，具体模型行只在要单配时加，
-  空着的格子沿用家族；格子留空就是这台设备不提供；每个 harness 选一个模型作默认。“纯 API”列不经 agent，供脚本直接调。
+  空着的格子沿用家族；格子留空就是这台设备不提供；每个 harness 选一个模型作默认。“API”列不经 agent。
   启动时用排第一的资源、生成独立配置目录，不碰日常 ~/.claude、~/.codex，所以官方 GUI 照常用自己的登录，两边可以同时跑。
 """
 
@@ -41,8 +41,8 @@ HARNESSES: dict[str, dict[str, Any]] = {
               "account": {"label": "ChatGPT 账号", "models": ["gpt-*", "codex-*"]}},
     "opencode": {"label": "OpenCode", "executable": "opencode", "protocols": ["anthropic", "openai", "gemini"]},
     "dsh": {"label": "DeepSeek Harness", "executable": "dsh", "protocols": ["openai"]},
-    # 纯 API：不经 agent，脚本直接按协议调接口；combo run 把地址、Key、模型放进环境变量交给后面的命令
-    API: {"label": "纯 API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
+    # API：不经 agent，脚本直接按协议调接口；combo run 把地址、Key、模型放进环境变量交给后面的命令
+    API: {"label": "API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
 
 #: 常用家族：没配也显示家族行。
