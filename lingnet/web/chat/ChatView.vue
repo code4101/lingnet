@@ -335,8 +335,10 @@ function onEvent(event: RunEvent) {
     }
     case 'retry': {
       settleLive()
-      const text = event.gave_up
-        ? `API 连续失败，已停止自动重试（最多 ${event.max} 次）：${event.reason}`
+      const text = event.handoff
+        ? `⇢ 同一会话连续 ${event.max} 次失败，已把对话摘录写成交接文件，新开会话接替（旧会话移入历史）：${event.reason}`
+        : event.gave_up
+        ? `API 连续失败，已停止自动重试（最多 ${event.max} 次、接替 2 代）：${event.reason}`
         : `↻ API 请求失败，${event.delay} 秒后自动继续（第 ${event.attempt}/${event.max} 次）：${event.reason}`
       const last = items.value[items.value.length - 1]
       if (last?.kind === 'note' && last.retry) Object.assign(last, { text, ts: event.ts, gaveUp: !!event.gave_up })

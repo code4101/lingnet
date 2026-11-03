@@ -305,7 +305,9 @@ class FlakyClient(FakeClient):
         prompt = await self.inputs.get()
         FlakyClient.seen.append((prompt, self.options.resume))
         outcome = FlakyClient.script.pop(0)
-        yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "claude-test", "permissionMode": "bypassPermissions"})
+        # 续接沿用原会话；新开的会话（首轮或接替）按第几个客户端编号
+        sid = self.options.resume or f"s{len(FlakyClient.seen)}"
+        yield SystemMessage(subtype="init", data={"session_id": sid, "model": "claude-test", "permissionMode": "bypassPermissions"})
         yield UserMessage(content=prompt)
         if outcome in ("synthetic", "synthetic-generic", "synthetic-eof"):
             yield AssistantMessage(content=[TextBlock(text="API Error: 499 Client Closed Request")], model="<synthetic>", error="unknown")
@@ -313,7 +315,7 @@ class FlakyClient(FakeClient):
             return
         if outcome in ("error", "synthetic", "synthetic-generic"):
             yield ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=True, num_turns=1,
-                                session_id="s1", result=None if outcome == "synthetic-generic" else "API Error: 499 Client Closed Request")
+                                session_id=sid, result=None if outcome == "synthetic-generic" else "API Error: 499 Client Closed Request")
         else:
             yield AssistantMessage(content=[TextBlock(text=f"ok:{prompt}")], model="m")
             yield self.result()
@@ -341,7 +343,8 @@ def test_api_error_retries_with_continue(client, lingnet, flaky):
     assert not [e for e in seen if e["type"] == "error"] and seen[-1]["type"] == "done"
 
 
-def test_api_error_gives_up_after_max(client, lingnet, flaky):
+def test_api_error_gives_up_after_max(client, lingnet, flaky, monkeypatch):
+    monkeypatch.setattr(chat_module, "HANDOFF_MAX", 0)
     flaky.script = ["error"] * 6
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
     retries = [e for e in events(client, run["run_id"]) if e["type"] == "retry"]
@@ -349,7 +352,8 @@ def test_api_error_gives_up_after_max(client, lingnet, flaky):
     assert len(flaky.seen) == 6 and not flaky.script
 
 
-def test_synthetic_api_errors_do_not_reset_retry_count_or_repeat_in_stream(client, lingnet, flaky):
+def test_synthetic_api_errors_do_not_reset_retry_count_or_repeat_in_stream(client, lingnet, flaky, monkeypatch):
+    monkeypatch.setattr(chat_module, "HANDOFF_MAX", 0)
     flaky.script = ["synthetic-generic"] * 6
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
     seen = list(events(client, run["run_id"]))
@@ -358,6 +362,35 @@ def test_synthetic_api_errors_do_not_reset_retry_count_or_repeat_in_stream(clien
     assert retries[-1]["gave_up"] and "499" in retries[-1]["reason"]
     assert not [e for e in seen if e["type"] in ("items", "result")]
     assert len(flaky.seen) == 6
+
+
+def test_api_error_hands_off_to_new_session(client, lingnet, flaky, monkeypatch, tmp_path):
+    claude_dir = tmp_path / "claude"
+    monkeypatch.setattr(lingnet.node.terminals, "claude_dir", claude_dir)
+    transcript = claude_dir / "projects" / "p" / "s1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("\n".join(json.dumps(r) for r in [
+        {"type": "user", "message": {"content": "干活"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "做到一半"}]}},
+        {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [{"type": "text", "text": "API Error: 499"}]}},
+        {"type": "user", "message": {"content": "继续"}}]), encoding="utf-8")
+    lingnet.node.sessions.add_web("claude-code", "s1")
+    lingnet.node.sessions.rename("claude-code", "s1", "我的任务")
+    flaky.script = ["error"] * 6 + ["ok"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    seen = list(events(client, run["run_id"]))
+    retries = [e for e in seen if e["type"] == "retry"]
+    assert retries[-1]["handoff"] and retries[-1]["from_session"] == "s1" and not retries[-1].get("gave_up")
+    # 第 7 个客户端是新会话（不 resume），提示词指向交接文件
+    prompt, resume = flaky.seen[-1]
+    doc = claude_dir / "hooks" / "handoff" / "s1.md"
+    assert resume is None and str(doc) in prompt and doc.is_file()
+    text = doc.read_text(encoding="utf-8")
+    assert "做到一半" in text and "API Error" not in text
+    assert any(e["type"] == "session" and e.get("session_id") == "s7" for e in seen) and seen[-1]["type"] == "done"
+    # 新会话顶替旧会话在网页组的位置，沿用名字
+    store = lingnet.node.sessions.store
+    assert store.session_names().get(("claude-code", "s7")) == "我的任务"
 
 
 def test_synthetic_api_error_then_stream_closes_retries(client, lingnet, flaky):
