@@ -20,7 +20,8 @@ const props = defineProps<{ item: DisplayItem; turnEnd?: boolean; running?: bool
 const feedback = useFeedback()
 const mid = computed(() => feedback && (props.item.kind === 'user' || props.item.kind === 'text') ? props.item.mid : undefined)
 
-/** 提问的文字、图片和文件是一条消息：图片直接显示缩略图，点开看大图（可缩放、下载）；文中 [Image #n] 悬停预览、点一下也打开大图。
+/** 提问的文字、图片和文件是一条消息：文中 [Image #n] 悬停预览、点一下打开大图（可缩放、下载）；
+ *  正文里没有标签对应的图片才在下面显示缩略图，不重复列出。
  *  文件显示成卡片，浏览器能直接看的（图片、PDF、文本）点开在新标签预览，其余点开即下载；右侧按钮总是下载原件。 */
 const user = computed(() => {
   const item = props.item
@@ -38,6 +39,11 @@ const pieces = computed<Piece[]>(() => {
     else if (part) pieces.push({ text: part })
   }
   return pieces
+})
+/** 正文里没有 [Image #n] 标签对应的图片（按下标），只有这些显示缩略图。 */
+const looseImages = computed(() => {
+  const tagged = new Set(pieces.value.flatMap(piece => 'image' in piece ? [piece.image] : []))
+  return (user.value?.images ?? []).map((src, i) => ({ src, i })).filter(({ i }) => !tagged.has(i))
 })
 const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
 
@@ -104,8 +110,8 @@ const meta = computed(() => {
             <template v-else>{{ piece.text }}</template>
           </template>
         </div>
-        <div v-if="user.images.length" class="thumbs">
-          <img v-for="(src, i) in user.images" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
+        <div v-if="looseImages.length" class="thumbs">
+          <img v-for="{ src, i } in looseImages" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
         </div>
         <div v-if="user.files.length" class="files">
           <div v-for="file in user.files" :key="file.path" class="file-card">
@@ -182,7 +188,8 @@ const meta = computed(() => {
 .meta { flex: none; font-size: 11px; line-height: 22px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
 .foot > .feedback { min-width: 0; opacity: 0; transition: opacity .15s; }
 .foot > .feedback.end { flex: 0 1 auto; }
-.msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback:has(.editor) { opacity: 1; }
+/* 点开了点评框：鼠标移开也一直显示，不留一块透明的空位 */
+.msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback.open, .foot:has(> .feedback.open) > .meta { opacity: 1; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .retry-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b1b3b8; font-size: 12px; }

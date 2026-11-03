@@ -53,7 +53,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: !!record }]">
+  <div class="feedback" :class="[align === 'end' ? 'end' : 'start', { rated: !!record, open }]">
     <div class="bar">
       <button class="icon" :class="{ on: rating === 'up' }" :disabled="saving" title="好" @click="rate('up')">
         <svg viewBox="0 0 24 24"><path d="M7 11v9H4v-9zM7 11l4-8a2 2 0 0 1 2 2v4h5.5a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.3 20H7" /></svg>

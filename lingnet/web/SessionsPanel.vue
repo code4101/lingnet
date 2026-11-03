@@ -209,14 +209,18 @@ function onDrop(target: Session) {
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const title = (s: Session) => s.name || s.id.slice(0, 8)
 const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
-/** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间（今天 时:分、昨天、月-日、年-月）。 */
+/** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间：今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
 function shortStamp(ms: number) {
   if (!ms) return ''
   const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
-  if (d.toDateString() === now.toDateString()) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.toDateString() === new Date(now.getTime() - 86400000).toDateString()) return '昨天'
-  return d.getFullYear() === now.getFullYear() ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : `${String(d.getFullYear()).slice(2)}-${pad(d.getMonth() + 1)}`
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (d.toDateString() === now.toDateString()) return time
+  // 本周（周一到周日）内的写星期几，更早的写日期，免得上周一和本周一混淆
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getDay() + 6) % 7)
+  if (d >= monday) return `周${'日一二三四五六'[d.getDay()]}${time}`
+  const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
+  return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}-${day}`
 }
 const rowTip = (s: Session) => [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.updated_at ? formatStamp(s.updated_at) : '', s.cwd].filter(Boolean).join('\n')
 
@@ -278,7 +282,7 @@ onBeforeUnmount(() => {
               <button
                 v-for="b in backends" :key="b.id" class="add" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
                 :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click.stop="startNew(b.id)"
-              >+{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
+              >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
             </span>
             <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
           </div>
@@ -337,7 +341,7 @@ onBeforeUnmount(() => {
         <button
           v-for="b in backends" :key="b.id" class="new-ai" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
           :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
-        >+{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
+        >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
       </div>
       <TerminalView v-if="mirror && current" :session="current" />
       <ChatView
@@ -386,7 +390,7 @@ onBeforeUnmount(() => {
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
 /* 右侧状态列定宽右对齐：时间、转圈、等审批共用一格；颜色区分 AI，标题保持黑色留给以后的业务分类。 */
-.state { flex: none; width: 34px; display: flex; justify-content: flex-end; align-items: center; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ai, #a8abb2); }
+.state { flex: none; min-width: 34px; white-space: nowrap; display: flex; justify-content: flex-end; align-items: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ai, #a8abb2); }
 .ai-claude-code { --ai: #d97757; }
 .ai-codex { --ai: #4a7fd1; }
 .state.closed { opacity: .55; }

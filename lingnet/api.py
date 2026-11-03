@@ -822,7 +822,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.get("/chat/{ai}/runs")
     def chat_runs(ai: str):
-        return [run.summary() for run in backend(ai).runs.values() if not run.done]
+        return [run.summary() for run in backend(ai).runs.values() if run.busy]
 
     @router.post("/chat/{ai}/runs")
     async def chat_start(ai: str, payload: ChatRunRequest):

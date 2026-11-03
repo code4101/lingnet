@@ -74,15 +74,18 @@ def _notice(text: str) -> dict[str, Any] | None:
 def _record_items(record: dict[str, Any], notices: bool = True) -> list[dict[str, Any]]:
     """会话记录的一行 → 消息条目（与本机对话同一结构）；子 agent、系统注入、元信息不显示。
     notices：把后台任务通知等转成一行说明（终端里这样显示；本机对话照原样显示为用户消息）。"""
-    from lingnet.chat.claude_code import _dict_block_item, _visible
+    from lingnet.chat.claude_code import _dict_block_item, _visible, queued_blocks
 
-    if record.get("type") not in ("user", "assistant") or record.get("isSidechain") or record.get("isMeta"):
+    # 运行中插进来的用户消息记成 queued_command 附加记录，按用户消息显示
+    queued = queued_blocks(record)
+    if not queued and (record.get("type") not in ("user", "assistant") or record.get("isSidechain") or record.get("isMeta")):
         return []
-    content = (record.get("message") or {}).get("content")
+    kind = "user" if queued else record["type"]
+    content = queued or (record.get("message") or {}).get("content")
     ts = iso_ms(record.get("timestamp"))
     items = []
     for index, block in enumerate(content if isinstance(content, list) else [content]):
-        item = _dict_block_item(record["type"], block)
+        item = _dict_block_item(kind, block)
         if notices and item and item["kind"] == "user":
             item = _notice(item["text"]) or item
         if item and _visible(item):

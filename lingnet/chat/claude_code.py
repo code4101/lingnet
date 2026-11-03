@@ -115,6 +115,35 @@ async def _receive(client: Any) -> Any:
             yield message
 
 
+def queued_blocks(record: dict[str, Any]) -> list[Any]:
+    """会话记录里「运行中插进来的用户消息」（queued_command 附加记录，SDK 读历史时会跳过）的内容块；
+    prompt 是纯文字，或「文字 + 图片」块列表（带截图的消息）。不是这种记录返回空列表。"""
+    attachment = record.get("attachment")
+    if record.get("type") != "attachment" or record.get("isSidechain") or not isinstance(attachment, dict) \
+            or attachment.get("type") != "queued_command" \
+            or (attachment.get("origin") or {}).get("kind", "human") != "human":
+        return []
+    prompt = attachment.get("prompt")
+    if isinstance(prompt, str):
+        return [{"type": "text", "text": prompt}] if prompt.strip() else []
+    return prompt if isinstance(prompt, list) else []
+
+
+def _insert_by_time(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把运行中插进来的消息按时间放回原位：排在第一条比它晚的条目之前（没有时间的放最后）。"""
+    if not extra:
+        return items
+    result: list[dict[str, Any]] = []
+    # 同一条消息的文字和图片时间相同，排序保持原来的先后
+    pending = sorted(extra, key=lambda item: item.get("ts") or float("inf"))
+    for item in items:
+        ts = item.get("ts")
+        while pending and ts and (pending[0].get("ts") or float("inf")) <= ts:
+            result.append(pending.pop(0))
+        result.append(item)
+    return result + pending
+
+
 def _input_echo(message: Any) -> bool:
     """replay-user-messages 回显的用户输入（不是工具结果）。"""
     if not isinstance(message, UserMessage) or message.parent_tool_use_id:
@@ -148,6 +177,9 @@ class ClaudeRun(Run):
         self._steers = 0
         self._closing = False
         self._accepting = True
+        #: 这一轮已输出的 tokens：之前各条消息的合计 + 当前消息（message_delta 给的是当前消息的累计数）
+        self._tokens_done = 0
+        self._tokens_now = 0
 
     async def can_use_tool(self, tool_name: str, tool_input: dict[str, Any], context: ToolPermissionContext):
         request_id = uuid.uuid4().hex
@@ -203,7 +235,16 @@ class ClaudeRun(Run):
                     "rounds": value.get("iterations"), "reason": value.get("last_reason") or ""}})
         elif isinstance(message, StreamEvent):
             event = message.event or {}
-            if message.parent_tool_use_id or event.get("type") != "content_block_delta":
+            if message.parent_tool_use_id:
+                return
+            if event.get("type") == "message_start":
+                self._tokens_done += self._tokens_now
+                self._tokens_now = 0
+            elif event.get("type") == "message_delta" and (output := (event.get("usage") or {}).get("output_tokens")):
+                # 页面「工作中」那行显示这一轮已输出多少 tokens
+                self._tokens_now = int(output)
+                self.emit({"type": "usage", "output_tokens": self._tokens_done + self._tokens_now})
+            if event.get("type") != "content_block_delta":
                 return
             delta = event.get("delta") or {}
             if delta.get("type") == "text_delta":
@@ -266,6 +307,7 @@ class ClaudeRun(Run):
                         if not self._steers or self._steers == steers_at_close:
                             self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
                             suggesting = True  # 再等一会儿「猜你下一句」，等不到就结束
+                            self.settle()  # 页面这时就当这一轮结束了，不用陪着等
                             continue
                         # 追加的消息在结果之后才被读到时，AI 会紧接着再答一轮，要等那一轮的结果。
                         self._closing = True
@@ -356,21 +398,36 @@ class ClaudeChat(ChatBackend):
         return settings.get("model") or (settings.get("env") or {}).get("ANTHROPIC_MODEL") \
             or os.environ.get("ANTHROPIC_MODEL", "")
 
-    def _timestamps(self, session_id: str) -> dict[str, int]:
-        """SDK 返回的历史消息不带时间，从会话文件里按 uuid 取。"""
+    def _file_extras(self, session_id: str) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """从会话文件里补 SDK 没给的：每条消息的时间（按 uuid），以及运行中插进来的用户消息
+        （终端里干活时发的消息记成 queued_command 附加记录，SDK 读历史时会跳过）。"""
         stamps: dict[str, int] = {}
+        queued: list[dict[str, Any]] = []
         for line in (_read_session_file(session_id, None) or "").splitlines():
             try:
                 record = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(record, dict) and record.get("uuid") and (ts := iso_ms(record.get("timestamp"))):
+            if not isinstance(record, dict):
+                continue
+            ts = iso_ms(record.get("timestamp"))
+            if record.get("uuid") and ts:
                 stamps[record["uuid"]] = ts
-        return stamps
+            if blocks := queued_blocks(record):
+                for index, block in enumerate(blocks):
+                    item = _dict_block_item("user", block)
+                    if not item or not _visible(item):
+                        continue
+                    if ts:
+                        item["ts"] = ts
+                    if item["kind"] == "user" and (mid := message_id(record.get("uuid"), index)):
+                        item["mid"] = mid
+                    queued.append(item)
+        return stamps, queued
 
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        stamps = self._timestamps(session_id)
+        stamps, queued = self._file_extras(session_id)
         # 不限工作目录：任何项目里的会话都能读
         for message in get_session_messages(session_id, directory=None):
             if message.parent_tool_use_id or message.type not in ("user", "assistant"):
@@ -386,7 +443,7 @@ class ClaudeChat(ChatBackend):
                     if item["kind"] in ("user", "text") and (mid := message_id(message.uuid, index)):
                         item["mid"] = mid
                     items.append(item)
-        return merge_thinking(items)
+        return merge_thinking(_insert_by_time(items, queued))
 
     def remove_session(self, session_id: str) -> None:
         self.ensure_idle(session_id)

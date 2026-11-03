@@ -18,6 +18,8 @@ import { adoptMessageIds } from './messageIds'
 import { buildBlocks, pushImage, pushUser, turnEndKeys, type Block } from './transcript'
 import { provideFeedback } from './feedback'
 import { formatChineseCompactNumber } from '../numberFormat'
+import { formatElapsed } from './progress'
+import { toolSummary, toolVerb } from './toolSummary'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
@@ -217,10 +219,33 @@ function settleLive() {
   }
 }
 
-const streamingNow = computed(() => {
+/** 「工作中」那行：当前步骤（思考 / 回复 / 正在运行哪个工具）、已用时间、已输出 tokens。 */
+const outputTokens = ref(0)
+const now = ref(Date.now())
+let clock = 0
+watch(() => !!run.value, active => {
+  clearInterval(clock)
+  if (!active) return
+  now.value = Date.now()
+  clock = window.setInterval(() => { now.value = Date.now() }, 1000)
+}, { immediate: true })
+const step = computed(() => {
   const last = items.value[items.value.length - 1]
-  return !!last && (last.kind === 'text' || last.kind === 'thinking') && !!last.live
+  if (last?.kind === 'thinking' && last.live) return '思考中'
+  if (last?.kind === 'text' && last.live) return '回复中'
+  if (last?.kind === 'tool' && !last.result) {
+    const summary = toolSummary(last.name, last.input)
+    return `正在${toolVerb(last.name)}${summary ? ` ${summary.length > 40 ? `${summary.slice(0, 40)}…` : summary}` : ''}`
+  }
+  return '工作中'
 })
+const progressLine = computed(() => {
+  const started = run.value?.started_at
+  const parts = [started ? formatElapsed((now.value - started) / 1000) : '',
+    outputTokens.value ? `↓ ${formatChineseCompactNumber(outputTokens.value)} tokens` : '']
+  return [step.value, ...parts].filter(Boolean).join(' · ')
+})
+
 
 function nearBottom() {
   const el = scroller.value
@@ -309,6 +334,9 @@ function onEvent(event: RunEvent) {
       }
       break
     }
+    case 'usage':
+      outputTokens.value = event.output_tokens
+      break
     case 'goal':
       goal.value = event.goal
       break
@@ -322,7 +350,10 @@ function onEvent(event: RunEvent) {
       else items.value.push({ key: nextKey(), kind: 'error', text: event.message, retry })
       break
     }
+    case 'settled':
     case 'done':
+      // settled 之后同一条事件流还会来 suggestion 和 done，done 时不再重复收尾
+      if (event.type === 'done' && !run.value) break
       run.value = null
       settleLive()
       permissions.value = []
@@ -346,6 +377,7 @@ async function adoptIds(id: string | null) {
 
 function attach(summary: RunSummary, after: number) {
   controller?.abort()
+  outputTokens.value = 0
   const current = new AbortController()
   controller = current
   attachedRun = summary.run_id
@@ -562,7 +594,7 @@ watch(() => props.runId, (next, previous) => {
 })
 
 onMounted(() => openSession(sessionId.value))
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
 </script>
 
 <template>
@@ -591,7 +623,7 @@ onBeforeUnmount(() => controller?.abort())
           </div>
           <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="running" />
         </template>
-        <div v-if="running && !streamingNow && !permissions.length" class="working"><span class="spinner" />{{ info.label }} 正在工作…</div>
+        <div v-if="running && !permissions.length" class="working"><span class="spinner" /><span class="progress">{{ progressLine }}</span></div>
       </div>
 
       <footer
@@ -686,6 +718,7 @@ onBeforeUnmount(() => controller?.abort())
 .process-head .chevron { font-size: 12px; }
 .process-body { display: flex; flex-direction: column; gap: 10px; }
 .process-body > * { flex-shrink: 0; }
+.progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
 .composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 6px 16px 16px; max-width: 920px; box-sizing: border-box; }

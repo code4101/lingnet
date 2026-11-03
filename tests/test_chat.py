@@ -104,11 +104,11 @@ def test_run_streams_events_and_waits_for_approval(client, lingnet, fake_claude)
     assert client.post(f"{URL}/runs/{run['run_id']}/permissions/{pending[0]['request_id']}", headers=ADMIN,
                        json={"allow": False, "message": "不行"}).status_code == 200
     seen = list(events(client, run["run_id"]))
-    assert [e["type"] for e in seen] == ["session", "items", "permission", "permission_resolved", "items", "result", "done"]
+    assert [e["type"] for e in seen] == ["session", "items", "permission", "permission_resolved", "items", "result", "settled", "done"]
     assert seen[4]["items"] == [{"kind": "text", "text": "deny:写文件"}]
     assert seen[-1]["session_id"] == "s1"
     # 续接只返回游标之后的事件。
-    assert [e["type"] for e in events(client, run["run_id"], after=5)] == ["result", "done"]
+    assert [e["type"] for e in events(client, run["run_id"], after=5)] == ["result", "settled", "done"]
     assert client.get(f"{URL}/runs", headers=ADMIN).json() == []
     # 本机对话使用原生提示词，只额外挂上灵网工具。
     options = fake_claude[0].options
@@ -268,3 +268,28 @@ def test_session_items_carry_time_and_thinking_duration(lingnet, monkeypatch):
         {"kind": "thinking", "text": "想一想\n\n再想想", "ts": start + 12500, "duration_ms": 12500},
         {"kind": "text", "text": "好的", "ts": start + 13000, "mid": "c"},
     ]
+
+
+def test_session_items_include_messages_sent_mid_turn(lingnet, monkeypatch):
+    def message(uuid, kind, content):
+        return SessionMessage(type=kind, uuid=uuid, session_id="s1", message={"content": content}, parent_tool_use_id=None)
+
+    history = [message("a", "user", "先做这个"), message("b", "assistant", [{"type": "text", "text": "好的"}]),
+               message("c", "assistant", [{"type": "text", "text": "做完了"}])]
+    records = [{"uuid": "a", "timestamp": "2026-11-03T00:00:00.000Z"}, {"uuid": "b", "timestamp": "2026-11-03T00:00:10.000Z"},
+               {"uuid": "c", "timestamp": "2026-11-03T00:00:30.000Z"},
+               # 终端里干活时插进来的消息：queued_command 附加记录，带截图的是文字 + 图片块
+               {"type": "attachment", "uuid": "q1", "timestamp": "2026-11-03T00:00:20.000Z", "attachment": {
+                   "type": "queued_command", "origin": {"kind": "human"},
+                   "prompt": [{"type": "text", "text": "[Image #1] 顺便看下这个"},
+                              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}},
+               {"type": "attachment", "uuid": "q2", "timestamp": "2026-11-03T00:00:21.000Z", "attachment": {
+                   "type": "queued_command", "origin": {"kind": "human"}, "prompt": "还有一句"}},
+               {"type": "attachment", "uuid": "q3", "timestamp": "2026-11-03T00:00:22.000Z", "attachment": {
+                   "type": "queued_command", "origin": {"kind": "task-notification"}, "prompt": "后台任务通知"}}]
+    monkeypatch.setattr(chat_module, "get_session_messages", lambda session_id, directory: history)
+    monkeypatch.setattr(chat_module, "_read_session_file", lambda session_id, directory: "\n".join(json.dumps(r) for r in records))
+    items = lingnet.chats["claude-code"].session_items("s1")
+    assert [(i["kind"], i.get("text", "")) for i in items] == [
+        ("user", "先做这个"), ("text", "好的"), ("user", "[Image #1] 顺便看下这个"), ("image", ""), ("user", "还有一句"),
+        ("text", "做完了")]

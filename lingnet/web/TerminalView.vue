@@ -10,6 +10,7 @@ import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
 import { provideFeedback } from './chat/feedback'
 import { TerminalSubmission } from './terminalSubmission'
+import { parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
 import { TerminalSessionCache } from './terminalSessionCache'
 
@@ -78,6 +79,25 @@ const placeholder = computed(() => `发给「${current.value.name || '终端'}�
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const busy = computed(() => current.value.status === 'busy' || current.value.status === 'shell')
 const waiting = computed(() => current.value.status === 'waiting')
+
+/** 运行中每 3 秒读一次终端屏幕，取 CC 状态行里的用时、tokens、思考状态（读一次约 0.4 秒，页面不可见时不读）。 */
+const progress = ref('')
+let progressTimer = 0
+async function pullProgress() {
+  const session = current.value
+  if (!session.control || !busy.value || document.visibilityState !== 'visible') return
+  try {
+    const text = (await api.terminalScreen(session.id)).text
+    if (current.value.id === session.id) progress.value = parseTerminalStatus(text)
+  } catch { /* 读不到就只显示「工作中」 */ }
+}
+watch([busy, () => current.value.id], ([running]) => {
+  clearInterval(progressTimer)
+  progress.value = ''
+  if (!running) return
+  void pullProgress()
+  progressTimer = window.setInterval(pullProgress, 3000)
+}, { immediate: true })
 const turnEnds = computed(() => turnEndKeys(items.value, busy.value))
 const blocks = computed(() => buildBlocks(items.value, turnEnds.value))
 const openProcesses = ref(new Set<string>())
@@ -325,6 +345,7 @@ onMounted(async () => {
   ]
 })
 onBeforeUnmount(() => {
+  clearInterval(progressTimer)
   timers.forEach(clearInterval)
   clearImages()
 })
@@ -349,7 +370,7 @@ onBeforeUnmount(() => {
         <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
       </template>
       <div v-if="busy" class="working">
-        <span class="spinner" />{{ STATUS[session.status] }}…
+        <span class="spinner" />{{ STATUS[session.status] }}{{ progress ? ` ${progress}` : '…' }}
         <button v-if="session.control" class="stop" title="打断（同终端里按 Esc）" @click="press('esc')">停止</button>
       </div>
     </div>

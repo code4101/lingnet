@@ -77,6 +77,9 @@ class Run(ABC):
         #: 用户点了停止（不再自动续跑目标）；auto_rounds：目标自动续跑到第几轮（用户发起的为 0）。
         self.interrupted = False
         self.auto_rounds = 0
+        #: 这一轮已出结果，进程只是在等收尾消息（如「猜你下一句」）：对页面和会话已算空闲，新一轮来了就直接结束它。
+        self.settled = False
+        self.started_at = int(time.time() * 1000)
         self.events: list[dict[str, Any]] = []
         self.done = False
         self.finished_at = 0.0
@@ -119,7 +122,8 @@ class Run(ABC):
         try:
             await self.execute()
         except asyncio.CancelledError:
-            self.emit({"type": "error", "message": "已停止"})
+            if not self.settled:  # 收尾阶段被新一轮顶掉不算停止
+                self.emit({"type": "error", "message": "已停止"})
         except Exception as exc:  # noqa: BLE001 - 错误原样交给页面显示
             self.emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         finally:
@@ -156,11 +160,22 @@ class Run(ABC):
             raise LookupError("审批请求不存在或已处理")
         future.set_result(answer)
 
+    @property
+    def busy(self) -> bool:
+        """还在干活：没结束，也不是出完结果只等收尾消息。"""
+        return not self.done and not self.settled
+
+    def settle(self) -> None:
+        """这一轮已出结果：告诉页面可以当作结束了（停止转圈、发排队的消息），之后的收尾消息照常推送。"""
+        if not self.settled:
+            self.settled = True
+            self.emit({"type": "settled", "session_id": self.session_id})
+
     def summary(self) -> dict[str, Any]:
         pending = [e for e in self.events if e["type"] == "permission" and e["request_id"] in self.pending]
         return {"run_id": self.id, "ai": self.backend.id, "session_id": self.session_id, "done": self.done,
                 "prompt": self.prompt, "permission_mode": self.permission_mode, "model": self.model,
-                "effort": self.effort, "pending_permissions": pending,
+                "effort": self.effort, "pending_permissions": pending, "started_at": self.started_at,
                 "event_count": len(self.events)}
 
 
@@ -252,7 +267,7 @@ class ChatBackend(ABC):
         """删除会话；会话不存在时抛 FileNotFoundError。"""
 
     def active_runs(self) -> dict[str, str]:
-        return {run.session_id: run.id for run in self.runs.values() if not run.done and run.session_id}
+        return {run.session_id: run.id for run in self.runs.values() if run.busy and run.session_id}
 
     def ensure_idle(self, session_id: str) -> None:
         if session_id in self.active_runs():
@@ -303,6 +318,9 @@ class ChatBackend(ABC):
         self.check_model(model, effort)
         workdir = self.run_cwd(session_id, cwd)
         if session_id:
+            for old in self.runs.values():  # 上一轮已出结果、只在等收尾消息：直接结束，不让用户等
+                if old.session_id == session_id and old.settled and not old.done and old.task:
+                    old.task.cancel()
             self.ensure_idle(session_id)
             sessions = getattr(self.node, "sessions", None)
             if sessions is not None and sessions.in_terminal(self.id, session_id):

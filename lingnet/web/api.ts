@@ -118,8 +118,12 @@ export type RunEvent = { seq: number; ts: number } & (
   | { type: 'error'; message: string }
   /** 目标（/goal）的最新状态；goal 为 null 表示已清除。 */
   | { type: 'goal'; goal: Goal | null }
+  /** 这一轮到目前为止输出的 tokens（运行中更新）。 */
+  | { type: 'usage'; output_tokens: number }
   /** 「猜你下一句」：这一轮结束后 AI 预测的用户下一句话。 */
   | { type: 'suggestion'; text: string }
+  /** 这一轮已出结果，进程只是在等收尾消息（如「猜你下一句」）：页面按结束处理，事件流继续收。 */
+  | { type: 'settled'; session_id?: string | null }
   | { type: 'done'; session_id?: string | null }
 )
 
@@ -144,6 +148,8 @@ export interface ChatModel { id: string; label: string; efforts: string[]; defau
 export interface RunSummary {
   run_id: string; ai: string; session_id: string | null; done: boolean; prompt: string; permission_mode: PermissionMode
   pending_permissions: PermissionRequest[]; event_count: number
+  /** 这一轮开始的时间（毫秒）。 */
+  started_at?: number
 }
 /** 已上传到本节点的附件；图片直接交给 AI，其他文件在消息里给出本机路径。 */
 export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }

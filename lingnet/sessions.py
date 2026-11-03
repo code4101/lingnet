@@ -146,7 +146,7 @@ class Sessions:
         # lookup 查到的条目不带 ai（索引里的由 _entries 补上）
         entry = self._fill({**entry, "ai": ai}) if entry else {}
         runs = [run for run in chat.runs.values() if run.session_id == sid]
-        active = next((run for run in runs if not run.done), None)
+        active = next((run for run in runs if run.busy), None)
         latest = max((run.events[-1]["ts"] for run in runs if run.events), default=0)
         prompt = next((run.prompt for run in runs if run.prompt), "")
         return {"ai": ai, "id": sid, "group": "web",
