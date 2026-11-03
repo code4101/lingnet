@@ -1,0 +1,30 @@
+import json
+
+from lingnet import activity
+from lingnet.activity import Activity
+
+
+def test_spans_join_close_records_and_read_incrementally(tmp_path, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(activity.time, "monotonic", lambda: clock[0])
+    path = tmp_path / "s.jsonl"
+
+    def write(*stamps):
+        with path.open("a") as file:
+            file.write("".join(json.dumps({"type": "user", "timestamp": s}) + "\n" for s in stamps))
+
+    write("2026-11-03T01:00:00Z", "2026-11-03T01:02:00Z", "2026-11-03T01:10:00Z")
+    tracker = Activity()
+    spans = tracker.spans(path)
+    assert [(b - a) // 1000 for a, b in spans] == [120, 0]  # 相隔 2 分钟连成一段，8 分钟后另起一段
+    # 一分钟内再问：直接用缓存，不读新写入的
+    write("2026-11-03T01:11:00Z")
+    assert tracker.spans(path) == spans
+    # 过了一分钟：只读新增部分，接到最后一段上
+    clock[0] += 61
+    assert [(b - a) // 1000 for a, b in tracker.spans(path)] == [120, 60]
+    # 半行（还没写完）留到下次
+    with path.open("a") as file:
+        file.write('{"timestamp": "2026-11-03T05:00:00Z"')
+    clock[0] += 61
+    assert len(tracker.spans(path)) == 2
