@@ -107,11 +107,13 @@ function onKey(event: KeyboardEvent) {
 .remark { display: flex; flex-direction: column; gap: 6px; width: 560px; max-width: 100%; }
 .remark-ops { display: flex; justify-content: flex-end; }
 .tag-input { width: 140px; }
-.tag { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 3px; background: #ecf5ff; color: #409eff; font-size: 11px; line-height: 16px; }
+.tag { margin-right: 6px; color: #a8abb2; font-size: 11px; }
+.tag::after { content: '·'; margin-left: 6px; }
 .line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .del { flex: none; visibility: hidden; padding: 0 4px; border: 0; background: none; color: #c0c4cc; font-size: 11px; cursor: pointer; }
 .line:hover .del { visibility: visible; }
 .del:hover { color: #f56c6c; }
-.summary { min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #909399; cursor: pointer; }
+.summary { min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #a8abb2; cursor: pointer; }
+.summary:hover { color: #606266; }
 .caret { color: #a8abb2; font-size: 12px; line-height: 1; pointer-events: none; }
 </style>

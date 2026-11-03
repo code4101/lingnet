@@ -150,7 +150,9 @@ const meta = computed(() => {
         </div>
       </div>
     </div>
-    <Bubble v-if="user.text" placement="end" shape="corner" max-width="80%" class="user-bubble">
+    <!-- 提问和它下面的评论、图标同宽：评论左边与气泡左边对齐，不往左铺满整行 -->
+    <div class="user-col">
+    <Bubble v-if="user.text" placement="end" shape="corner" max-width="100%" class="user-bubble">
       <template #content>
         <div class="user-text">
           <template v-for="(piece, n) in pieces" :key="n">
@@ -173,6 +175,7 @@ const meta = computed(() => {
       <span v-if="item.kind === 'user' && item.steered" class="steered" title="运行中引导进这一轮的消息">↳ 引导</span>
       <FeedbackBar v-if="mid" :mid="mid" align="end"><span class="meta">{{ meta }}</span></FeedbackBar>
       <span v-else class="meta">{{ meta }}</span>
+    </div>
     </div>
   </div>
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
@@ -221,6 +224,11 @@ const meta = computed(() => {
 }
 .viewer-save:hover { opacity: 1; }
 .user-text { white-space: pre-wrap; word-break: break-word; }
+.user-col { display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 80%; margin-left: auto; }
+.user-col > .foot { align-self: stretch; }
+.user-col > .foot > .feedback.end { flex: 1 1 0; }
+/* 评论行不撑宽这一列：列宽由气泡（或图标行）决定，评论在这个宽度里截断 */
+.user-col :deep(.feedback .line) { contain: inline-size; align-self: stretch; }
 .assistant :deep(img.local-image) { display: block; max-width: min(100%, 480px); max-height: 360px; margin: 4px 0; border: 1px solid #ebeef5; border-radius: 8px; cursor: zoom-in; }
 .assistant :deep(img.local-image:not([src])) { width: 120px; height: 80px; background: #f5f7fa; }
 .assistant :deep(.local-missing) { color: #909399; font-size: 12px; }
