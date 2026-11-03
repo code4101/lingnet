@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { ComposerDraft } from '../lingnet/web/chat/composerDraft.ts'
+
+function fixture() {
+  const values = new Map<string, string>()
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) } }
+  return { draft: new ComposerDraft(storage), storage }
+}
+
+test('a delayed send response never clears text edited while waiting', () => {
+  const { draft } = fixture()
+  draft.activate('cc', null)
+  draft.update('第一条')
+  const sending = draft.snapshot()
+  draft.update('下一条，手机上继续写的文字')
+  assert.equal(draft.acknowledge(sending), false)
+  assert.equal(draft.text, '下一条，手机上继续写的文字')
+})
+
+test('failed send and page reload preserve the exact unsent text', () => {
+  const { draft, storage } = fixture()
+  draft.activate('cc', null)
+  draft.update('  第一行\n第二行\n')
+  draft.snapshot() // 请求失败，不确认
+  const reloaded = new ComposerDraft(storage)
+  assert.equal(reloaded.activate('cc', null), '  第一行\n第二行\n')
+  assert.equal(reloaded.acknowledge(reloaded.snapshot()), true)
+  assert.equal(new ComposerDraft(storage).activate('cc', null), '')
+})
+
+test('new session ID migrates a newer draft without making the old send its owner', () => {
+  const { draft, storage } = fixture()
+  draft.activate('cc', null)
+  draft.update('第一条')
+  const sending = draft.snapshot()
+  draft.update('下一条')
+  draft.move('cc', 'created-id')
+  assert.equal(draft.acknowledge(sending), false)
+  assert.equal(new ComposerDraft(storage).activate('cc', 'created-id'), '下一条')
+  assert.equal(new ComposerDraft(storage).activate('cc', null), '')
+})
+
+test('switching A to B to A invalidates the original send response', () => {
+  const { draft } = fixture()
+  draft.activate('cc', 'a')
+  draft.update('保留的草稿')
+  const sending = draft.snapshot()
+  draft.activate('cc', 'b')
+  draft.update('B 的草稿')
+  assert.equal(draft.activate('cc', 'a'), '保留的草稿')
+  assert.equal(draft.acknowledge(sending), false)
+})
+
+test('storage being unavailable does not interrupt sending', () => {
+  const fail = () => { throw new Error('storage disabled') }
+  const draft = new ComposerDraft({ getItem: fail, setItem: fail, removeItem: fail })
+  draft.activate('cc', null)
+  draft.update('hello')
+  draft.move('cc', 'id')
+  assert.equal(draft.acknowledge(draft.snapshot()), true)
+})
