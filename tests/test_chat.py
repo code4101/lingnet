@@ -409,3 +409,11 @@ def test_permanent_errors_not_retried():
     assert chat_module.transient_error("API Error: 529 overloaded_error")
     for text in ("API Error: 401 authentication_error", "Prompt is too long", "Credit balance is too low", "error_during_execution", None):
         assert not chat_module.transient_error(text)
+
+
+def test_rename_feedback_tag_api(client, lingnet, monkeypatch):
+    # 请求体按 JSON 收（模型定义在函数里时 FastAPI 会误当查询参数，报 Field required）
+    calls = []
+    monkeypatch.setattr(lingnet.node.feedback, "rename_tag", lambda old, new: calls.append((old, new)) or 1)
+    resp = client.post("/api/lingnet/admin/feedback/tags/rename", headers=ADMIN, json={"old": "设计", "new": "版式"})
+    assert resp.status_code == 200 and resp.json() == {"changed": 1} and calls == [("设计", "版式")]

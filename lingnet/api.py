@@ -13,12 +13,13 @@ import time
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from lingnet import btw
+from lingnet.keywire import Sessions, seal
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
@@ -275,6 +276,11 @@ def _secret_path(path: Path) -> bool:
             or name.endswith(_SECRET_SUFFIX))
 
 
+class TagRename(BaseModel):
+    old: str
+    new: str
+
+
 class ComboRoute(BaseModel):
     cells: dict[str, list[str]] = {}
 
@@ -338,6 +344,19 @@ def peer_router(node: Node) -> APIRouter:
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
         return item
+
+    @router.put("/resources/{resource_id}")
+    def save_resource(resource_id: str, body: dict[str, Any] = Body(...)):
+        item = node.host.save_resource("" if resource_id == "_new" else resource_id, body)
+        if item is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "本机不提供资源")
+        return item
+
+    @router.delete("/resources/{resource_id}")
+    def delete_resource(resource_id: str):
+        if not node.host.delete_resource(resource_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
+        return {"ok": True}
 
     @router.get("/sessions")
     def list_sessions(limit: int = Query(30, ge=1, le=200)):
@@ -703,6 +722,44 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         combos.delete_route(model)
         return {"ok": True}
 
+    keywire = Sessions()
+
+    @router.put("/combos/channels/{rid}")
+    def save_channel(rid: str, body: dict[str, Any] = Body(...)):
+        """rid 为 _new 即新建；新 Key 放在 key_box 里（keywire 加密），不收明文。"""
+        fields = {k: v for k, v in body.items() if k not in ("api_key", "key_box")}
+        if body.get("key_box"):
+            try:
+                fields["api_key"] = keywire.open_box(body["key_box"])
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        return _call(combos.save_channel, "" if rid == "_new" else rid, fields)
+
+    @router.delete("/combos/channels/{rid}")
+    def delete_channel(rid: str):
+        _call(combos.delete_channel, rid)
+        return {"ok": True}
+
+    @router.post("/combos/channels/{rid}/key")
+    def reveal_channel_key(rid: str, body: dict[str, Any] = Body(...)):
+        """按页面给的一次性 RSA 公钥加密返回 Key 明文。"""
+        try:
+            return {"parts": seal(body["public_key"], _call(combos.channel_key, rid))}
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    @router.put("/combos/layout/{name}")
+    def set_combo_layout(name: str, body: dict[str, Any] = Body(...)):
+        _call(combos.set_layout, name, list(body.get("order") or []))
+        return {"ok": True}
+
+    @router.post("/combos/keywire")
+    def open_keywire(body: dict[str, Any] = Body(...)):
+        try:
+            return keywire.open(body["public_key"])
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
     @router.post("/combos/try")
     async def try_combo(payload: ComboTry):
         return await run_in_threadpool(_call, combos.try_combo, payload.model, payload.harness, payload.resource)
@@ -776,10 +833,6 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def feedback_tags():
         """用过的评论标签（按次数排），输入标签时给候选。"""
         return feedback.tags()
-
-    class TagRename(BaseModel):
-        old: str
-        new: str
 
     @router.post("/feedback/tags/rename")
     def rename_feedback_tag(body: TagRename):
