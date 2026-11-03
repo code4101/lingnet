@@ -145,6 +145,10 @@ export interface PermissionAnswer { allow: boolean; message?: string; interrupt?
 
 /** device：「工程」条目，即和一台设备互发的消息与文件 */
 export type SessionAi = 'claude-code' | 'codex' | 'device'
+export interface BtwAnswer {
+  answer: string; duration_ms: number
+  usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+}
 export type SessionGroup = 'web' | 'terminal' | 'auto' | 'history'
 export type SessionStatus = 'busy' | 'idle' | 'waiting' | 'shell' | 'closed'
 export interface Session {
@@ -300,6 +304,9 @@ export function createApi(binding: LingnetHostBinding) {
     closeSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/close`)),
     renameSession: (ai: string, id: string, name: string) =>
       data(http.post<{ name: string }>(`${ADMIN}/sessions/${ai}/${id}/rename`, { name })),
+    /** 旁问（/btw）：带这个 CC 会话的上下文问题外话，不打断、不写进原会话；要读长上下文，给足时间。 */
+    askBtw: (ai: string, id: string, question: string, cwd: string) =>
+      data(http.post<BtwAnswer>(`${ADMIN}/sessions/${ai}/${id}/btw`, { question, cwd }, { timeout: 330_000 })),
     orderWebSessions: (ids: string[]) => data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/web-order`, { ids })),
     /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
     terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>
@@ -331,8 +338,9 @@ export function createApi(binding: LingnetHostBinding) {
     feedbackList: (filters: FeedbackFilters = {}, limit = 100, offset = 0) =>
       data(http.get<{ total: number; items: FeedbackRecord[] }>(`${ADMIN}/feedback`, { params: { ...filters, limit, offset } })),
     /** 同一条消息重复保存是更新；评价清空且没有文字时删除，返回 null。 */
-    saveFeedback: (ai: FeedbackAi, sessionId: string, messageId: string, input: FeedbackInput) =>
-      data(http.post<{ item: FeedbackRecord | null }>(`${ADMIN}/feedback`, { ai, session_id: sessionId, message_id: messageId, ...input }))
+    /** 一条消息可以有多条反馈：不带 id 是新增一条，带 id 是改那一条（改成全空即删除，返回 null）。 */
+    saveFeedback: (ai: FeedbackAi, sessionId: string, messageId: string, input: FeedbackInput, id?: string) =>
+      data(http.post<{ item: FeedbackRecord | null }>(`${ADMIN}/feedback`, { ai, session_id: sessionId, message_id: messageId, ...input, id }))
         .then(r => r.item),
     deleteFeedback: (id: string) => http.delete(`${ADMIN}/feedback/${id}`),
     async exportFeedback(filters: FeedbackFilters = {}) {

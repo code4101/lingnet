@@ -74,25 +74,40 @@ def test_message_ids_come_from_records_not_positions(homes):
     assert [(i["kind"], i["mid"]) for i in codex_items] == [("user", "cu1"), ("text", "msg_c1")]
 
 
-def test_downvote_with_context_then_edit_is_idempotent(store):
+def test_downvote_with_context_then_edit_by_id(store):
     saved = store.save("claude-code", CLAUDE_SID, "a3", "down")
     snap = saved["snapshot"]
     assert saved["role"] == "assistant" and snap["text"].startswith("设置页做好了")
     assert snap["prompt"] == "做一个设置页" and snap["prompt_mid"] == "u1" and snap["tools"] == ["Edit"]
     assert snap["cwd"] == "/work/demo"
-    # 补类别、评论、期望：还是同一条
+    # 带 id 补类别、评论、期望：还是同一条
     again = store.save("claude-code", CLAUDE_SID, "a3", "down", ["ui-not-clean", "ui-not-clean"],
-                       "按钮太多", "只留一个保存按钮")
+                       "按钮太多", "只留一个保存按钮", feedback_id=saved["id"])
     assert again["id"] == saved["id"] and again["categories"] == ["ui-not-clean"]
     assert again["created_at"] == saved["created_at"] and again["snapshot"] == snap
-    # 重复点赞不产生重复样本
+    # 带 id 反复改不产生重复样本
     for _ in range(3):
-        store.save("claude-code", CLAUDE_SID, "a3", "up", ["ui-not-clean"], "按钮太多")
+        store.save("claude-code", CLAUDE_SID, "a3", "up", ["ui-not-clean"], "按钮太多", feedback_id=saved["id"])
     assert store.query()["total"] == 1
-    assert store.get_for("claude-code", CLAUDE_SID, "a3")["rating"] == "up"
+    assert store.list_for("claude-code", CLAUDE_SID, "a3")[0]["rating"] == "up"
     # 清空评价且无文字 → 删除
-    assert store.save("claude-code", CLAUDE_SID, "a3", "") is None
+    assert store.save("claude-code", CLAUDE_SID, "a3", "", feedback_id=saved["id"]) is None
     assert store.query()["total"] == 0
+    # 改别的消息的反馈要报错
+    other = store.save("claude-code", CLAUDE_SID, "a3", remark="x")
+    with pytest.raises(LingnetError):
+        store.save("claude-code", CLAUDE_SID, "u1", remark="y", feedback_id=other["id"])
+
+
+def test_one_message_many_comments(store):
+    first = store.save("claude-code", CLAUDE_SID, "a3", remark="第一条", tag="文风")
+    second = store.save("claude-code", CLAUDE_SID, "a3", remark="第二条")
+    assert first["id"] != second["id"]
+    assert [r["remark"] for r in store.list_for("claude-code", CLAUDE_SID, "a3")] == ["第一条", "第二条"]
+    # 改其中一条、删其中一条，另一条不受影响
+    store.save("claude-code", CLAUDE_SID, "a3", remark="第一条改过", tag="文风", feedback_id=first["id"])
+    store.delete(second["id"])
+    assert [r["remark"] for r in store.list_for("claude-code", CLAUDE_SID, "a3")] == ["第一条改过"]
 
 
 
@@ -101,10 +116,10 @@ def test_remark_alone_is_kept_and_survives_rating(store, tmp_path):
     saved = store.save("claude-code", CLAUDE_SID, "a3", remark="  先记下这个回答的写法，以后再归类  ")
     assert saved["rating"] == "" and saved["remark"] == "先记下这个回答的写法，以后再归类"
     # 之后点赞、补类别都带着原来的评论
-    again = store.save("claude-code", CLAUDE_SID, "a3", "up", remark=saved["remark"])
+    again = store.save("claude-code", CLAUDE_SID, "a3", "up", remark=saved["remark"], feedback_id=saved["id"])
     assert again["id"] == saved["id"] and again["remark"] == saved["remark"]
     # 清空评论且没有评价 → 删除
-    assert store.save("claude-code", CLAUDE_SID, "a3") is None
+    assert store.save("claude-code", CLAUDE_SID, "a3", feedback_id=saved["id"]) is None
     # 旧库没有 remark 列：打开时补上
     import sqlite3
     db = sqlite3.connect(tmp_path / "old.db")
@@ -117,6 +132,9 @@ def test_remark_alone_is_kept_and_survives_rating(store, tmp_path):
     db.close()
     old = Feedback(tmp_path / "old.db", claude_dir=store.claude_dir, codex_home=store.codex_home)
     assert old.save("claude-code", CLAUDE_SID, "a3", remark="补上了")["remark"] == "补上了"
+    # 旧库的「一条消息一条」唯一约束已去掉：同一条消息能再加一条
+    old.save("claude-code", CLAUDE_SID, "a3", remark="再来一条")
+    assert len(old.list_for("claude-code", CLAUDE_SID, "a3")) == 2
 
 def test_user_message_feedback_carries_answer(store):
     saved = store.save("claude-code", CLAUDE_SID, "u2#1", "down", comment="我的要求说得不清楚")
@@ -169,18 +187,19 @@ def test_categories_are_reusable_vocabulary(store):
 
 
 def test_snapshot_survives_deleted_session(store, homes):
-    store.save("claude-code", CLAUDE_SID, "a3", "down")
+    first = store.save("claude-code", CLAUDE_SID, "a3", "down")
     next((homes[0] / "projects").glob(f"*/{CLAUDE_SID}.jsonl")).unlink()
-    updated = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="仍可修改")
+    updated = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="仍可修改", feedback_id=first["id"])
     assert updated["comment"] == "仍可修改" and updated["snapshot"]["prompt"] == "做一个设置页"
 
 
 def test_derived_refs_keep_raw_feedback(store):
     saved = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="原话")
-    linked = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="原话", derived=["memory:ui.md", "memory:ui.md"])
+    linked = store.save("claude-code", CLAUDE_SID, "a3", "down", comment="原话", derived=["memory:ui.md", "memory:ui.md"],
+                        feedback_id=saved["id"])
     assert linked["derived"] == ["memory:ui.md"] and linked["id"] == saved["id"]
     # 不传 derived 不会清掉已有引用
-    assert store.save("claude-code", CLAUDE_SID, "a3", "up", comment="原话")["derived"] == ["memory:ui.md"]
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", comment="原话", feedback_id=saved["id"])["derived"] == ["memory:ui.md"]
 
 
 def test_feedback_api_is_admin_only(tmp_path, homes):
@@ -196,8 +215,12 @@ def test_feedback_api_is_admin_only(tmp_path, homes):
     assert client.get(base, headers=bearer(instance)).status_code == 403  # 设备令牌不能读人工反馈
     assert client.get("/api/lingnet/feedback", headers=bearer(instance)).status_code == 404
     item = client.post(base, headers=ADMIN, json=body).json()["item"]
-    item2 = client.post(base, headers=ADMIN, json={**body, "categories": ["verbose"], "comment": "太长"}).json()["item"]
+    item2 = client.post(base, headers=ADMIN, json={**body, "categories": ["verbose"], "comment": "太长", "id": item["id"]}).json()["item"]
     assert item2["id"] == item["id"]
+    # 不带 id 是同一条消息的另一条
+    extra = client.post(base, headers=ADMIN, json={**body, "remark": "另一条"}).json()["item"]
+    assert extra["id"] != item["id"]
+    assert client.delete(f"{base}/{extra['id']}", headers=ADMIN).status_code == 200
     assert client.post(base, headers=ADMIN, json={**body, "message_id": "zzz"}).status_code == 404
     assert client.post(base, headers=ADMIN, json={**body, "categories": ["nope"]}).status_code == 400
     listed = client.get(base, headers=ADMIN, params={"category": "verbose"}).json()
@@ -216,14 +239,15 @@ def test_remark_tag_defaults_and_custom(store):
     # 评论默认标签「评论」，可改成任意标签，之后不传标签就沿用
     saved = store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦")
     assert saved["tag"] == "评论"
-    custom = store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag=" 文风 ")
+    fid = saved["id"]
+    custom = store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag=" 文风 ", feedback_id=fid)
     assert custom["tag"] == "文风"
-    assert store.save("claude-code", CLAUDE_SID, "a3", "up", remark="写得啰嗦")["tag"] == "文风"
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", remark="写得啰嗦", feedback_id=fid)["tag"] == "文风"
     # 空标签回到默认；没有评论就没有标签
-    assert store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="")["tag"] == "评论"
-    assert store.save("claude-code", CLAUDE_SID, "a3", "up", tag="文风")["tag"] == ""
+    assert store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="", feedback_id=fid)["tag"] == "评论"
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", tag="文风", feedback_id=fid)["tag"] == ""
     # 按标签筛选、搜索评论正文、列出用过的标签
-    store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="文风")
+    store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="文风", feedback_id=fid)
     assert store.query(tag="文风")["total"] == 1 and store.query(tag="评论")["total"] == 0
     assert store.query(q="啰嗦")["total"] == 1
     assert store.tags() == ["文风", "评论"]

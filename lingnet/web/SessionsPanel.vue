@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { errorMessage, useApi, type ChatInfo, type Conversation, type Session, type SessionGroup } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
+import BtwPanel from './chat/BtwPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
 import TerminalView from './TerminalView.vue'
 
@@ -100,13 +101,22 @@ function toggle(key: Key) {
   opened.value = next
 }
 
+/** 刷新是增量合并，不整表替换：已有的会话留在原位、原地更新字段，新会话按后端给的位置插入，消失的移除。
+ *  行不会被挪动或重建，正在重命名、悬停、拖动的那一行不受每 3 秒刷新的打扰。 */
+function merge(old: Session[], next: Session[]): Session[] {
+  const fresh = new Map(next.map(item => [keyOf(item), item]))
+  const result = old.filter(item => fresh.has(keyOf(item))).map(item => Object.assign(item, fresh.get(keyOf(item))))
+  const kept = new Set(result.map(keyOf))
+  next.forEach((item, index) => { if (!kept.has(keyOf(item))) result.splice(Math.min(index, result.length), 0, item) })
+  return result
+}
+
 async function refresh() {
   try {
     const view = await api.sessions()
-    // 正在重命名时先不换列表：会话顺序一变，输入框所在的行被挪动就会失焦（失焦即保存退出）。改完名的下一轮刷新再应用。
-    if (renaming.value) return
     terminalLabel.value = view.terminal_label
-    live.value = { web: view.web, terminal: view.terminal, auto: view.auto }
+    live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
+      auto: merge(live.value.auto, view.auto) }
     historyCounts.value = view.history_counts ?? {}
     conversations.value = await api.conversations().catch(() => conversations.value)
     // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。
@@ -294,6 +304,13 @@ function onMobilePick(value: string) {
 }
 
 const narrow = ref(false)
+/** 旁问栏：整页够宽（侧栏 230 + 对话区 952 + 旁问 340）且选中的是 CC 会话时，紧贴对话区右边，余下空白留在最右；窄屏、手机不显示。 */
+const BTW_MIN_WIDTH = 1530
+const root = ref<HTMLElement>()
+const wide = ref(false)
+let resize: ResizeObserver | undefined
+const btw = computed(() => wide.value && !narrow.value && selected.value.ai === 'claude-code' && selected.value.id
+  ? { ai: selected.value.ai, id: selected.value.id, cwd: current.value?.cwd ?? '' } : null)
 let media: MediaQueryList | undefined
 const syncNarrow = () => { narrow.value = !!media?.matches }
 let timer = 0
@@ -303,6 +320,8 @@ function onHash() {
 }
 
 onMounted(async () => {
+  resize = new ResizeObserver(([entry]) => { wide.value = (entry?.contentRect.width ?? 0) >= BTW_MIN_WIDTH })
+  if (root.value) resize.observe(root.value)
   media = window.matchMedia('(max-width: 768px)')
   syncNarrow()
   media.addEventListener('change', syncNarrow)
@@ -324,12 +343,13 @@ onBeforeUnmount(() => {
   clearInterval(timer)
   clearInterval(axisTimer)
   media?.removeEventListener('change', syncNarrow)
+  resize?.disconnect()
   window.removeEventListener('hashchange', onHash)
 })
 </script>
 
 <template>
-  <div class="sessions-panel" :class="{ narrow }">
+  <div ref="root" class="sessions-panel" :class="{ narrow, 'with-btw': !!btw }">
     <aside v-if="!narrow" class="side">
       <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
       <div class="list">
@@ -423,6 +443,7 @@ onBeforeUnmount(() => {
         @session="onSession" @changed="refresh"
       />
     </section>
+    <BtwPanel v-if="btw" :ai="btw.ai" :session-id="btw.id" :cwd="btw.cwd" />
   </div>
 </template>
 
@@ -476,6 +497,7 @@ onBeforeUnmount(() => {
 .spin circle { fill: none; stroke: var(--ai, #409eff); stroke-width: 1.5; }
 .ask { width: 7px; height: 7px; border-radius: 50%; background: #f56c6c; animation: pulse 1.2s ease-in-out infinite; }
 .hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }
+.with-btw .main { flex: 0 1 952px; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .main > :last-child { flex: 1; min-height: 0; }
 .picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }

@@ -52,7 +52,7 @@ function edit(item: FeedbackRecord) {
 async function save(item: FeedbackRecord) {
   saving.value = true
   try {
-    const saved = await api.saveFeedback(item.ai, item.session_id, item.message_id, draft.value)
+    const saved = await api.saveFeedback(item.ai, item.session_id, item.message_id, draft.value, item.id)
     items.value = saved ? items.value.map(i => i.id === item.id ? saved : i) : items.value.filter(i => i.id !== item.id)
     editing.value = ''
     void reloadCategories()

@@ -631,6 +631,16 @@ function removeQueued(item: Queued) {
 }
 
 /** 手动停止：这一轮结束后队列暂停，不自动往下发。 */
+/** 立即发送（不能引导的 AI，如 Codex）：打断当前这一轮，这条挪到队首，停下后马上发出。
+ *  不经 stop()，所以不会暂停队列。 */
+async function forceQueued(item: Queued) {
+  if (!run.value || item.state === 'sending') return
+  item.state = undefined
+  queuePaused.value = false
+  queued.value = [item, ...queued.value.filter(q => q !== item)]
+  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
 async function stop() {
   if (!run.value) return
   stopping = true
@@ -778,8 +788,12 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
               >重试</button>
               <button
                 v-else-if="canSteer" class="queued-steer" :disabled="item.state === 'sending'"
-                title="不打断当前运行，把这条插进这一轮" @click="steerQueued(item)"
-              >↳ 引导</button>
+                title="立即发送：不打断，插进正在跑的这一轮（引导）" @click="steerQueued(item)"
+              >立即发送</button>
+              <button
+                v-else-if="run" class="queued-steer" :disabled="item.state === 'sending'"
+                title="立即发送：Codex 不能插进正在跑的一轮，先打断它再发这条" @click="forceQueued(item)"
+              >立即发送</button>
             </div>
           </div>
         </div>

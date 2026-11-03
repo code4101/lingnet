@@ -67,11 +67,11 @@ CREATE TABLE IF NOT EXISTS feedback (
     snapshot TEXT NOT NULL DEFAULT '{}',
     derived TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
-    UNIQUE (ai, session_id, message_id)
+    updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS feedback_updated ON feedback(updated_at);
 CREATE INDEX IF NOT EXISTS feedback_session ON feedback(ai, session_id);
+CREATE INDEX IF NOT EXISTS feedback_message ON feedback(ai, session_id, message_id);
 """
 JSON_FIELDS = ("categories", "snapshot", "derived")
 #: 评论的分类标签默认值；用户可以改写成任意标签
@@ -184,6 +184,15 @@ class Feedback:
             if "tag" not in columns:
                 db.execute("ALTER TABLE feedback ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
                 db.execute("UPDATE feedback SET tag = ? WHERE remark != ''", (DEFAULT_TAG,))
+            # 早先一条消息只能有一条反馈（唯一约束）；现在每条评论各占一行，同一条消息可以有多条：旧库重建表去掉约束
+            table_sql = db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'feedback'").fetchone()[0]
+            if "UNIQUE" in table_sql.upper():
+                names = ", ".join(row[1] for row in db.execute("PRAGMA table_info(feedback)"))
+                db.execute("ALTER TABLE feedback RENAME TO feedback_unique_old")
+                db.executescript(SCHEMA)
+                db.execute(f"INSERT INTO feedback ({names}) SELECT {names} FROM feedback_unique_old")
+                db.execute("DROP TABLE feedback_unique_old")
+                db.executescript(SCHEMA)  # 索引随旧表删掉了，重建
             now = time.time()
             db.executemany(
                 "INSERT OR IGNORE INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
@@ -268,8 +277,9 @@ class Feedback:
 
     def save(self, ai: str, session_id: str, message_id: str, rating: str = "", categories: list[str] | None = None,
              comment: str = "", expected: str = "", derived: list[str] | None = None,
-             remark: str = "", tag: str | None = None) -> dict[str, Any] | None:
-        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、评论、期望时删除，返回 None。
+             remark: str = "", tag: str | None = None, feedback_id: str | None = None) -> dict[str, Any] | None:
+        """一条消息可以有多条反馈（每条评论各一行）：不带 feedback_id 是新增一条，带了是改那一条；
+        改成评价清空且没有类别、评论、期望时删除，返回 None。
         remark：评论，不分好坏的一段话；tag：评论的分类标签，任意文字，不传沿用原来的，都没有就是「评论」。"""
         self._check_identity(ai, session_id, message_id)
         if rating not in RATINGS:
@@ -279,7 +289,9 @@ class Feedback:
             raise LingnetError(f"每段文字最多 {TEXT_LIMIT} 字")
         keys = list(dict.fromkeys(categories or []))
         empty = not rating and not keys and not comment and not expected and not remark
-        existing = self.get_for(ai, session_id, message_id)
+        existing = self.get(feedback_id) if feedback_id else None
+        if existing and (existing["ai"], existing["session_id"], existing["message_id"]) != (ai, session_id, message_id):
+            raise LingnetError("这条反馈不属于这条消息")
         tag = ((tag if tag is not None else (existing or {}).get("tag")) or "").strip()[:TAG_LIMIT]
         tag = (tag or DEFAULT_TAG) if remark else ""
         if empty:
@@ -302,14 +314,18 @@ class Feedback:
             if derived is not None:
                 values["derived"] = json.dumps(list(dict.fromkeys(d.strip() for d in derived if d.strip())),
                                                ensure_ascii=False)
-            db.execute(
-                "INSERT INTO feedback (id, ai, session_id, message_id, role, snapshot, created_at, updated_at,"
-                f" {', '.join(values)}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, {', '.join('?' * len(values))})"
-                " ON CONFLICT (ai, session_id, message_id) DO UPDATE SET"
-                f" {', '.join(f'{k} = excluded.{k}' for k in values)}, updated_at = excluded.updated_at",
-                (uuid.uuid4().hex, ai, session_id, message_id, snapshot["role"],
-                 json.dumps(snapshot, ensure_ascii=False), now, now, *values.values()))
-        return self.get_for(ai, session_id, message_id)
+            if existing:
+                db.execute(f"UPDATE feedback SET {', '.join(f'{k} = ?' for k in values)}, updated_at = ? WHERE id = ?",
+                           (*values.values(), now, existing["id"]))
+                saved_id = existing["id"]
+            else:
+                saved_id = uuid.uuid4().hex
+                db.execute(
+                    "INSERT INTO feedback (id, ai, session_id, message_id, role, snapshot, created_at, updated_at,"
+                    f" {', '.join(values)}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, {', '.join('?' * len(values))})",
+                    (saved_id, ai, session_id, message_id, snapshot["role"],
+                     json.dumps(snapshot, ensure_ascii=False), now, now, *values.values()))
+        return self.get(saved_id)
 
     def get(self, feedback_id: str) -> dict[str, Any]:
         with self._connect() as db:
@@ -318,11 +334,12 @@ class Feedback:
             raise LookupError("没有这条反馈")
         return _decode(row)
 
-    def get_for(self, ai: str, session_id: str, message_id: str) -> dict[str, Any] | None:
+    def list_for(self, ai: str, session_id: str, message_id: str) -> list[dict[str, Any]]:
+        """这条消息的全部反馈，先写的在前。"""
         with self._connect() as db:
-            row = db.execute("SELECT * FROM feedback WHERE ai = ? AND session_id = ? AND message_id = ?",
-                             (ai, session_id, message_id)).fetchone()
-        return _decode(row) if row else None
+            rows = db.execute("SELECT * FROM feedback WHERE ai = ? AND session_id = ? AND message_id = ? ORDER BY created_at",
+                              (ai, session_id, message_id)).fetchall()
+        return [_decode(row) for row in rows]
 
     def delete(self, feedback_id: str) -> None:
         with self._lock, self._connect() as db:

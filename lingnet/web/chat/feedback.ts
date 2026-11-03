@@ -3,11 +3,14 @@ import { inject, provide, ref, watch, type InjectionKey, type Ref } from 'vue'
 import type { FeedbackAi, FeedbackCategory, FeedbackInput, FeedbackRecord } from '../api'
 import { useApi } from '../api'
 
-/** 一个消息流（本机对话的某个会话、某个终端会话）的人工反馈：按消息 id 读写，消息组件注入后显示点赞点踩。 */
+/** 一个消息流（本机对话的某个会话、某个终端会话）的人工反馈：按消息 id 分组，一条消息可以有多条（每条评论一条）。 */
 export interface FeedbackContext {
-  records: Ref<Map<string, FeedbackRecord>>
+  /** 消息 id → 这条消息的全部反馈，先写的在前 */
+  records: Ref<Map<string, FeedbackRecord[]>>
   categories: Ref<FeedbackCategory[]>
-  save: (mid: string, input: FeedbackInput) => Promise<void>
+  /** 不带 id 新增一条，带 id 改那一条（改成全空即删除） */
+  save: (mid: string, input: FeedbackInput, id?: string) => Promise<void>
+  remove: (mid: string, id: string) => Promise<void>
   addCategory: (label: string) => Promise<FeedbackCategory>
 }
 
@@ -19,7 +22,7 @@ let categoriesLoad: Promise<void> | undefined
 
 export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string | null | undefined>>): FeedbackContext {
   const api = useApi()
-  const records = ref(new Map<string, FeedbackRecord>())
+  const records = ref(new Map<string, FeedbackRecord[]>())
   const shared = useCategories()
 
   watch(sessionId, async id => {
@@ -27,22 +30,41 @@ export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string |
     if (!id) return
     try {
       const page = await api.feedbackList({ ai, session_id: id }, 500)
-      if (sessionId.value === id) records.value = new Map(page.items.map(r => [r.message_id, r]))
+      if (sessionId.value !== id) return
+      const grouped = new Map<string, FeedbackRecord[]>()
+      for (const r of [...page.items].sort((a, b) => a.created_at - b.created_at)) {
+        grouped.set(r.message_id, [...(grouped.get(r.message_id) ?? []), r])
+      }
+      records.value = grouped
     } catch (error) { console.warn('读取反馈失败', error) }
   }, { immediate: true })
+
+  /** 改这条消息的那组反馈：fn 拿到旧列表返回新列表 */
+  function update(mid: string, fn: (list: FeedbackRecord[]) => FeedbackRecord[]) {
+    const next = new Map(records.value)
+    const list = fn(next.get(mid) ?? [])
+    if (list.length) next.set(mid, list)
+    else next.delete(mid)
+    records.value = next
+  }
 
   const context: FeedbackContext = {
     records,
     categories: sharedCategories,
-    async save(mid, input) {
+    async save(mid, input, recordId) {
       const id = sessionId.value
       if (!id) return
-      const saved = await api.saveFeedback(ai, id, mid, input)
+      const saved = await api.saveFeedback(ai, id, mid, input, recordId)
       if (sessionId.value !== id) return
-      const next = new Map(records.value)
-      if (saved) next.set(mid, saved)
-      else next.delete(mid)
-      records.value = next
+      update(mid, list => {
+        const rest = list.filter(r => r.id !== recordId)
+        if (!saved) return rest
+        return recordId ? list.map(r => r.id === recordId ? saved : r) : [...rest, saved]
+      })
+    },
+    async remove(mid, recordId) {
+      await api.deleteFeedback(recordId)
+      update(mid, list => list.filter(r => r.id !== recordId))
     },
     addCategory: shared.add,
   }

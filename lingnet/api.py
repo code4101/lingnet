@@ -18,6 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from lingnet import btw
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
@@ -130,7 +131,7 @@ class SkillToggle(BaseModel):
 
 
 class FeedbackSave(BaseModel):
-    """一条消息的反馈；同一 (ai, session_id, message_id) 重复提交是更新，不新增。"""
+    """一条消息的反馈；同一条消息可以有多条（每条评论一行）：不带 id 是新增，带 id 是改那一条。"""
     ai: Literal["claude-code", "codex"]
     session_id: str = Field(min_length=1, max_length=80)
     message_id: str = Field(min_length=1, max_length=130)
@@ -144,6 +145,8 @@ class FeedbackSave(BaseModel):
     tag: Optional[str] = Field(default=None, max_length=40)
     #: 派生出的规则 / 记忆 / skill 引用；不传表示不改。
     derived: Optional[list[str]] = None
+    #: 要改的那条反馈；不传是新增一条
+    id: Optional[str] = Field(default=None, max_length=80)
 
 
 class CategoryCreate(BaseModel):
@@ -175,6 +178,12 @@ class TerminalKey(BaseModel):
 
 class SessionRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+class BtwQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=20_000)
+    #: 会话的工作目录（CC 按目录找会话）
+    cwd: str = ""
 
 
 class WebOrder(BaseModel):
@@ -729,7 +738,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def save_feedback(payload: FeedbackSave):
         return {"item": _call(feedback.save, payload.ai, payload.session_id, payload.message_id, payload.rating,
                               payload.categories, payload.comment, payload.expected, payload.derived,
-                              payload.remark, payload.tag)}
+                              payload.remark, payload.tag, payload.id)}
 
     @router.get("/feedback/{feedback_id}")
     def get_feedback(feedback_id: str):
@@ -766,6 +775,16 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.post("/sessions/{ai}/{session_id}/rename")
     def rename_session(ai: str, session_id: str, payload: SessionRename):
         return _call(sessions.rename, ai, session_id, payload.name)
+
+    @router.post("/sessions/{ai}/{session_id}/btw")
+    def ask_btw(ai: str, session_id: str, payload: BtwQuestion):
+        """旁问：带这个会话的上下文问一句题外话，不打断、不写进原会话（目前只支持 Claude Code）。"""
+        if ai != "claude-code":
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "旁问目前只支持 Claude Code 会话")
+        try:
+            return btw.ask(node.platform, session_id, payload.cwd, payload.question)
+        except btw.BtwError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
     # ---------- CC 终端操作：终端组 / 自动组的会话 ----------
 

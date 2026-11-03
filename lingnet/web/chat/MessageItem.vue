@@ -170,15 +170,15 @@ const meta = computed(() => {
     </Bubble>
     <div class="foot end">
       <span v-if="item.kind === 'user' && item.steered" class="steered" title="运行中引导进这一轮的消息">↳ 引导</span>
-      <FeedbackBar v-if="mid" :mid="mid" align="end" />
-      <span class="meta">{{ meta }}</span>
+      <FeedbackBar v-if="mid" :mid="mid" align="end"><span class="meta">{{ meta }}</span></FeedbackBar>
+      <span v-else class="meta">{{ meta }}</span>
     </div>
   </div>
   <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
     <div ref="answerEl" @click="onAnswerClick"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="item.text" :enable-animate="!!item.live" /></div>
     <div v-if="turnEnd" class="foot">
-      <FeedbackBar v-if="mid" :mid="mid" />
-      <span class="meta">{{ meta }}</span>
+      <FeedbackBar v-if="mid" :mid="mid"><span class="meta">{{ meta }}</span></FeedbackBar>
+      <span v-else class="meta">{{ meta }}</span>
     </div>
   </div>
   <ThinkingBlock
@@ -236,7 +236,7 @@ const meta = computed(() => {
 .foot > .feedback { min-width: 0; opacity: 0; transition: opacity .15s; }
 .foot > .feedback.end { flex: 0 1 auto; }
 /* 点开了评论框：鼠标移开也一直显示，不留一块透明的空位 */
-.msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback.open, .foot:has(> .feedback.open) > .meta { opacity: 1; }
+.msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback.open, .foot:has(> .feedback.open) .meta { opacity: 1; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }
 .retry-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b1b3b8; font-size: 12px; }
