@@ -201,6 +201,27 @@ def test_terminal_name_follows_terminal_and_web_order(client, local):
     assert ids(client.get(S, headers=ADMIN).json()["web"])[-1] == "new"
 
 
+def test_web_folders_group_web_sessions(client, local):
+    register(local.dir, ME, "term")
+    for sid in ("a", "b"):
+        local.node.sessions.add_web("claude-code", sid)
+    one = client.post(f"{S}/folders", headers=ADMIN, json={"name": "调研"}).json()
+    two = client.post(f"{S}/folders", headers=ADMIN, json={"name": "出题"}).json()
+    assert [f["name"] for f in client.get(S, headers=ADMIN).json()["folders"]] == ["调研", "出题"]
+    assert client.post(f"{S}/claude-code/b/move", headers=ADMIN, json={"folder": one["id"]}).json() == {"ok": True}
+    web = client.get(S, headers=ADMIN).json()["web"]
+    assert {s["id"]: s["folder"] for s in web} == {"a": "", "b": one["id"]}
+    assert client.post(f"{S}/claude-code/a/move", headers=ADMIN, json={"folder": "nope"}).status_code >= 400
+    assert client.post(f"{S}/claude-code/term/move", headers=ADMIN, json={"folder": one["id"]}).status_code == 409
+    client.put(f"{S}/folders/order", headers=ADMIN, json={"ids": [two["id"], one["id"]]})
+    assert client.put(f"{S}/folders/{one['id']}", headers=ADMIN, json={"name": "调研2"}).json()["name"] == "调研2"
+    assert [f["name"] for f in client.get(S, headers=ADMIN).json()["folders"]] == ["出题", "调研2"]
+    client.delete(f"{S}/folders/{one['id']}", headers=ADMIN)  # 删分组：会话回到默认网页组
+    view = client.get(S, headers=ADMIN).json()
+    assert [f["id"] for f in view["folders"]] == [two["id"]]
+    assert {s["id"]: s["folder"] for s in view["web"]} == {"a": "", "b": ""}
+
+
 def test_terminal_input_outside_terminal_is_409(client, local):
     register(local.dir, ME, "auto", entrypoint="sdk-cli")
     for sid in ("auto", "ended"):
