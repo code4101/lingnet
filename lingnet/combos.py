@@ -142,8 +142,6 @@ def account_logged_in(hid: str) -> bool:
         except (OSError, ValueError):
             return False
         return bool(auth.get("tokens")) and auth.get("auth_mode") != "apikey"
-    if hid == "gemini-cli":
-        return (home / ".gemini" / "oauth_creds.json").is_file()
     return False
 
 
@@ -482,8 +480,7 @@ class Combos:
             if not harness["account"]:
                 raise LingnetError(f"本机 {harness['label']} 没有登录官方账号")
             # 自带账号：就用日常配置目录里的官方登录，只指定模型
-            flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"],
-                    "gemini-cli": ["--model", model]}.get(hid, [])
+            flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"]}.get(hid, [])
             return [harness["path"], *flag, *(args or [])], dict(os.environ), rid
         resources, error = self.resources()
         resource = next((r for r in resources if r["id"] == rid), None)
@@ -506,7 +503,7 @@ class Combos:
         home = self.home(hid, model)
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         env = {k: v for k, v in os.environ.items() if not k.startswith(
-            ("ANTHROPIC_", "OPENAI_", "CODEX_", "CLAUDE_", "GEMINI_", "GOOGLE_", "OPENCODE_"))}
+            ("ANTHROPIC_", "OPENAI_", "CODEX_", "CLAUDE_", "GEMINI_", "GOOGLE_", "OPENCODE_", "DEEPSEEK_", "DSH_"))}
         command = [harness["path"], *(args or [])]
         if harness["id"] == "claude-code":
             env |= {"CLAUDE_CONFIG_DIR": str(home / "claude"), "ANTHROPIC_BASE_URL": base,
@@ -531,8 +528,15 @@ class Combos:
             (home / "opencode.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
             env |= {"OPENCODE_CONFIG": str(home / "opencode.json"), "XDG_DATA_HOME": str(home / "data"),
                     "XDG_CONFIG_HOME": str(home / "config"), "LINGNET_COMBO_API_KEY": key}
-        else:
-            env |= {"HOME": str(home), "GEMINI_API_KEY": key, "GOOGLE_GEMINI_BASE_URL": base, "GEMINI_MODEL": model}
+        elif harness["id"] == "dsh":
+            # DeepSeek Harness：独立 DSH_HOME，settings.yaml 指定默认模型；原生适配器走 OpenAI 兼容接口
+            dsh_home = home / "dsh"
+            dsh_home.mkdir(exist_ok=True, mode=0o700)
+            (dsh_home / "settings.yaml").write_text(
+                f"agent-default-model:\n  provider: deepseek-official\n  model: {json.dumps(model)}\n"
+                f"llm-deepseek:\n  models:\n    - id: {json.dumps(model)}\n", encoding="utf-8")
+            env |= {"DSH_HOME": str(dsh_home), "DEEPSEEK_API_KEY": key, "DEEPSEEK_BASE_URL": base,
+                    "DSH_TELEMETRY_DISABLED": "1"}
         return command, env, rid
 
     def try_combo(self, model: str = "", harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
@@ -543,7 +547,7 @@ class Combos:
             return self._try_api(model, rid, prompt, timeout)
         flags = {"claude-code": ["-p", prompt, "--max-turns", "1"],
                  "codex": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", prompt],
-                 "opencode": ["run", prompt], "gemini-cli": ["-p", prompt]}[hid]
+                 "opencode": ["run", prompt], "dsh": ["--profile", "headless", prompt]}[hid]
         command, env, _ = self.launch(model, hid, rid, flags)
         home = self.home(hid, model)
         home.mkdir(parents=True, exist_ok=True, mode=0o700)

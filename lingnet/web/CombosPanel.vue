@@ -61,16 +61,6 @@ const rows = computed(() => {
 /** 可加的：没显示的家族（整族一行），以及要单配的具体模型。 */
 const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m]))
   .map(g => ({ ...g, whole: !view.value?.families.includes(g.family) })))
-/** 列头分组：agent harness 一组，纯 API 一组。 */
-const columnGroups = computed(() => {
-  const out: { group: string; span: number }[] = []
-  for (const h of harnesses.value) {
-    const last = out[out.length - 1]
-    if (last?.group === h.group) last.span++
-    else out.push({ group: h.group, span: 1 })
-  }
-  return out
-})
 const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
 
 const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
@@ -97,8 +87,7 @@ function optionNote(o: ComboOption, h: Harness) {
   if (o.status === 'no-protocol') return `${h.label} 只说 ${h.protocols.map(p => PROTOCOL[p]).join('、')}`
   if (o.status === 'missing') return '渠道已不存在'
   if (o.resource === ACCOUNT) return '官方登录，用日常配置'
-  // Key 本身认不出是哪个渠道，不显示；harness 只说一种协议时也不用写协议
-  return h.protocols.length > 1 ? PROTOCOL[o.protocol ?? ''] ?? '' : ''
+  return ''
 }
 const tryKey = (model: string, h: Harness, id: string) => `${model}|${h.id}|${id}`
 const lastTry = (model: string, h: Harness, id: string) => view.value?.tries[tryKey(model, h, id)]
@@ -196,10 +185,6 @@ function ruleText(r: ComboRule) {
         <span class="muted">格子里是按顺序用的来源渠道，留空即不提供</span>
       </header>
       <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(130px, max-content))` }">
-        <div class="corner" />
-        <div v-for="(c, i) in columnGroups" :key="i" class="col-group" :style="{ gridColumn: `span ${c.span}` }">
-          {{ c.span > 1 ? (c.group === 'api' ? '纯 API' : 'Agent') : '' }}
-        </div>
         <div class="corner" />
         <div v-for="h in harnesses" :key="h.id" class="col" :title="[h.path, h.protocols.map(p => PROTOCOL[p]).join(' / ')].filter(Boolean).join('\n')">
           <b>{{ h.label }}</b>
@@ -312,8 +297,6 @@ function ruleText(r: ComboRule) {
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
 .col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
 .col.absent { opacity: .45; }
-.col-group:empty { border: 0; }
-.col-group { padding: 2px 10px; font-size: 12px; color: #909399; border-bottom: 1px solid #ebeef5; margin: 0 4px; }
 .model-row:not(.family) { padding-left: 26px; }
 .model-row.family, .cell.family { background: #fafbfc; font-weight: 600; border-top: 1px solid #ebeef5; }
 .cell.family ol { font-weight: 400; }
@@ -333,7 +316,7 @@ function ruleText(r: ComboRule) {
 :global(.el-dropdown-menu__item.picked) { color: #409eff; }
 .editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
-.opts { display: grid; grid-template-columns: auto 14px max-content max-content max-content max-content; column-gap: 8px; }
+.opts { display: grid; grid-template-columns: max-content 14px repeat(4, max-content); justify-content: start; column-gap: 8px; }
 .opt { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 1px 0; }
 .copy { align-self: flex-start; margin-top: 4px; }
 .opt[draggable="true"] { cursor: grab; }

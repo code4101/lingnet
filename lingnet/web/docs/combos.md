@@ -3,7 +3,7 @@
 一个能干活的 AI = **harness**（Claude Code、Codex……）+ **API 资源**（某供应商的一把 Key）+ **模型**。三样各管各的，在这里自由搭配。
 
 - **供应商、API 资源**：各设备共用，在 CodeYun「AI 配置」统一管理。本机只看名字、模型清单和 Key 尾号，Key 在启动搭配那一刻才取。
-- **harness**：每台设备装的不一样，列头灰着的就是本机没装。列头下写着它能说的协议。
+- **harness**：Claude Code、Codex、OpenCode、DeepSeek Harness（dsh），只显示本机装了的。列头下是版本号，悬停看路径和它能说的协议。
 - **格子**：✓ 能搭（角标是已存的搭配数）；⊘ 被黑名单禁用；· 协议对不上（如 Claude Code 只说 Anthropic 协议，纯 OpenAI 兼容的资源接不了）。
 
 ## 黑名单
