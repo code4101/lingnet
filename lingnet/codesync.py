@@ -148,6 +148,7 @@ class CodeSync:
             raise SyncError(f"当前不在 {BRANCH} 分支，先人工切回")
         if (self.repo / ".git" / "MERGE_HEAD").exists():
             self.git("merge", "--abort", check=False)
+        running = self.git("rev-parse", "HEAD")  # 当前在跑的代码
         self.step = "提交本机改动"
         if self.git("status", "--porcelain"):
             self.git("add", "-A")
@@ -161,7 +162,19 @@ class CodeSync:
             counts = self.counts()
             if counts["behind"]:
                 notes.append(f"合入 GitHub 的 {counts['behind']} 个提交")
+                base = self.git("rev-parse", "HEAD")
                 self.merge(both_changed=counts["ahead"] > 0, notes=notes)
+                # 推送、生效之前先确认新代码能导入：GitHub 上偶尔有坏提交，拉下来重启会让灵网整个挂掉。
+                self.step = "检查新代码能否加载"
+                failure = self.check()
+                if failure:
+                    self.git("reset", "-q", "--hard", base, check=False)
+                    raise SyncError(f"GitHub 上的新代码在本机加载失败，已退回原版本，没有推送也没有重启：{failure[-800:]}")
+            elif self.git("rev-parse", "HEAD") != running:
+                self.step = "检查新代码能否加载"
+                failure = self.check()
+                if failure:
+                    raise SyncError(f"本机改动加载失败，没有推送也没有重启：{failure[-800:]}")
             if not self.counts()["ahead"]:
                 break
             self.step = "推送到 GitHub"
@@ -205,6 +218,16 @@ class CodeSync:
                 self.git("merge", "--abort", check=False)
             self.git("reset", "-q", "--hard", base, check=False)
             raise
+
+    def check(self) -> str:
+        """新进程里导入灵网（用宿主同一个 Python）；能导入返回空串，否则返回报错末尾。"""
+        import sys
+        try:
+            proc = self.platform.run([sys.executable, "-W", "ignore", "-c", "import lingnet, lingnet.api"],
+                                     cwd=self.repo, timeout=120)
+        except subprocess.TimeoutExpired:
+            return "导入超时"
+        return "" if proc.returncode == 0 else (proc.stderr or proc.stdout)[-2000:]
 
     def test(self) -> str:
         """跑测试；全过返回空串，否则返回输出末尾。"""

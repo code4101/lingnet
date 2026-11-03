@@ -31,6 +31,7 @@ def repos(tmp_path):
 def make(path, updated=None):
     sync = CodeSync(GenericPlatform(), lambda: "设备", on_updated=lambda: (updated.append(1), "重启")[1] if updated is not None else "", repo=path)
     sync.test = lambda: ""
+    sync.check = lambda: ""
     return sync
 
 
@@ -122,3 +123,21 @@ def test_run_when_idle_waits_then_runs_detached(tmp_path):
             break
         time.sleep(0.1)
     assert marker.read_text() == "ok"
+
+
+def test_broken_remote_code_is_not_applied(repos):
+    origin, a, b = repos
+    (b / "f.txt").write_text("broken")
+    git(b, "commit", "-qam", "b"), git(b, "push", "-q", "origin", "main")
+    head = git(a, "rev-parse", "HEAD")
+    updated = []
+    sync = make(a, updated)
+    sync.check = lambda: "IndentationError: expected an indented block"
+    last = run(sync)
+    assert not last["ok"] and "加载失败" in last["error"] and not updated
+    assert git(a, "rev-parse", "HEAD") == head and (a / "f.txt").read_text() == "1\n2\n3\n"
+
+
+def test_check_imports_lingnet_from_repo():
+    from lingnet.codesync import REPO
+    assert CodeSync(GenericPlatform(), lambda: "设备", repo=REPO).check() == ""
