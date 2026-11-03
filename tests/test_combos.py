@@ -54,7 +54,7 @@ def test_route_order_and_default(combos):
     assert combos.pick(harness="claude-code")[0] == "deepseek-v4-flash"
     combos.set_route("deepseek-v4-flash", {})  # 默认那格清空，默认回到这列还配着的模型
     assert combos.view()["defaults"] == {"claude-code": "claude-opus-5-5"}
-    with pytest.raises(LingnetError, match="先配渠道"):
+    with pytest.raises(LingnetError, match="先配供应"):
         combos.set_default("codex", "claude-opus-5-5")
     with pytest.raises(LingnetError, match="自带账号"):
         combos.set_route("deepseek-v4-flash", {"codex": ["account"]})

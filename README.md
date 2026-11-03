@@ -12,7 +12,7 @@
 ## 分层
 
 ```
-渠道（人）        宿主页面：会话（含与其他设备的消息与文件）/ 技能 / 记忆 / 反馈 / 设备设置
+供应（人）        宿主页面：会话（含与其他设备的消息与文件）/ 技能 / 记忆 / 反馈 / 设备设置
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
 本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
@@ -239,5 +239,5 @@ uv run pytest
 1. 以独立服务装进 CodeYun（`--no-v1-alias`，与它的 device-agent 并存；Windows 托管用计划任务），补齐文件通道后替换。Codex 本机对话可改用 app-server，补上逐字输出与网页审批。
 2. 文件通道：`blobs` 上传下载（SHA-256 校验），报告带 `attachments`。
 3. 回复增加 `questions`，需要人或对端补充信息时挂起等待；执行中插话（`claude -p` 只能取消后续接，需改常驻 stream-json 输入）。
-4. 主体的长期记忆与收件箱；秘书管家角色接入微信渠道。
+4. 主体的长期记忆与收件箱；秘书管家角色接入微信供应。
 5. 一次粘贴完成双向配对。

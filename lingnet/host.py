@@ -54,6 +54,15 @@ class Host(ABC):
         """单个资源，含明文 api_key；只经令牌鉴权的节点接口返回给对端。不存在时返回 None。"""
         return None
 
+    def save_resource(self, resource_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+        """新建（resource_id 为空串）或修改一条资源。fields 只含要改的键：label、base_url、kind、models、default_model、
+        api_key（明文，空串或缺省=不改）。返回保存后的条目（不含 Key）；None 表示本宿主不提供资源。"""
+        return None
+
+    def delete_resource(self, resource_id: str) -> bool:
+        """删除资源；不提供资源或不存在时返回 False。"""
+        return False
+
 
 class ServiceHost(Host):
     """独立服务的宿主：信息来自 <灵网数据目录>/host.json。

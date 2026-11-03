@@ -22,10 +22,11 @@ python -m lingnet --data-dir <灵网数据目录> resources <设备>            
 python -m lingnet --data-dir <灵网数据目录> render <设备> 模板 输出文件            # 填 {{resource:id.字段}}，输出 0600
 python -m lingnet --data-dir <灵网数据目录> run <设备> --env 变量=id.字段 -- 命令  # 真值只进子进程环境
 
-python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的渠道顺序
-python -m lingnet --data-dir <灵网数据目录> combo run [模型] [--harness h] [--channel 渠道] [-- harness 参数；API 时是要跑的命令]
-                                                                             # 只给 harness 用它的默认模型；渠道取格子里排第一的；API Key 渠道用独立配置目录，不碰日常 ~/.claude、~/.codex
-python -m lingnet --data-dir <灵网数据目录> combo try [模型] [--harness h] [--channel 渠道]  # 真跑一句话，确认这一格能用
+python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的供应顺序
+python -m lingnet --data-dir <灵网数据目录> combo run [模型] [--harness h] [--channel 供应] [-- harness 参数；API 时是要跑的命令]
+                                                                             # 只给 harness 用它的默认模型；供应取格子里排第一的；API Key 供应用独立配置目录，不碰日常 ~/.claude、~/.codex
+python -m lingnet --data-dir <灵网数据目录> combo try [模型] [--harness h] [--channel 供应]  # 真跑一句话，确认这一格能用
+python -m lingnet --data-dir <灵网数据目录> combo sync-models [--channel 供应]  # 问各供应的模型列表接口，写回资源宿主
 
 数据目录也可用环境变量 LINGNET_DATA_DIR 指定。令牌只从环境变量读取，不出现在命令行参数里。
 """
@@ -100,7 +101,7 @@ def main() -> None:
     run.add_argument("peer")
     run.add_argument("--env", action="append", default=[], required=True)
     combo = sub.add_parser("combo")
-    combo.add_argument("action", choices=["list", "run", "try"])
+    combo.add_argument("action", choices=["list", "run", "try", "sync-models"])
     combo.add_argument("combo", nargs="?", default="")
     combo.add_argument("--harness", default="")
     combo.add_argument("--channel", default="")
@@ -185,6 +186,8 @@ def combo_command(args, store: ConfigStore, extra: list[str]) -> None:
             view = combos.view()
             view.pop("options")
             return print(json.dumps(view, ensure_ascii=False, indent=2))
+        if args.action == "sync-models":
+            return print(json.dumps(combos.sync_models(args.channel), ensure_ascii=False, indent=2))
         if not (args.combo or args.harness):
             sys.exit("缺少模型或 --harness")
         if args.action == "try":

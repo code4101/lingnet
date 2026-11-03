@@ -94,6 +94,13 @@ class PeerClient:
         """含明文 api_key，调用方只放进内存或写入目标配置，不要打印。"""
         return self.request("GET", f"/resources/{urllib.parse.quote(resource_id, safe='')}")
 
+    def save_resource(self, resource_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """resource_id 为空串表示新建。fields 里的 api_key 是明文，只经 HTTPS 发往资源宿主。"""
+        return self.request("PUT", f"/resources/{urllib.parse.quote(resource_id or '_new', safe='')}", fields)
+
+    def delete_resource(self, resource_id: str) -> None:
+        self.request("DELETE", f"/resources/{urllib.parse.quote(resource_id, safe='')}")
+
     def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
         return self.request("GET", "/sessions", params={"limit": limit}).get("items", [])
 

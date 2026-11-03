@@ -260,18 +260,25 @@ export interface Harness {
 }
 export interface ComboResource {
   id: string; label: string; provider: string; provider_label: string; protocols: string[]
-  models: string[]; default_model: string; key_hint: string
+  models: string[]; default_model: string; key_hint: string; base_url: string; kind: string
 }
 export interface ComboCheck { status: 'ok' | 'no-protocol' | 'missing'; protocol?: string }
 export interface ComboOption extends ComboCheck { resource: string }
 export interface ComboRoute { cells: Record<string, string[]> }
 export interface ComboTry { ok: boolean; detail: string; seconds: number; at: number }
+export interface ChannelFields { label?: string; base_url?: string; kind?: string; models?: string[]; default_model?: string }
+export interface KeyBox { sid: string; nonce: string; data: string; tag: string }
+
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
   /** 显示的家族行；served：每个 harness 能当默认的模型 */
   families: string[]; served: Record<string, string[]>
   routes: Record<string, ComboRoute>; defaults: Record<string, string>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   source: string; cli: string; errors: string[]
+  /** 拖出来的行列顺序：rows/harnesses/providers/channels/families */
+  layout: Record<string, string[]>
+  /** 能否改供应（资源宿主支持写入） */
+  editable: boolean
 }
 
 export function createApi(binding: LingnetHostBinding) {
@@ -371,6 +378,14 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<ComboRoute>(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`, route)),
     setComboDefault: (harness: string, model: string) => http.put(`${ADMIN}/combos/defaults/${harness}`, { model }),
     deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
+    setComboLayout: (name: string, order: string[]) => http.put(`${ADMIN}/combos/layout/${name}`, { order }),
+    /** 改供应（写回资源宿主）；id 为空即新建。新 Key 只放加密的 key_box。 */
+    saveChannel: (id: string, fields: ChannelFields & { key_box?: KeyBox }) =>
+      data(http.put<ComboResource>(`${ADMIN}/combos/channels/${encodeURIComponent(id || '_new')}`, fields, { timeout: 60_000 })),
+    deleteChannel: (id: string) => http.delete(`${ADMIN}/combos/channels/${encodeURIComponent(id)}`, { timeout: 60_000 }),
+    channelKey: (id: string, publicKey: JsonWebKey) =>
+      data(http.post<{ parts: string[] }>(`${ADMIN}/combos/channels/${encodeURIComponent(id)}/key`, { public_key: publicKey }, { timeout: 60_000 })),
+    openKeywire: (publicKey: JsonWebKey) => data(http.post<{ sid: string; key: string }>(`${ADMIN}/combos/keywire`, { public_key: publicKey })),
     tryCombo: (model: string, harness: string, resource: string) =>
       data(http.post<ComboTry>(`${ADMIN}/combos/try`, { model, harness, resource }, { timeout: 240_000 })),
     skills: () => data(http.get<SkillItem[]>(`${ADMIN}/skills`)),

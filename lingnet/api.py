@@ -347,7 +347,10 @@ def peer_router(node: Node) -> APIRouter:
 
     @router.put("/resources/{resource_id}")
     def save_resource(resource_id: str, body: dict[str, Any] = Body(...)):
-        item = node.host.save_resource("" if resource_id == "_new" else resource_id, body)
+        try:
+            item = node.host.save_resource("" if resource_id == "_new" else resource_id, body)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "本机不提供资源")
         return item
@@ -733,7 +736,10 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
                 fields["api_key"] = keywire.open_box(body["key_box"])
             except (ValueError, KeyError) as exc:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-        return _call(combos.save_channel, "" if rid == "_new" else rid, fields)
+        item = _call(combos.save_channel, "" if rid == "_new" else rid, fields)
+        if not item.get("models"):  # 没填模型就问供应自己的模型列表
+            combos.sync_models(item.get("id") or "")
+        return item
 
     @router.delete("/combos/channels/{rid}")
     def delete_channel(rid: str):

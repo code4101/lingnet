@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { errorMessage, formatTime, useApi, type ComboOption, type ComboRule, type CombosView, type Harness } from './api'
+import { errorMessage, formatTime, useApi, type ComboOption, type ComboResource, type CombosView, type Harness } from './api'
+import { openKey, publicKey, sealKey } from './keywire'
 
-/** AI 搭配：行是模型（按家族分组），列是本机的 harness；每格是这个模型在这个 harness 下按顺序用的来源渠道，留空即不提供；
- *  每列有一格高亮，是这个 harness 默认用的模型。渠道 = CodeYun 上的 API Key，或 harness 自带的官方账号。 */
+/** AI 搭配：行是模型（按家族分组），列是本机的 harness；每格是这个模型在这个 harness 下按顺序用的供应，留空即不提供；
+ *  每列有一格高亮，是这个 harness 默认用的模型。供应 = CodeYun 上的 API Key，或 harness 自带的官方账号。 */
 const api = useApi()
 const view = ref<CombosView>()
 const loading = ref(false)
 const trying = ref(new Set<string>())
 const adding = ref('')
 const dragging = ref<{ cell: string; index: number }>()
-const ruleForm = reactive({ provider: '', resource: '', harness: '', model: '', note: '' })
 
 const PROTOCOL: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', gemini: 'Gemini' }
 const ACCOUNT = 'account'
@@ -23,8 +23,36 @@ async function load() {
 }
 onMounted(load)
 
+// ---------- 拖动排行列：顺序存在 combos.json 的 layout，没排过的按原顺序跟在后面 ----------
+function ordered<T>(name: string, items: T[], idOf: (x: T) => string): T[] {
+  const order = view.value?.layout?.[name] ?? []
+  const rank = (x: T) => { const i = order.indexOf(idOf(x)); return i < 0 ? order.length : i }
+  return items.map((x, i) => [x, i] as const).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([x]) => x)
+}
+const moving = ref<{ name: string; id: string }>()
+const overId = ref('')
+function dragStart(event: DragEvent, name: string, id: string) {
+  moving.value = { name, id }
+  event.dataTransfer?.setData('text/plain', id)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+const dragOver = (name: string, id: string) => { if (moving.value?.name === name) overId.value = id }
+/** 拖到 target 上：放到它前面；ids 是这一组当前的显示顺序。 */
+async function dropAt(name: string, target: string, ids: string[]) {
+  const from = moving.value
+  moving.value = undefined
+  overId.value = ''
+  if (!from || from.name !== name || from.id === target || !ids.includes(target) || !ids.includes(from.id)) return
+  const next = ids.filter(id => id !== from.id)
+  next.splice(next.indexOf(target) + (ids.indexOf(from.id) < ids.indexOf(target) ? 1 : 0), 0, from.id)
+  const rest = (view.value?.layout?.[name] ?? []).filter(id => !next.includes(id))
+  const order = [...next, ...rest]
+  if (view.value) view.value.layout = { ...view.value.layout, [name]: order }
+  try { await api.setComboLayout(name, order) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
 // 本机没装的 harness 不显示
-const harnesses = computed(() => (view.value?.harnesses ?? []).filter(h => h.installed))
+const harnesses = computed(() => ordered('harnesses', (view.value?.harnesses ?? []).filter(h => h.installed), h => h.id))
 const resources = computed(() => view.value?.resources ?? [])
 /** 模型家族：按名字前缀归，认不出的取第一段。 */
 const FAMILIES: [RegExp, string][] = [
@@ -39,14 +67,16 @@ function familyOf(model: string) {
   const head = name.split(/[-_:.\d]/)[0] || name
   return head.charAt(0).toUpperCase() + head.slice(1)
 }
-function groupByFamily(models: string[]) {
+/** harness 不是 Claude Code 时，Claude 家族排到最后 */
+function groupByFamily(models: string[], harness = '') {
   const map = new Map<string, string[]>()
   for (const m of [...models].sort()) {
     const f = familyOf(m)
     if (!map.has(f)) map.set(f, [])
     map.get(f)!.push(m)
   }
-  return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([family, items]) => ({ family, items }))
+  const last = (f: string) => harness && harness !== 'claude-code' && f === 'Claude' ? 1 : 0
+  return [...map.entries()].sort(([a], [b]) => last(a) - last(b) || a.localeCompare(b)).map(([family, items]) => ({ family, items }))
 }
 const FAMILY = '@'
 const isFamily = (key: string) => key.startsWith(FAMILY)
@@ -56,7 +86,8 @@ const rows = computed(() => {
   for (const f of view.value?.families ?? []) {
     if (!groups.some(g => g.family === f)) groups.push({ family: f, items: [] })
   }
-  return groups.sort((a, b) => a.family.localeCompare(b.family))
+  return ordered('rows', groups.sort((a, b) => a.family.localeCompare(b.family)), g => FAMILY + g.family)
+    .map(g => ({ ...g, items: ordered('rows', g.items, m => m) }))
 })
 /** 可加的：没显示的家族（整族一行），以及要单配的具体模型。 */
 const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m]))
@@ -64,11 +95,11 @@ const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m
 const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
 
 const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
-/** 模型那格空着时沿用的家族渠道（只留提供这个模型的）。 */
+/** 模型那格空着时沿用的家族供应（只留提供这个模型的）。 */
 const inheritedOf = (model: string, h: Harness) => isFamily(model) || cellOf(model, h).length ? []
   : (view.value?.routes[FAMILY + familyOf(model)]?.cells[h.id] ?? []).filter(id => optionsOf(model, h).some(o => o.resource === id))
 const shownOf = (model: string, h: Harness) => cellOf(model, h).length ? cellOf(model, h) : inheritedOf(model, h)
-/** 这个 harness 配了渠道的模型，可选作默认。 */
+/** 这个 harness 配了供应的模型，可选作默认。 */
 const servedBy = (h: Harness) => view.value?.served[h.id] ?? []
 const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
 /** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
@@ -83,9 +114,8 @@ function channelLabel(id: string, h: Harness) {
   return resources.value.find(r => r.id === id)?.label ?? id
 }
 function optionNote(o: ComboOption, h: Harness) {
-  if (o.status === 'blocked') return `黑名单${o.rule?.note ? '：' + o.rule.note : ''}`
   if (o.status === 'no-protocol') return `${h.label} 只说 ${h.protocols.map(p => PROTOCOL[p]).join('、')}`
-  if (o.status === 'missing') return '渠道已不存在'
+  if (o.status === 'missing') return '供应已不存在'
   if (o.resource === ACCOUNT) return '官方登录，用日常配置'
   return ''
 }
@@ -117,6 +147,18 @@ function makeDefault(model: string, h: Harness) {
   api.setComboDefault(h.id, model).then(load, error => ElMessage.error(errorMessage(error)))
 }
 
+const addOpen = ref(false)
+const openFam = ref('')
+/** 搜索时平铺：能加的整族和单个模型。 */
+const searched = computed(() => {
+  const q = adding.value.trim().toLowerCase()
+  return addable.value.flatMap(g => [...(g.whole ? [FAMILY + g.family] : []), ...g.items]).filter(m => m.toLowerCase().includes(q))
+})
+function pick(model: string) {
+  addOpen.value = false
+  openFam.value = ''
+  void addRow(model)
+}
 async function addRow(model: string) {
   adding.value = ''
   if (!model) return
@@ -149,29 +191,70 @@ async function copyCommand(model: string, h: Harness) {
   } catch { ElMessage.error('复制失败') }
 }
 
-// ---------- 黑名单 ----------
+// ---------- 资源：供应商 → 供应（一把 Key 一个供应），列是模型家族 ----------
 
-const allRules = computed(() => [
-  ...(view.value?.rules.shared ?? []).map(r => ({ ...r, scope: view.value?.rules.local_is_shared ? 'local' : 'shared' })),
-  ...(view.value?.rules.local ?? []).map(r => ({ ...r, scope: 'local' })),
-])
-const scopeLabel = (scope: string) => scope === 'shared' || view.value?.rules.local_is_shared ? '全网' : '本机'
-async function addRule() {
+// 列顺序：搭配表里的家族在前（同它的行序），其余按提供它的供应数从多到少
+const resourceFamilies = computed(() => {
+  const weight = new Map<string, number>()
+  for (const r of resources.value) for (const f of new Set(r.models.map(familyOf))) weight.set(f, (weight.get(f) ?? 0) + 1)
+  const pinned = rows.value.map(g => g.family).filter(f => weight.has(f))
+  const rest = [...weight.keys()].filter(f => !pinned.includes(f)).sort((x, y) => weight.get(y)! - weight.get(x)! || x.localeCompare(y))
+  return ordered('families', [...pinned, ...rest], f => f)
+})
+const resourceTree = computed(() => ordered('providers', providers.value, ([id]) => id).map(([id, label]) => ({
+  id, label, items: ordered('channels', resources.value.filter(r => r.provider === id), r => r.id),
+})))
+
+// ---------- 改供应：经资源宿主（CodeYun）保存，再取回本机显示 ----------
+const KINDS: Record<string, string> = { openai_compatible: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama' }
+const editing = ref<{ id: string; label: string; base_url: string; kind: string; models: string; default_model: string; key: string }>()
+const saving = ref(false)
+function editChannel(r?: ComboResource) {
+  editing.value = r
+    ? { id: r.id, label: r.label, base_url: r.base_url, kind: r.kind, models: r.models.join('\n'), default_model: r.default_model, key: '' }
+    : { id: '', label: '', base_url: '', kind: 'openai_compatible', models: '', default_model: '', key: '' }
+}
+async function saveChannel() {
+  const e = editing.value
+  if (!e) return
+  saving.value = true
   try {
-    await api.addComboRule({ ...ruleForm })
-    Object.assign(ruleForm, { provider: '', resource: '', harness: '', model: '', note: '' })
+    const key_box = e.key ? await sealKey(await api.openKeywire(await publicKey()), e.key) : undefined
+    await api.saveChannel(e.id, {
+      label: e.label.trim(), base_url: e.base_url.trim(), kind: e.kind, default_model: e.default_model.trim(),
+      models: [...new Set(e.models.split(/[\s,，]+/).filter(Boolean))], key_box,
+    })
+    editing.value = undefined
+    ElMessage.success('已保存到资源宿主')
     await load()
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally { saving.value = false }
+}
+async function deleteChannel() {
+  const e = editing.value
+  if (!e?.id) return
+  try { await ElMessageBox.confirm(`删除供应 ${e.label}？各设备都会失去它`, '删除', { confirmButtonText: '删除' }) } catch { return }
+  try { await api.deleteChannel(e.id); editing.value = undefined; await load() } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+// Key 只显示掩码；双击取明文复制（后端按本页一次性公钥加密，页面解开）
+async function copyKey(r: ComboResource) {
+  try {
+    await navigator.clipboard.writeText(await openKey((await api.channelKey(r.id, await publicKey())).parts))
+    ElMessage.success(`已复制 ${r.label} 的 Key`)
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
-async function deleteRule(rule: ComboRule) {
-  try { await api.deleteComboRule(rule.id); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
+
+const collapsed = ref(new Set<string>())
+function toggleProvider(id: string) {
+  const next = new Set(collapsed.value)
+  next.has(id) ? next.delete(id) : next.add(id)
+  collapsed.value = next
 }
-const harnessLabel = (id: string) => harnesses.value.find(h => h.id === id)?.label ?? id
-const resourceLabel = (id: string) => resources.value.find(r => r.id === id)?.label ?? id
-const providerLabel = (id: string) => providers.value.find(([p]) => p === id)?.[1] ?? id
-function ruleText(r: ComboRule) {
-  return [r.provider && providerLabel(r.provider), r.resource && resourceLabel(r.resource), r.model && `模型 ${r.model}`]
-    .filter(Boolean).join(' · ') || '任意渠道'
+const modelsIn = (models: string[], family: string) => models.filter(m => familyOf(m) === family)
+// 组里多个供应时去掉重复的供应商名前缀
+const resColumns = computed(() => 2 + resourceFamilies.value.length)
+function shortLabel(label: string, provider: string) {
+  const rest = label.replace(new RegExp(`^${provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[·:/-]?\\s*`, 'i'), '')
+  return rest || label
 }
 </script>
 
@@ -182,11 +265,13 @@ function ruleText(r: ComboRule) {
     <section class="card">
       <header>
         <h3>搭配</h3>
-        <span class="muted">格子里是按顺序用的来源渠道，留空即不提供</span>
+        <span class="muted">格子里是按顺序用的供应，留空即不提供</span>
       </header>
       <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(130px, max-content))` }">
         <div class="corner" />
-        <div v-for="h in harnesses" :key="h.id" class="col" :title="[h.path, h.protocols.map(p => PROTOCOL[p]).join(' / ')].filter(Boolean).join('\n')">
+        <div v-for="h in harnesses" :key="h.id" class="col drag" :class="{ over: overId === h.id }" draggable="true"
+             @dragstart="dragStart($event, 'harnesses', h.id)" @dragover.prevent="dragOver('harnesses', h.id)"
+             @drop="dropAt('harnesses', h.id, harnesses.map(x => x.id))" :title="[h.path, h.protocols.map(p => PROTOCOL[p]).join(' / ')].filter(Boolean).join('\n')">
           <b>{{ h.label }}</b>
           <span v-if="h.group !== 'api'" class="muted">{{ h.version || '已装' }}</span>
         </div>
@@ -196,7 +281,7 @@ function ruleText(r: ComboRule) {
             <span class="default">{{ view?.defaults[h.id] }} ▾</span>
             <template #dropdown>
               <el-dropdown-menu>
-                <template v-for="(g, i) in groupByFamily(servedBy(h))" :key="g.family">
+                <template v-for="(g, i) in groupByFamily(servedBy(h), h.id)" :key="g.family">
                   <div class="menu-family" :class="{ divided: i > 0 }">{{ g.family }}</div>
                   <el-dropdown-item v-for="m in g.items" :key="m" :command="m" :class="{ picked: m === view?.defaults[h.id] }">{{ m }}</el-dropdown-item>
                 </template>
@@ -206,13 +291,15 @@ function ruleText(r: ComboRule) {
         </div>
         <template v-for="g in rows" :key="g.family">
           <template v-for="m in [FAMILY + g.family, ...g.items]" :key="m">
-          <div class="model-row" :class="{ family: isFamily(m) }" :title="isFamily(m) ? `${g.family} 全族共用；族里模型没单配的格子沿用这一行` : ''">
+          <div class="model-row drag" :class="[isFamily(m) ? 'family' : 'single', { over: overId === m }]" draggable="true"
+               @dragstart="dragStart($event, 'rows', m)" @dragover.prevent="dragOver('rows', m)"
+               @drop="dropAt('rows', m, isFamily(m) ? rows.map(x => FAMILY + x.family) : g.items)" :title="isFamily(m) ? `${g.family} 全族共用；族里模型没单配的格子沿用这一行` : ''">
             <span>{{ isFamily(m) ? g.family : m }}</span>
             <button v-if="!isFamily(m) || view?.routes[m]" class="x" :title="isFamily(m) ? '清空家族配置' : '去掉这一行'" @click="removeRow(m)">×</button>
           </div>
           <el-popover v-for="h in harnesses" :key="h.id" trigger="click" placement="bottom-start" width="auto">
             <template #reference>
-              <div class="cell" :class="{ absent: !h.installed, empty: !shownOf(m, h).length, inherited: inheritedOf(m, h).length, family: isFamily(m) }">
+              <div class="cell" :class="{ absent: !h.installed, empty: !shownOf(m, h).length, inherited: inheritedOf(m, h).length, family: isFamily(m), single: !isFamily(m) }">
                 <ol v-if="shownOf(m, h).length">
                   <li v-for="id in shownOf(m, h)" :key="id">{{ channelLabel(id, h) }}</li>
                 </ol>
@@ -221,7 +308,7 @@ function ruleText(r: ComboRule) {
             </template>
             <div class="editor">
               <div class="editor-head"><b>{{ isFamily(m) ? `${g.family} 全族` : m }}</b> · {{ h.label }}<span class="muted">勾选提供，拖动排顺序，排第一的先用{{ inheritedOf(m, h).length ? `；不勾就沿用 ${g.family} 家族` : '' }}</span></div>
-              <p v-if="!editorRows(m, h).length" class="muted">没有渠道提供这个模型</p>
+              <p v-if="!editorRows(m, h).length" class="muted">没有供应提供这个模型</p>
               <div class="opts">
               <div v-for="(o, i) in editorRows(m, h)" :key="o.resource" class="opt"
                    :class="{ off: o.status !== 'ok' && !cellOf(m, h).includes(o.resource) }"
@@ -229,8 +316,7 @@ function ruleText(r: ComboRule) {
                    @dragstart="dragging = { cell: `${m}|${h.id}`, index: i }" @dragover.prevent @drop="dropOn(m, h, i)">
                 <el-checkbox :model-value="cellOf(m, h).includes(o.resource)" :disabled="o.status !== 'ok' && !cellOf(m, h).includes(o.resource)"
                              @change="toggleChannel(m, h, o.resource)" />
-                <span class="grip">{{ cellOf(m, h).includes(o.resource) ? i + 1 : '' }}</span>
-                <span class="name">{{ channelLabel(o.resource, h) }}</span>
+                <span class="name"><span v-if="cellOf(m, h).includes(o.resource)" class="grip">{{ i + 1 }}. </span>{{ channelLabel(o.resource, h) }}</span>
                 <span class="muted">{{ optionNote(o, h) }}</span>
                 <span v-if="lastTry(m, h, o.resource)" :class="lastTry(m, h, o.resource)!.ok ? 'good' : 'bad'"
                       :title="lastTry(m, h, o.resource)!.detail">
@@ -249,49 +335,111 @@ function ruleText(r: ComboRule) {
           </template>
         </template>
         <div class="add-row">
-          <el-select v-model="adding" placeholder="+ 家族或单配模型" size="small" filterable allow-create class="w-m" @change="addRow">
-            <el-option-group v-for="g in addable" :key="g.family" :label="g.family">
-              <el-option v-if="g.whole" :label="`${g.family} 全族`" :value="FAMILY + g.family" />
-              <el-option v-for="m in g.items" :key="m" :label="m" :value="m" />
-            </el-option-group>
-          </el-select>
+          <!-- 一级只列家族（点了加整族），单配模型在家族右边的 › 里二级展开；输入可搜模型或直接填模型名 -->
+          <el-popover v-model:visible="addOpen" trigger="click" placement="bottom-start" width="auto" :show-arrow="false" popper-class="adder-pop" @hide="openFam = ''">
+            <template #reference><button class="add-btn">+ 家族或单配模型</button></template>
+            <div class="adder" @mouseleave="openFam = ''">
+              <input v-model="adding" class="adder-search" placeholder="搜索或输入模型名" @keydown.enter="adding.trim() && pick(adding.trim())">
+              <template v-if="adding.trim()">
+                <button v-for="m in searched" :key="m" class="adder-item" @click="pick(m)">{{ isFamily(m) ? `${m.slice(1)} 全族` : m }}</button>
+                <button v-if="!searched.includes(adding.trim())" class="adder-item muted" @click="pick(adding.trim())">单配 {{ adding.trim() }}</button>
+              </template>
+              <div v-for="g in addable" v-else :key="g.family" class="fam" @mouseenter="openFam = g.family">
+                <button class="adder-item" :disabled="!g.whole" :title="g.whole ? '' : '已配'" @click="pick(FAMILY + g.family)">{{ g.family }}</button>
+                <button v-if="g.items.length" class="fam-more" :class="{ on: openFam === g.family }" @click="openFam = openFam === g.family ? '' : g.family">›</button>
+                <div v-if="openFam === g.family && g.items.length" class="sub">
+                  <button v-for="m in g.items" :key="m" class="adder-item" @click="pick(m)">{{ m }}</button>
+                </div>
+              </div>
+            </div>
+          </el-popover>
         </div>
       </div>
     </section>
 
     <section class="card">
       <header>
-        <h3>黑名单</h3>
-        <span class="muted">{{ view?.rules.local_is_shared ? '本机是资源宿主，这里的规则各设备共用' : `全网规则在 ${view?.source} 上改，本机规则只管这台设备` }}</span>
+        <h3>供应</h3>
+        <span class="muted">{{ view?.source ? `在 ${view.source} 统一保存，各设备改了即同步` : '本机管理' }}</span>
       </header>
-      <div v-if="allRules.length" class="list">
-        <div v-for="r in allRules" :key="r.id" class="row">
-          <span class="scope" :class="r.scope">{{ scopeLabel(r.scope) }}</span>
-          <span class="name">{{ ruleText(r) }} ✕ {{ r.harness ? harnessLabel(r.harness) : '任意 harness' }}</span>
-          <span class="muted">{{ r.note }}</span>
-          <span class="ops"><el-button v-if="r.scope === 'local'" size="small" text type="danger" @click="deleteRule(r)">删除</el-button></span>
+      <div class="res" :style="{ gridTemplateColumns: `repeat(${resColumns}, max-content)` }">
+        <div class="res-head">供应</div>
+        <div class="res-head">Key</div>
+        <div v-for="f in resourceFamilies" :key="f" class="res-head num drag" :class="{ over: overId === f }" draggable="true"
+             @dragstart="dragStart($event, 'families', f)" @dragover.prevent="dragOver('families', f)" @drop="dropAt('families', f, resourceFamilies)">{{ f }}</div>
+        <template v-for="p in resourceTree" :key="p.id">
+          <div v-if="p.items.length > 1" class="res-provider drag" :class="{ over: overId === p.id }" :style="{ gridColumn: `span ${resColumns}` }"
+               draggable="true" @dragstart="dragStart($event, 'providers', p.id)" @dragover.prevent="dragOver('providers', p.id)"
+               @drop="dropAt('providers', p.id, resourceTree.map(x => x.id))" @click="toggleProvider(p.id)">
+            <span class="caret-icon">{{ collapsed.has(p.id) ? '▸' : '▾' }}</span>{{ p.label }} <span class="muted">{{ p.items.length }}</span>
+          </div>
+          <template v-if="p.items.length === 1 || !collapsed.has(p.id)">
+            <!-- 只有一个供应：供应商就是这一行，拖它即排供应商 -->
+            <template v-for="r in p.items" :key="r.id">
+              <div class="res-name drag" :class="{ solo: p.items.length === 1, over: overId === (p.items.length === 1 ? p.id : r.id) }" :title="r.id"
+                   draggable="true"
+                   @dragstart="p.items.length === 1 ? dragStart($event, 'providers', p.id) : dragStart($event, 'channels', r.id)"
+                   @dragover.prevent="p.items.length === 1 ? dragOver('providers', p.id) : dragOver('channels', r.id)"
+                   @drop="p.items.length === 1 ? dropAt('providers', p.id, resourceTree.map(x => x.id)) : dropAt('channels', r.id, p.items.map(x => x.id))">
+                <span class="link" @click="editChannel(r)">{{ p.items.length === 1 ? p.label : shortLabel(r.label, p.label) }}</span>
+              </div>
+              <div class="res-key muted" title="双击复制 Key" @dblclick="copyKey(r)">•••</div>
+              <div v-for="f in resourceFamilies" :key="f" class="res-cell" :title="modelsIn(r.models, f).join('\n')">
+                {{ modelsIn(r.models, f).length || '' }}
+              </div>
+            </template>
+          </template>
+        </template>
+        <div v-if="view?.editable" class="res-add" :style="{ gridColumn: `span ${resColumns}` }">
+          <button class="add-btn" @click="editChannel()">+ 供应</button>
         </div>
       </div>
-      <div class="add">
-        <el-select v-model="ruleForm.provider" placeholder="供应商" size="small" clearable class="w-h">
-          <el-option v-for="[id, label] in providers" :key="id" :label="label" :value="id" />
-        </el-select>
-        <el-select v-model="ruleForm.resource" placeholder="渠道" size="small" clearable class="w-r">
-          <el-option v-for="r in resources" :key="r.id" :label="r.label" :value="r.id" />
-        </el-select>
-        <el-input v-model="ruleForm.model" placeholder="模型，可写 qwen*" size="small" class="w-h" />
-        <el-select v-model="ruleForm.harness" placeholder="harness" size="small" clearable class="w-h">
-          <el-option v-for="h in harnesses" :key="h.id" :label="h.label" :value="h.id" />
-        </el-select>
-        <el-input v-model="ruleForm.note" placeholder="原因" size="small" class="w-r" />
-        <el-button size="small" :disabled="!(ruleForm.provider || ruleForm.resource || ruleForm.model || ruleForm.harness)" @click="addRule">加入黑名单</el-button>
-      </div>
     </section>
+
+    <el-dialog :model-value="!!editing" :title="editing?.id ? `改供应 · ${editing.label}` : '新供应'" width="min(520px, 92vw)" @close="editing = undefined">
+      <el-form v-if="editing" label-width="72px" size="small" class="ch-form">
+        <el-form-item label="名称"><el-input v-model="editing.label" /></el-form-item>
+        <el-form-item label="地址"><el-input v-model="editing.base_url" placeholder="https://…/v1" /></el-form-item>
+        <el-form-item label="协议">
+          <el-select v-model="editing.kind"><el-option v-for="(t, k) in KINDS" :key="k" :label="t" :value="k" /></el-select>
+        </el-form-item>
+        <el-form-item label="Key">
+          <el-input v-model="editing.key" type="password" show-password autocomplete="new-password"
+                    :placeholder="editing.id ? '不填即不改' : 'sk-…'" />
+        </el-form-item>
+        <el-form-item label="模型"><el-input v-model="editing.models" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" placeholder="一行一个" /></el-form-item>
+        <el-form-item label="默认模型"><el-input v-model="editing.default_model" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button v-if="editing?.id" text type="danger" class="ch-del" @click="deleteChannel">删除</el-button>
+        <el-button @click="editing = undefined">取消</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!view?.editable" @click="saveChannel">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .combos { display: flex; flex-direction: column; gap: 16px; width: fit-content; max-width: min(100%, 1100px); box-sizing: border-box; margin: 0; padding: 16px; overflow-y: auto; }
+.res { display: grid; column-gap: 20px; font-size: 13px; }
+.res-head { padding: 4px 0; color: #303133; font-weight: 600; border-bottom: 1px solid #ebeef5; }
+.res-provider { padding: 4px 0; font-weight: 600; cursor: pointer; border-bottom: 1px solid #f2f3f5; }
+.caret-icon { display: inline-block; width: 14px; color: #a8abb2; font-weight: normal; }
+.res-name { padding: 4px 0 4px 28px; }
+.res-name.solo { padding-left: 14px; font-weight: 600; }
+.res-head.num { text-align: right; }
+/* 行列都能拖动排序；拖到的位置上方/左侧出一条蓝线 */
+.drag { cursor: grab; }
+.drag.over { box-shadow: inset 0 2px 0 #409eff; }
+.col.drag.over, .res-head.drag.over { box-shadow: inset 2px 0 0 #409eff; }
+.link { cursor: pointer; }
+.link:hover { color: #409eff; }
+.res-key { cursor: copy; user-select: none; }
+.res-add { padding-top: 8px; }
+.ch-form :deep(.el-select) { width: 160px; }
+.ch-del { float: left; }
+.res-key, .res-cell { padding: 4px 0; }
+.res-cell { text-align: right; cursor: default; }
 .card { box-sizing: border-box; background: #fff; border: 1px solid #ebeef5; border-radius: 10px; padding: 14px 18px; }
 .card header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .card h3 { margin: 0; font-size: 15px; }
@@ -303,10 +451,11 @@ function ruleText(r: ComboRule) {
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
 .col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
 .col.absent { opacity: .45; }
-.model-row:not(.family) { padding-left: 26px; }
+/* 家族行是常规条目；单配某个模型的行是特例：缩进、小字、浅底 */
+.model-row.single { padding-left: 26px; font-size: 12px; color: #606266; }
+.model-row.single, .cell.single { background: #fafbfc; }
 .model-row.default-head { padding-left: 12px; }
-.model-row.family, .cell.family { background: #fafbfc; font-weight: 600; border-top: 1px solid #ebeef5; }
-.cell.family ol { font-weight: 400; }
+.model-row.family { font-weight: 600; }
 .cell.inherited ol { color: #c0c4cc; }
 .model-row { display: flex; align-items: center; gap: 4px; padding: 6px 16px 6px 12px; }
 .x { visibility: hidden; border: 0; background: none; color: #c0c4cc; cursor: pointer; font-size: 14px; padding: 0 2px; }
@@ -328,7 +477,9 @@ function ruleText(r: ComboRule) {
 .menu-family.divided { margin-top: 4px; border-top: 1px solid #ebeef5; padding-top: 8px; }
 .editor { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .editor-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
-.opts { display: grid; grid-template-columns: max-content 14px repeat(4, max-content); justify-content: start; column-gap: 8px; }
+.opts { display: grid; grid-template-columns: repeat(5, max-content); justify-content: start; column-gap: 8px; }
+/* el-checkbox 自带右外边距 30px，这里贴着序号和名字 */
+.opt :deep(.el-checkbox) { margin-right: 0; height: auto; }
 .opt { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 1px 0; }
 .copy { align-self: flex-start; margin-top: 4px; }
 .opt[draggable="true"] { cursor: grab; }
@@ -345,6 +496,19 @@ function ruleText(r: ComboRule) {
 .w-h { width: 130px; }
 .w-r { width: 180px; }
 .w-m { width: 220px; }
+.add-btn { border: 1px dashed #dcdfe6; border-radius: 4px; background: none; color: #909399; font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; }
+.add-btn:hover { color: #409eff; border-color: #409eff; }
+.adder { display: flex; flex-direction: column; min-width: 160px; font-size: 13px; }
+.adder-search { margin-bottom: 4px; padding: 4px 6px; border: 1px solid #dcdfe6; border-radius: 3px; font: inherit; outline: none; }
+.adder-search:focus { border-color: #409eff; }
+.adder-item { display: block; width: 100%; padding: 5px 8px; border: 0; background: none; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; color: #303133; }
+.adder-item:hover:not(:disabled) { background: #f5f7fa; color: #409eff; }
+.adder-item:disabled { color: #c0c4cc; cursor: default; }
+.adder-item.muted { color: #909399; }
+.fam { position: relative; display: flex; align-items: center; }
+.fam-more { flex: none; width: 24px; align-self: stretch; border: 0; background: none; color: #909399; cursor: pointer; font-size: 14px; }
+.fam-more.on, .fam-more:hover { color: #409eff; background: #f5f7fa; }
+.sub { position: absolute; left: 100%; top: -5px; z-index: 1; margin-left: 4px; padding: 4px 0; max-height: 320px; overflow-y: auto; background: #fff; border: 1px solid #e4e7ed; border-radius: 4px; box-shadow: 0 2px 12px rgba(0, 0, 0, .1); }
 @media (max-width: 640px) {
   .combos { padding: 12px; }
   .list { display: block; }

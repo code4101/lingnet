@@ -1,4 +1,4 @@
-"""AI 搭配：harness（本机装的 Claude Code、Codex……）× API 资源（各供应商的 Key）× 模型，按格子里排的渠道顺序启动。
+"""AI 搭配：harness（本机装的 Claude Code、Codex……）× API 资源（各供应商的 Key）× 模型，按格子里排的供应顺序启动。
 
 四个维度各管各的：
 - 供应商、API 资源：全网共用，在资源宿主（CodeYun 的 AI 配置）统一管理，本机只读元数据，Key 只在启动那一刻取。
@@ -30,8 +30,8 @@ from lingnet.platform import Platform
 PROTOCOL_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini"}
 
 #: 已知 harness：能说的协议按优先顺序排。
-#: account：harness 自带的官方账号登录（订阅额度）也是一个渠道，按模型名通配判断它给不给这个模型；
-#: 只有本机真登录了（见 account_logged_in）才算有这个渠道。
+#: account：harness 自带的官方账号登录（订阅额度）也是一个供应，按模型名通配判断它给不给这个模型；
+#: 只有本机真登录了（见 account_logged_in）才算有这个供应。
 API = "api"
 HARNESSES: dict[str, dict[str, Any]] = {
     "claude-code": {"label": "Claude Code", "executable": "claude", "protocols": ["anthropic"],
@@ -47,7 +47,7 @@ HARNESSES: dict[str, dict[str, Any]] = {
 #: 常用家族：没配也显示家族行。
 COMMON_FAMILIES = ["Claude", "GPT", "DeepSeek", "Qwen"]
 
-#: 格子里代表“harness 自带账号”的渠道 id。
+#: 格子里代表“harness 自带账号”的供应 id。
 ACCOUNT = "account"
 
 #: 已核对的网关：资源宿主只登记 OpenAI 兼容地址，其他协议的地址按这里推出。
@@ -103,7 +103,7 @@ def family_key(model: str) -> str:
 
 
 def effective_cell(routes: dict[str, Any], model: str, harness: str) -> tuple[list[str], bool]:
-    """(这格实际用的渠道, 是否沿用家族)。"""
+    """(这格实际用的供应, 是否沿用家族)。"""
     own = routes.get(model, {}).get("cells", {}).get(harness) or []
     if own or model.startswith(FAMILY_PREFIX):
         return own, False
@@ -153,11 +153,14 @@ class Combos:
     """resources：返回资源元数据列表（不含 Key）；secret：按资源 id 取含 api_key 的完整条目；remote：资源宿主不是本机。"""
 
     def __init__(self, directory: Path, platform: Platform, *, resources: Callable[[], list[dict[str, Any]]],
-                 secret: Callable[[str], dict[str, Any]], remote: bool = False, source_label: str = ""):
+                 secret: Callable[[str], dict[str, Any]], remote: bool = False, source_label: str = "",
+                 save: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
+                 delete: Callable[[str], Any] | None = None):
         self.dir = Path(directory).resolve()
         self.path = self.dir / "combos.json"
         self.platform = platform
         self._resources, self._secret = resources, secret
+        self._save_resource, self._delete_resource = save, delete
         self.remote = remote  # 资源从别的设备（资源宿主）取
         self.source_label = source_label
         self._lock = threading.Lock()
@@ -233,8 +236,56 @@ class Combos:
             rows.append({"id": item["id"], "label": item.get("label") or item["id"], "provider": pid,
                          "provider_label": plabel, "protocols": [p for p in PROTOCOL_LABELS if p in endpoints],
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
-                         "key_hint": item.get("key_hint") or ""})
+                         "key_hint": item.get("key_hint") or "", "base_url": item.get("base_url") or "",
+                         "kind": item.get("kind") or "openai_compatible"})
         return rows, ""
+
+    # ---------- 改供应：写到资源宿主（CodeYun），再取回 ----------
+
+    CHANNEL_FIELDS = ("label", "base_url", "kind", "models", "default_model", "api_key")
+
+    def save_channel(self, rid: str, fields: dict[str, Any]) -> dict[str, Any]:
+        if not self._save_resource:
+            raise LingnetError("资源宿主不支持修改供应")
+        clean = {k: v for k, v in fields.items() if k in self.CHANNEL_FIELDS}
+        if not clean.get("api_key"):
+            clean.pop("api_key", None)
+        if not rid and not (clean.get("base_url") and clean.get("label")):
+            raise LingnetError("新供应要填名称和地址")
+        item = self._save_resource(rid, clean)
+        if item is None:
+            raise LingnetError("资源宿主不支持修改供应")
+        return item
+
+    def delete_channel(self, rid: str) -> None:
+        if not self._delete_resource:
+            raise LingnetError("资源宿主不支持修改供应")
+        self._delete_resource(rid)
+
+    def sync_models(self, only: str = "") -> list[dict[str, Any]]:
+        """问每个供应自己的模型列表接口取全量，跟登记的不一样就写回资源宿主。返回每个供应的结果。"""
+        results = []
+        for item in self.resources()[0]:
+            if only and item["id"] != only:
+                continue
+            row: dict[str, Any] = {"id": item["id"], "label": item["label"], "before": len(item["models"])}
+            if not item["protocols"]:  # 资源宿主本机上的服务，这里连不到
+                continue
+            try:
+                secret = self._secret(item["id"]) or {}
+                _, _, endpoints = _provider_of({**item, **secret})
+                models = list_models(endpoints, str(secret.get("api_key") or ""))
+                row["after"] = len(models)
+                if models and set(models) != set(item["models"]):
+                    self.save_channel(item["id"], {"models": models})
+                    row["saved"] = True
+            except Exception as exc:  # noqa: BLE001 — 一个供应取不到不影响其他
+                row["error"] = str(exc)[:200]
+            results.append(row)
+        return results
+
+    def channel_key(self, rid: str) -> str:
+        return str((self._secret(rid) or {}).get("api_key") or "")
 
     # ---------- 判定 ----------
 
@@ -250,7 +301,7 @@ class Combos:
         return any(fnmatch.fnmatch(model, p) for p in account.get("models", []))
 
     def view(self) -> dict[str, Any]:
-        """行是模型，列是 harness；每格是这个模型在这个 harness 下按顺序用的渠道，options 是能放进这格的全部渠道；
+        """行是模型，列是 harness；每格是这个模型在这个 harness 下按顺序用的供应，options 是能放进这格的全部供应；
         @家族 那行是全族共用的格子，模型那格空着就沿用；defaults 是每个 harness 默认用的模型。"""
         harnesses = self.harnesses()
         resources, resource_error = self.resources()
@@ -264,7 +315,7 @@ class Combos:
                               *({"resource": r["id"], **self.check(r, h, model)}
                                 for r in resources if model in r["models"])] for h in harnesses}
             for model in rows}
-        for family in families:  # 家族行：族里任一模型能用的渠道都可选
+        for family in families:  # 家族行：族里任一模型能用的供应都可选
             members = [m for m in {*models, *rows} if family_of(m) == family]
             options[FAMILY_PREFIX + family] = {
                 h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if any(self.account_serves(h, m) for m in members)
@@ -276,12 +327,12 @@ class Combos:
         return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families),
                 "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
-                "errors": [resource_error] if resource_error else []}
+                "layout": data.get("layout") or {}, "editable": bool(self._save_resource), "errors": [resource_error] if resource_error else []}
 
     # ---------- 搭配 ----------
 
     def set_route(self, model: str, cells: dict[str, list[str]]) -> dict[str, Any]:
-        """整行保存：这个模型在每个 harness 下的渠道顺序，空列表就是不提供。"""
+        """整行保存：这个模型在每个 harness 下的供应顺序，空列表就是不提供。"""
         model = model.strip()
         if not model:
             raise LingnetError("缺少模型")
@@ -318,7 +369,7 @@ class Combos:
             data = self._data()
             data["routes"][model] = route
             self._fix_defaults(data)
-            for hid in clean:  # 只配了家族行的列也给个默认：优先渠道自己的默认模型
+            for hid in clean:  # 只配了家族行的列也给个默认：优先供应自己的默认模型
                 if data["defaults"].get(hid):
                     continue
                 picks = [m for r in resources for m in [r["default_model"], *r["models"]]
@@ -330,7 +381,7 @@ class Combos:
 
     @staticmethod
     def _fix_defaults(data: dict[str, Any]) -> None:
-        """默认模型那格被清空就换成这列里第一个配了渠道的模型；一列只要有配了的格子就一定有默认。"""
+        """默认模型那格被清空就换成这列里第一个配了供应的模型；一列只要有配了的格子就一定有默认。"""
         routes = data["routes"]
         harnesses = {h for route in routes.values() for h in route["cells"]} | set(data["defaults"])
         models = [m for m in routes if not m.startswith(FAMILY_PREFIX)]
@@ -348,7 +399,7 @@ class Combos:
         with self._lock:
             data = self._data()
             if model.startswith(FAMILY_PREFIX) or not effective_cell(data["routes"], model, harness)[0]:
-                raise LingnetError("这一格要先配渠道才能设为默认")
+                raise LingnetError("这一格要先配供应才能设为默认")
             data["defaults"][harness] = model
             self._save(data)
 
@@ -359,9 +410,20 @@ class Combos:
             self._fix_defaults(data)
             self._save(data)
 
+    LAYOUTS = ("rows", "harnesses", "providers", "channels", "families")
+
+    def set_layout(self, name: str, order: list[str]) -> None:
+        """页面上拖出来的行列顺序：rows 家族行、harnesses 列、providers 供应商、channels 供应、families 供应表的家族列。"""
+        if name not in self.LAYOUTS:
+            raise LookupError(f"没有 {name} 这种排序")
+        with self._lock:
+            data = self._data()
+            data.setdefault("layout", {})[name] = [str(x) for x in order]
+            self._save(data)
+
     def pick(self, model: str = "", harness: str = "", resource: str = "") -> tuple[str, str, str]:
-        """按格子取 (模型, harness, 渠道)：不指定模型用这个 harness 的默认模型；不指定 harness 用把这个模型设为默认的、
-        否则第一个配了渠道的 harness；不指定渠道用格子里排第一的。"""
+        """按格子取 (模型, harness, 供应)：不指定模型用这个 harness 的默认模型；不指定 harness 用把这个模型设为默认的、
+        否则第一个配了供应的 harness；不指定供应用格子里排第一的。"""
         data = self._data()
         if not model:
             model = data["defaults"].get(harness, "")
@@ -385,7 +447,7 @@ class Combos:
 
     def _usable(self, routes: dict[str, Any], model: str, harness: dict[str, Any],
                 resources: list[dict[str, Any]]) -> list[str]:
-        """这格实际能用的渠道：自己配的照用；沿用家族的只留提供这个模型的。"""
+        """这格实际能用的供应：自己配的照用；沿用家族的只留提供这个模型的。"""
         cell, inherited = effective_cell(routes, model, harness["id"])
         if not inherited:  # 自己配的照用，只是账号退出登录后不再用它
             return [c for c in cell if c != ACCOUNT or self.account_serves(harness, model)]
@@ -419,7 +481,7 @@ class Combos:
 
     def launch(self, model: str = "", harness: str = "", resource: str = "",
                args: list[str] | None = None) -> tuple[list[str], dict[str, str], str]:
-        """按格子生成启动方式，返回 (命令, 环境, 用的渠道)。环境里有 Key，调用方只交给子进程，不打印。"""
+        """按格子生成启动方式，返回 (命令, 环境, 用的供应)。环境里有 Key，调用方只交给子进程，不打印。"""
         model, hid, rid = self.pick(model, harness, resource)
         harness = next((h for h in self.harnesses() if h["id"] == hid), None)
         if not harness:
@@ -490,7 +552,7 @@ class Combos:
         return command, env, rid
 
     def try_combo(self, model: str = "", harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
-        """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个渠道答话。"""
+        """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个供应答话。"""
         model, hid, rid = self.pick(model, harness, resource)
         prompt = "只回复两个字母：OK"
         if hid == API:
@@ -516,6 +578,32 @@ class Combos:
         result = {"ok": ok, "detail": detail, "seconds": round(time.time() - started, 1), "at": time.time()}
         self._record_try(f"{model}|{hid}|{rid}", result)
         return result
+
+
+def list_models(endpoints: dict[str, str], key: str, timeout: int = 30) -> list[str]:
+    """按供应支持的协议取模型列表（优先 OpenAI 兼容的 /models）。"""
+    import urllib.request
+
+    def get(url: str, headers: dict[str, str]) -> dict[str, Any]:
+        request = urllib.request.Request(url, headers={"user-agent": "lingnet/0.1", "accept": "application/json", **headers})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+
+    if "openai" in endpoints:
+        data = get(f"{endpoints['openai']}/models", {"authorization": f"Bearer {key}"} if key else {})
+        items = data.get("data") if isinstance(data, dict) else data
+        names = [str(m.get("id") or m.get("name") or "") for m in items or [] if isinstance(m, dict)]
+        if not names and isinstance(data, dict) and data.get("models"):  # Ollama 原生格式
+            names = [str(m.get("name") or "") for m in data["models"]]
+    elif "anthropic" in endpoints:
+        data = get(f"{endpoints['anthropic']}/v1/models?limit=1000", {"x-api-key": key, "anthropic-version": "2023-06-01"})
+        names = [str(m.get("id") or "") for m in data.get("data") or []]
+    elif "gemini" in endpoints:
+        data = get(f"{endpoints['gemini']}/v1beta/models?pageSize=1000", {"x-goog-api-key": key})
+        names = [str(m.get("name") or "").removeprefix("models/") for m in data.get("models") or []]
+    else:
+        raise LingnetError("不知道这个供应怎么取模型列表")
+    return sorted({n for n in names if n})
 
 
 def _api_request(protocol: str, base: str, key: str, model: str, prompt: str, timeout: int) -> str:
@@ -547,7 +635,8 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
     """资源从哪来：本宿主自己管资源（CodeYun）就用本机的；否则找提供资源的对端（node.json 的 resource_peer，缺省取第一个）。"""
     if host.list_resources() is not None:
         return Combos(directory, platform, resources=host.list_resources,
-                      secret=lambda rid: host.get_resource(rid) or {}, source_label=host.name)
+                      secret=lambda rid: host.get_resource(rid) or {}, source_label=host.name,
+                      save=host.save_resource, delete=host.delete_resource)
     from lingnet.peers import PeerClient
 
     cache: dict[str, Any] = {}
@@ -567,8 +656,16 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
         cache.update(items=peer.list_resources(), at=time.time(), name=name)
         return cache["items"]
 
+    def save(rid: str, fields: dict[str, Any]) -> dict[str, Any]:
+        cache.clear()  # 改完立即重新取回，页面显示宿主上的最新内容
+        return client()[0].save_resource(rid, fields)
+
+    def delete(rid: str) -> None:
+        cache.clear()
+        client()[0].delete_resource(rid)
+
     combos = Combos(directory, platform, resources=resources, secret=lambda rid: client()[0].get_resource(rid),
-                    remote=True)
+                    remote=True, save=save, delete=delete)
     try:
         combos.source_label = client()[1]
     except LingnetError:
