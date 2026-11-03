@@ -172,10 +172,14 @@ export interface Session {
   pid: number | null
   /** 终端组能往终端里打字 */
   control: boolean
+  /** 网页组会话所在的自定义分组 id，空为默认「网页」组 */
+  folder?: string
 }
+/** 网页组的自定义分组：界面上分开放，会话本身都是网页会话。 */
+export interface WebFolder { id: string; name: string }
 /** terminal_label 为空表示本机没有终端组；history_counts 为各 AI 的历史条目数。 */
 export interface SessionsView {
-  terminal_label: string; web: Session[]; terminal: Session[]; auto: Session[]; history_counts: Record<string, number>
+  terminal_label: string; web: Session[]; folders?: WebFolder[]; terminal: Session[]; auto: Session[]; history_counts: Record<string, number>
 }
 
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
@@ -338,6 +342,12 @@ export function createApi(binding: LingnetHostBinding) {
     /** 旁问（/btw）：带这个 CC 会话的上下文问题外话，不打断、不写进原会话；要读长上下文，给足时间。 */
     askBtw: (ai: string, id: string, question: string, cwd: string) =>
       data(http.post<BtwAnswer>(`${ADMIN}/sessions/${ai}/${id}/btw`, { question, cwd }, { timeout: 330_000 })),
+    addWebFolder: (name: string) => data(http.post<WebFolder>(`${ADMIN}/sessions/folders`, { name })),
+    renameWebFolder: (id: string, name: string) => data(http.put<WebFolder>(`${ADMIN}/sessions/folders/${id}`, { name })),
+    removeWebFolder: (id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/sessions/folders/${id}`)),
+    orderWebFolders: (ids: string[]) => data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/folders/order`, { ids })),
+    moveSession: (ai: string, id: string, folder: string) =>
+      data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/move`, { folder })),
     orderWebSessions: (ids: string[]) => data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/web-order`, { ids })),
     /** 不传：最近一页；after：上次 offset 之后新写入的；before：上一页 start 之前的一页（往上翻）。start 为 0 表示到头。 */
     terminalItems: (id: string, page: { after?: number; before?: number } = {}) =>

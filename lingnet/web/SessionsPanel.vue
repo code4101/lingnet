@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type ChatInfo, type Conversation, type Session, type SessionGroup } from './api'
+import { errorMessage, useApi, type ChatInfo, type Conversation, type Session, type WebFolder } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
@@ -18,6 +18,7 @@ const AI_KEY = 'lingnet:sessions:ai'
 
 const backends = ref<ChatInfo[]>([])
 const terminalLabel = ref('')
+const folders = ref<WebFolder[]>([])
 const live = ref<Record<'web' | 'terminal' | 'auto', Session[]>>({ web: [], terminal: [], auto: [] })
 const historyList = ref<Session[]>([])
 const historyMore = ref(true)
@@ -83,19 +84,34 @@ const mirror = computed(() => current.value && (current.value.group === 'termina
 
 // ---------- 分组 ----------
 
-type Key = SessionGroup
+/** 组的 key：网页、终端、自动、历史，自定义分组为 f:<分组 id>。自定义分组本质都是网页组，folder 记分组 id（默认网页组为空）。 */
+type Key = string
+const OPENED_KEY = 'lingnet:sessions:closed-folders'
+const closedFolders = ref(new Set<string>((() => { try { return JSON.parse(readStorage(OPENED_KEY) || '[]') as string[] } catch { return [] } })()))
 const opened = ref(new Set<Key>(['web', 'terminal']))
+const isWeb = (key: Key) => key === 'web' || key.startsWith('f:')
+const folderOfKey = (key: Key) => key.startsWith('f:') ? key.slice(2) : ''
 const groups = computed(() => {
-  const list: { key: Key; label: string; items: Session[] }[] = [
-    { key: 'web', label: '网页', items: live.value.web },
+  const known = new Set(folders.value.map(f => f.id))
+  const list: { key: Key; label: string; items: Session[]; folder?: string }[] = [
+    { key: 'web', label: '网页', items: live.value.web.filter(s => !s.folder || !known.has(s.folder)), folder: '' },
+    ...folders.value.map(f => ({ key: `f:${f.id}`, label: f.name, items: live.value.web.filter(s => s.folder === f.id), folder: f.id })),
     ...(terminalLabel.value ? [{ key: 'terminal' as Key, label: terminalLabel.value, items: live.value.terminal }] : []),
     { key: 'auto', label: '自动', items: live.value.auto },
     { key: 'history', label: '历史', items: historyShown.value },
   ]
   // 只按用户的展开操作：每次打开时自动、历史都是折叠的，选中的会话在里面也不自动展开。
-  return list.map(g => ({ ...g, expanded: opened.value.has(g.key), axis: g.key === 'history' ? null : axisOf(g.items) }))
+  return list.map(g => ({ ...g, expanded: g.key.startsWith('f:') ? !closedFolders.value.has(g.key) : opened.value.has(g.key), axis: g.key === 'history' ? null : axisOf(g.items) }))
 })
 function toggle(key: Key) {
+  if (key.startsWith('f:')) {
+    // 自定义分组默认展开，记住折叠了哪些
+    const next = new Set(closedFolders.value)
+    if (!next.delete(key)) next.add(key)
+    closedFolders.value = next
+    writeStorage(OPENED_KEY, JSON.stringify([...next]))
+    return
+  }
   const next = new Set(opened.value)
   if (!next.delete(key)) { next.add(key); if (key === 'history' && !historyList.value.length) void loadHistory(true) }
   opened.value = next
@@ -115,6 +131,7 @@ async function refresh() {
   try {
     const view = await api.sessions()
     terminalLabel.value = view.terminal_label
+    folders.value = view.folders ?? []
     live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
       auto: merge(live.value.auto, view.auto) }
     historyCounts.value = view.history_counts ?? {}
@@ -155,14 +172,23 @@ function onPick(event: MouseEvent, s: Session) {
   event.preventDefault()
   select({ ai: s.ai, id: s.id })
 }
-function startNew(ai?: string) {
+/** 新会话建在哪个网页分组（空为默认「网页」组）：从哪组标题上点的新建就进哪组。 */
+const newFolder = ref('')
+function startNew(ai?: string, folder = '') {
+  newFolder.value = folder
   if (ai) { newAi.value = ai; writeStorage(AI_KEY, ai) }
   select({ ai: newAi.value || backends.value[0]?.id || '', id: '' })
 }
 /** 新会话拿到 id、或一轮开始结束：刷新列表并选中它。 */
 async function onSession(id: string) {
   const ai = currentInfo.value?.id || ''
+  const fresh = !selected.value.id
   select({ ai, id })
+  if (fresh && newFolder.value) {
+    const folder = newFolder.value
+    newFolder.value = ''
+    await api.moveSession(ai, id, folder).catch(error => ElMessage.error(errorMessage(error)))
+  }
   await refresh()
 }
 
@@ -232,15 +258,80 @@ function onDragOver(event: DragEvent, s: Session) {
   dragOver.value = keyOf(s)
 }
 function onDragEnd() { dragging.value = ''; dragOver.value = '' }
-function onDrop(target: Session) {
+/** 放到别的分组的行上：挪进那个分组、排在那一行的位置；放到分组标题上：挪进那个分组、排最后。 */
+async function onDrop(target: Session) {
   const from = live.value.web.findIndex(s => keyOf(s) === dragging.value)
   const to = live.value.web.findIndex(s => keyOf(s) === keyOf(target))
   onDragEnd()
   if (from < 0 || to < 0 || from === to) return
   const list = [...live.value.web]
-  list.splice(to, 0, ...list.splice(from, 1))
-  live.value = { ...live.value, web: list }
-  api.orderWebSessions(list.map(s => s.id)).catch(error => ElMessage.error(errorMessage(error)))
+  const [item] = list.splice(from, 1)
+  if (!item) return
+  const folder = target.folder || ''
+  try {
+    if ((item.folder || '') !== folder) { await api.moveSession(item.ai, item.id, folder); item.folder = folder }
+    list.splice(to, 0, item)
+    live.value = { ...live.value, web: list }
+    await api.orderWebSessions(list.map(s => s.id))
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+const dragHead = ref('')
+function onHeadDragOver(event: DragEvent, key: Key) {
+  if (!dragging.value || !isWeb(key)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragHead.value = key
+}
+async function onHeadDrop(key: Key) {
+  const item = live.value.web.find(s => keyOf(s) === dragging.value)
+  onDragEnd()
+  dragHead.value = ''
+  const folder = folderOfKey(key)
+  if (!item || !isWeb(key) || (item.folder || '') === folder) return
+  try { await api.moveSession(item.ai, item.id, folder); await refresh() } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+// ---------- 自定义分组：网页组右键「新建分组」，分组标题双击改名、右键删除 ----------
+
+const folderRenaming = ref('')
+const folderDraft = ref('')
+const folderInput = ref<HTMLInputElement>()
+async function startFolderRename(folder: WebFolder) {
+  folderRenaming.value = folder.id
+  folderDraft.value = folder.name
+  await nextTick()
+  folderInput.value?.focus()
+  folderInput.value?.select()
+}
+async function addFolder() {
+  try {
+    const folder = await api.addWebFolder('新分组')
+    folders.value = [...folders.value, folder]
+    void startFolderRename(folder)
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+function onFolderKey(event: KeyboardEvent, folder: WebFolder) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') { event.preventDefault(); void saveFolder(folder) }
+  else if (event.key === 'Escape') { event.preventDefault(); folderRenaming.value = '' }
+}
+async function saveFolder(folder: WebFolder) {
+  if (folderRenaming.value !== folder.id) return
+  const name = folderDraft.value.trim()
+  folderRenaming.value = ''
+  if (!name || name === folder.name) return
+  try { folder.name = (await api.renameWebFolder(folder.id, name)).name } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key))
+async function headAction(command: number | string, key: Key) {
+  if (typeof command === 'number') return setAxisHours(command)
+  const folder = folderOf(key)
+  if (command === 'add-folder') void addFolder()
+  else if (command === 'rename-folder' && folder) void startFolderRename(folder)
+  else if (command === 'remove-folder' && folder) {
+    // 删分组只删界面上的分组，里面的会话回到默认「网页」组
+    try { await api.removeWebFolder(folder.id); await refresh() } catch (error) { ElMessage.error(errorMessage(error)) }
+  }
 }
 
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
@@ -259,7 +350,9 @@ function spinDash(s: Session) {
 }
 function spinStyle(s: Session) {
   const rate = s.tokens_per_sec ?? 0
-  return { animationDuration: `${(rate > 0 ? Math.min(4, Math.max(0.3, 10 / rate)) : 4).toFixed(2)}s` }
+  // 最近一分钟没出 token（等工具、等子代理、空转）就停住不转，弧段还在表示仍在运行
+  if (rate <= 0) return { animationPlayState: 'paused' }
+  return { animationDuration: `${Math.min(4, Math.max(0.3, 10 / rate)).toFixed(2)}s` }
 }
 /** 时间轴：每组从组里最早的记录到现在画一条轴（不画底色），每个会话在工作的时段画实线、颜色随 AI。
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
@@ -293,7 +386,7 @@ function segments(s: Session, axis: Axis) {
 
 /** 悬停说明：弧段数 = 并发代理数，转速 ≈ 每 10 个 token 一圈。 */
 const spinTip = (s: Session) => [`${s.agents ?? 1} 个代理在跑（${s.agents ?? 1} 段弧）`,
-  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，约 10 个 token 转一圈` : '最近一分钟没出 token，慢转'].join('\n')
+  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，约 10 个 token 转一圈` : '最近一分钟没出 token，暂停不转'].join('\n')
 function shortStamp(ms: number) {
   if (!ms) return ''
   const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
@@ -364,11 +457,20 @@ onBeforeUnmount(() => {
     <aside v-if="!narrow" class="side">
       <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
       <div class="list">
-        <section v-for="g in groups" :key="g.key" class="group" :class="[g.key, { expanded: g.expanded }]">
+        <section v-for="g in groups" :key="g.key" class="group" :class="[isWeb(g.key) ? 'web' : g.key, { expanded: g.expanded }]">
           <!-- 右键组标题：选时间轴最长回看多久 -->
-          <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!g.axis" @command="setAxisHours">
-          <div class="group-head" @click="toggle(g.key)">
-            {{ g.label }}<span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
+          <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!g.axis && !isWeb(g.key)" @command="(c: number | string) => headAction(c, g.key)">
+          <div
+            class="group-head" :class="{ drop: dragHead === g.key }" @click="toggle(g.key)"
+            @dblclick="g.key.startsWith('f:') && folderOf(g.key) && startFolderRename(folderOf(g.key)!)"
+            @dragover="onHeadDragOver($event, g.key)" @dragleave="dragHead = ''" @drop.prevent="onHeadDrop(g.key)"
+          >
+            <input
+              v-if="g.key.startsWith('f:') && folderRenaming === folderOfKey(g.key)" :ref="(el: unknown) => { folderInput = el as HTMLInputElement }"
+              v-model="folderDraft" class="rename" maxlength="60"
+              @click.stop @keydown="onFolderKey($event, folderOf(g.key)!)" @blur="saveFolder(folderOf(g.key)!)"
+            >
+            <template v-else>{{ g.label }}</template><span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
             <!-- 历史按 AI 各一个标签：显示条目数，点击开关这个来源 -->
             <button
               v-for="b in (g.key === 'history' ? backends : [])" :key="b.id" class="chip"
@@ -379,19 +481,29 @@ onBeforeUnmount(() => {
               :title="deviceUnread ? `和其他设备互发的消息与文件，${deviceUnread} 条未读` : '和其他设备互发的消息与文件（不经 AI）'" @click.stop="toggleAi(DEVICE)"
             >工程 {{ conversations.length }}<i v-if="deviceUnread" class="unread" /></button>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
-            <span v-if="g.key === 'web'" class="adds">
+            <span v-if="isWeb(g.key)" class="adds">
               <button
                 v-for="b in backends" :key="b.id" class="add" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
-                :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click.stop="startNew(b.id)"
+                :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click.stop="startNew(b.id, folderOfKey(g.key))"
               >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
             </span>
             <span class="chevron">{{ g.expanded ? '⌄' : '›' }}</span>
           </div>
             <template #dropdown>
               <el-dropdown-menu class="sessions-context-menu">
-                <el-dropdown-item v-for="r in AXIS_RANGES" :key="r.hours" :command="r.hours" :class="{ checked: axisHours === r.hours }">
+                <el-dropdown-item v-if="g.key === 'web'" command="add-folder">新建分组</el-dropdown-item>
+                <template v-if="g.key.startsWith('f:')">
+                  <el-dropdown-item command="rename-folder">重命名分组</el-dropdown-item>
+                  <el-dropdown-item command="remove-folder">删除分组（会话回到网页组）</el-dropdown-item>
+                </template>
+                <template v-if="g.axis">
+                <el-dropdown-item
+                  v-for="(r, n) in AXIS_RANGES" :key="r.hours" :command="r.hours" :divided="n === 0 && isWeb(g.key)"
+                  :class="{ checked: axisHours === r.hours }"
+                >
                   时间轴：{{ r.label }}
                 </el-dropdown-item>
+                </template>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -405,9 +517,9 @@ onBeforeUnmount(() => {
             >
               <a
                 :href="hrefOf(s)" class="row"
-                :class="[`ai-${s.ai}`, { active: current === s, drop: g.key === 'web' && dragging && dragging !== keyOf(s) && dragOver === keyOf(s) }]"
+                :class="[`ai-${s.ai}`, { active: current === s, drop: isWeb(g.key) && dragging && dragging !== keyOf(s) && dragOver === keyOf(s) }]"
                 :title="rowTip(s)"
-                :draggable="g.key === 'web'"
+                :draggable="isWeb(g.key)"
                 @click="onPick($event, s)" @dblclick.prevent="startRename(s)"
                 @dragstart="onDragStart($event, s)" @dragover="onDragOver($event, s)" @drop.prevent="onDrop(s)" @dragend="onDragEnd"
               >
@@ -431,7 +543,7 @@ onBeforeUnmount(() => {
                 <el-dropdown-menu class="sessions-context-menu">
                   <el-dropdown-item v-if="canRename(s)" command="rename">重命名</el-dropdown-item>
                   <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
-                  <el-dropdown-item v-if="g.key === 'web'" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
+                  <el-dropdown-item v-if="isWeb(g.key)" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -505,7 +617,7 @@ onBeforeUnmount(() => {
 .row { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }
-.row.drop { outline: 1px dashed #c0c4cc; }
+.row.drop, .group-head.drop { outline: 1px dashed #c0c4cc; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
 /* 右侧状态列定宽右对齐：时间、转圈、等审批共用一格；颜色区分 AI，标题保持黑色留给以后的业务分类。 */
