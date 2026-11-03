@@ -11,7 +11,7 @@ import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
 import { provideFeedback } from './chat/feedback'
 import { TerminalSubmission } from './terminalSubmission'
-import { parseTerminalStatus } from './chat/progress'
+import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
 import { TerminalSessionCache } from './terminalSessionCache'
 
@@ -388,7 +388,7 @@ onBeforeUnmount(() => {
         <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
       </template>
       <div v-if="busy" class="working">
-        <span class="spinner" />{{ STATUS[session.status] }}{{ progress ? ` ${progress}` : '…' }}
+        <span class="spinner" /><span class="progress">{{ [currentStep(items) || STATUS[session.status], progress].filter(Boolean).join(' · ') }}</span>
         <button v-if="session.control" class="stop" title="打断（同终端里按 Esc）" @click="press('esc')">停止</button>
       </div>
     </div>
@@ -433,6 +433,7 @@ onBeforeUnmount(() => {
 .process-head .chevron { font-size: 12px; }
 .process-body { display: flex; flex-direction: column; gap: 10px; }
 .working { display: flex; align-items: center; gap: 8px; color: #909399; font-size: 13px; }
+.working .progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spinner { width: 12px; height: 12px; border: 2px solid #dcdfe6; border-top-color: #409eff; border-radius: 50%; animation: spin .8s linear infinite; }
 .screen { flex: none; max-height: 40%; max-width: 888px; overflow: auto; margin: 0 16px; border-radius: 8px; background: #1f2329; }
 .screen pre { margin: 0; padding: 10px 12px; color: #e5e6eb; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }

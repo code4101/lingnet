@@ -169,6 +169,7 @@ const meta = computed(() => {
       </template>
     </Bubble>
     <div class="foot end">
+      <span v-if="item.kind === 'user' && item.steered" class="steered" title="运行中引导进这一轮的消息">↳ 引导</span>
       <FeedbackBar v-if="mid" :mid="mid" align="end" />
       <span class="meta">{{ meta }}</span>
     </div>
@@ -230,6 +231,7 @@ const meta = computed(() => {
 /* 悬停显示时间和点赞点踩：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在评论的一直显示。 */
 .foot { display: flex; align-items: flex-start; gap: 8px; min-height: 22px; margin-top: 2px; }
 .foot.end { flex-direction: row-reverse; }
+.steered { flex: none; font-size: 11px; line-height: 22px; color: #8c9bb0; }
 .meta { flex: none; font-size: 11px; line-height: 22px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
 .foot > .feedback { min-width: 0; opacity: 0; transition: opacity .15s; }
 .foot > .feedback.end { flex: 0 1 auto; }

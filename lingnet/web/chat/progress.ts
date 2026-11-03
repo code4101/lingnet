@@ -1,4 +1,6 @@
 import { formatChineseCompactNumber } from '../numberFormat'
+import type { DisplayItem } from './display'
+import { toolSummary, toolVerb } from './toolSummary'
 
 /** 运行中的进度说明：「工作中 9分21秒 · ↓ 1.42万 tokens · 思考了 1秒」这种一行字。 */
 
@@ -43,6 +45,19 @@ export function parseTerminalStatus(screen: string): string {
       return seconds === null ? '' : formatElapsed(seconds)  // 其余（esc to interrupt 等按键提示）不显示
     })
     return parts.filter(Boolean).join(' · ')
+  }
+  return ''
+}
+
+/** 当前步骤：最后一条是还没出结果的工具调用就是「正在运行/读取/编辑 …」，正在流式输出的思考、回复是「思考中」「回复中」；
+ *  判断不出来返回空串（由调用方显示「工作中」）。网页会话和终端会话共用。 */
+export function currentStep(items: DisplayItem[]): string {
+  const last = items[items.length - 1]
+  if (last?.kind === 'thinking' && last.live) return '思考中'
+  if (last?.kind === 'text' && last.live) return '回复中'
+  if (last?.kind === 'tool' && !last.result) {
+    const summary = toolSummary(last.name, last.input)
+    return `正在${toolVerb(last.name)}${summary ? ` ${summary.length > 40 ? `${summary.slice(0, 40)}…` : summary}` : ''}`
   }
   return ''
 }
