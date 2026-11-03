@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, provide, ref, type PropType } fro
 
 import { API_KEY, createApi, type HttpClient } from './api'
 import CodeSyncButton from './CodeSyncButton.vue'
+import CombosPanel from './CombosPanel.vue'
 import CollectionPanel from './CollectionPanel.vue'
 import MemoryPanel from './MemoryPanel.vue'
 import NodePanel from './NodePanel.vue'
@@ -23,7 +24,7 @@ const props = defineProps({
 })
 const api = createApi(props)
 provide(API_KEY, api)
-type Tab = 'sessions' | 'collection' | 'skills' | 'memory' | 'node'
+type Tab = 'sessions' | 'collection' | 'skills' | 'memory' | 'combos' | 'node'
 /** 三组：会话（本机 AI 与设备间消息）、调教本机 AI、本机与其他设备的设置。 */
 const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
@@ -35,6 +36,7 @@ const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
     { key: 'memory', label: '记忆', hint: '本机 AI 的记忆和常驻指令' },
   ],
   [
+    { key: 'combos', label: 'AI 搭配', hint: 'harness × API 资源 × 模型：哪些能搭、黑名单、保存的搭配' },
     { key: 'node', label: '设备设置', hint: '本机地址、令牌、AI，以及连上的其他设备' },
   ],
 ])
@@ -103,6 +105,7 @@ function onTab(event: MouseEvent, next: Tab) {
       <SkillsPanel v-if="visited.has('skills')" v-show="tab === 'skills'" />
       <MemoryPanel v-if="visited.has('memory')" v-show="tab === 'memory'" />
       <CollectionPanel v-if="visited.has('collection')" v-show="tab === 'collection'" />
+      <CombosPanel v-if="visited.has('combos')" v-show="tab === 'combos'" />
       <div v-show="tab === 'node'" class="scroll">
         <NodePanel />
       </div>

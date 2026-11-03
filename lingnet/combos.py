@@ -57,7 +57,7 @@ def _provider_of(item: dict[str, Any]) -> tuple[str, str, dict[str, str]]:
     host = urlparse(base).hostname or "unknown"
     pid = re.sub(r"^(api|www)\.", "", host).split(".")[0] if not host.startswith(("127.", "localhost")) else "local"
     if item.get("kind") == "ollama":
-        return pid, "本机 Ollama", {"openai": base + "/v1"}
+        return pid, "Ollama", {"openai": base + "/v1"}
     label = str(item.get("label") or pid)
     if item.get("kind", "openai_compatible") == "openai_compatible":
         return pid, label, {"openai": base}
@@ -89,7 +89,7 @@ class Combos:
     def __init__(self, directory: Path, platform: Platform, *, resources: Callable[[], list[dict[str, Any]]],
                  secret: Callable[[str], dict[str, Any]], shared_rules: Callable[[], list[dict[str, Any]]] | None,
                  source_label: str = ""):
-        self.dir = Path(directory)
+        self.dir = Path(directory).resolve()
         self.path = self.dir / "combos.json"
         self.platform = platform
         self._resources, self._secret, self._shared = resources, secret, shared_rules
@@ -138,6 +138,9 @@ class Combos:
         rows = []
         for item in items:
             pid, plabel, endpoints = _provider_of(item)
+            if self._shared is not None and urlparse(str(item.get("base_url") or "")).hostname in ("127.0.0.1", "localhost"):
+                # 资源宿主本机上的服务（如它的 Ollama），别的设备连不到
+                endpoints, plabel = {}, f"{plabel}（仅 {self.source_label or '资源宿主'} 本机）"
             rows.append({"id": item["id"], "label": item.get("label") or item["id"], "provider": pid,
                          "provider_label": plabel, "protocols": [p for p in PROTOCOL_LABELS if p in endpoints],
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
@@ -227,7 +230,7 @@ class Combos:
             raise LingnetError("这个搭配在黑名单里" + (f"：{state['rule']['note']}" if state["rule"].get("note") else ""))
         if state["status"] != "ok":
             raise LingnetError(f"{spec['label']} 不支持 {target['label']} 的协议")
-        name = (name or f"{harness}·{target['label']}·{model}").strip()
+        name = (name or f"{spec['label']} + {target['label']} + {model}").strip()
         with self._lock:
             data = self._data()
             if any(c["name"] == name and c["id"] != combo_id for c in data["combos"]):
