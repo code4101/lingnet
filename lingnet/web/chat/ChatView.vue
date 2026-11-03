@@ -829,6 +829,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
               </template>
             </div>
           </div>
+          <ToolGroup v-else-if="'run' in block" :steps="block.run" />
           <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="running" />
         </template>
         <div v-if="running && !permissions.length" class="working"><span class="spinner" /><span class="progress">{{ progressLine }}</span></div>

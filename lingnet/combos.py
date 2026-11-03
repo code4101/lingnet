@@ -44,11 +44,20 @@ HARNESSES: dict[str, dict[str, Any]] = {
     API: {"label": "API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
 
-#: 常用家族：没配也显示家族行。
+#: 没勾选过显示哪些家族时，默认显示这几个。
 COMMON_FAMILIES = ["Claude", "GPT", "DeepSeek", "Qwen"]
 
-#: 格子里代表“harness 自带账号”的供应 id。
-ACCOUNT = "account"
+#: harness 自带账号也是供应表里的一行（没有 Key），id 为 account:<harness>，只能放进自己 harness 那列。
+ACCOUNT_PREFIX = "account:"
+ACCOUNT_PROVIDER = "account"
+
+
+def account_id(hid: str) -> str:
+    return ACCOUNT_PREFIX + hid
+
+
+def is_account(rid: str) -> bool:
+    return rid.startswith(ACCOUNT_PREFIX)
 
 #: 已核对的网关：资源宿主只登记 OpenAI 兼容地址，其他协议的地址按这里推出。
 #: (OpenAI 兼容地址, 供应商 id, 供应商名, {协议: 地址})
@@ -187,6 +196,11 @@ class Combos:
             old_default = route.pop("default", "")
             if old_default:
                 data["defaults"].setdefault(old_default, model)
+            for hid, cell in route.get("cells", {}).items():  # 旧版格子里的自带账号记作 account
+                cell[:] = [account_id(hid) if rid == "account" else rid for rid in cell]
+        for key in [k for k in data["tries"] if k.endswith("|account")]:
+            hid = key.split("|")[1]
+            data["tries"][key[:-len("account")] + account_id(hid)] = data["tries"].pop(key)
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
@@ -224,9 +238,9 @@ class Combos:
 
     def resources(self) -> tuple[list[dict[str, Any]], str]:
         try:
-            items = self._resources()
+            items, error = self._resources(), ""
         except Exception as exc:  # noqa: BLE001 — 资源宿主连不上时页面照常显示 harness 和本机规则
-            return [], f"取不到资源：{exc}"
+            items, error = [], f"取不到资源：{exc}"
         rows = []
         for item in items:
             pid, plabel, endpoints = _provider_of(item)
@@ -238,7 +252,23 @@ class Combos:
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
                          "key_hint": item.get("key_hint") or "", "base_url": item.get("base_url") or "",
                          "kind": item.get("kind") or "openai_compatible"})
-        return rows, ""
+        return [*rows, *self._account_rows(rows)], error
+
+    def _account_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """本机登录了的 harness 自带账号：供应表里的一行，没有 Key、不经资源宿主；
+        模型取已知模型里合它通配的（各供应登记的，加上配过的模型行）。"""
+        known = {m for r in rows for m in r["models"]} | {
+            m for m in self._data()["routes"] if not m.startswith(FAMILY_PREFIX)}
+        accounts = []
+        for h in self.harnesses():
+            if not h["account"]:
+                continue
+            models = sorted(m for m in known if self.account_serves(h, m))
+            accounts.append({"id": account_id(h["id"]), "label": h["account"]["label"], "provider": ACCOUNT_PROVIDER,
+                             "provider_label": "官方账号", "protocols": [], "models": models, "default_model": "",
+                             "key_hint": "", "base_url": "", "kind": "account", "harness": h["id"],
+                             "patterns": h["account"]["models"]})
+        return accounts
 
     # ---------- 改供应：写到资源宿主（CodeYun），再取回 ----------
 
@@ -291,9 +321,17 @@ class Combos:
 
     @staticmethod
     def check(resource: dict[str, Any], harness: dict[str, Any], model: str = "") -> dict[str, Any]:
-        """一格的状态：ok 可用（protocol 走哪种协议）/ no-protocol 协议对不上。能不能真用由用户自己配、试跑确认。"""
+        """一格的状态：ok 可用（protocol 走哪种协议）/ no-protocol 协议对不上 / other-harness 别的 harness 的自带账号。
+        能不能真用由用户自己配、试跑确认。"""
+        if resource.get("harness"):
+            return {"status": "ok", "protocol": ""} if resource["harness"] == harness["id"] else {"status": "other-harness"}
         protocol = next((p for p in harness["protocols"] if p in resource["protocols"]), "")
         return {"status": "ok", "protocol": protocol} if protocol else {"status": "no-protocol"}
+
+    @staticmethod
+    def _fits(resource: dict[str, Any], harness: dict[str, Any]) -> bool:
+        """自带账号只出现在自己 harness 那列。"""
+        return resource.get("harness") in (None, harness["id"])
 
     @staticmethod
     def account_serves(harness: dict[str, Any], model: str) -> bool:
@@ -308,23 +346,23 @@ class Combos:
         data = self._data()
         models = sorted({m for r in resources for m in r["models"]})
         rows = [m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)]
+        shown = self.shown_families(data)
         families = ({k[1:] for k in data["routes"] if k.startswith(FAMILY_PREFIX)} | {family_of(m) for m in rows}
-                    | set(COMMON_FAMILIES))
+                    | set(shown))
         options = {
-            model: {h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if self.account_serves(h, model) else []),
-                              *({"resource": r["id"], **self.check(r, h, model)}
-                                for r in resources if model in r["models"])] for h in harnesses}
+            model: {h["id"]: [{"resource": r["id"], **self.check(r, h, model)}
+                              for r in resources if model in r["models"] and self._fits(r, h)] for h in harnesses}
             for model in rows}
         for family in families:  # 家族行：族里任一模型能用的供应都可选
             members = [m for m in {*models, *rows} if family_of(m) == family]
             options[FAMILY_PREFIX + family] = {
-                h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if any(self.account_serves(h, m) for m in members)
-                            else []),
-                          *({"resource": r["id"], **self.check(r, h)}
-                            for r in resources if any(m in r["models"] for m in members))] for h in harnesses}
+                h["id"]: [{"resource": r["id"], **self.check(r, h)}
+                          for r in resources if self._fits(r, h) and any(m in r["models"] for m in members)]
+                for h in harnesses}
         served = {h["id"]: [m for m in sorted({*models, *rows}) if self._usable(data["routes"], m, h, resources)]
                   for h in harnesses}
         return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families),
+                "shown_families": shown, "all_families": sorted({family_of(m) for m in models} | families),
                 "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
                 "layout": data.get("layout") or {}, "editable": bool(self._save_resource), "errors": [resource_error] if resource_error else []}
@@ -349,17 +387,17 @@ class Combos:
                 raise LingnetError(f"不认识的 harness {hid}")
             ids = list(dict.fromkeys(ids))
             for rid in ids:
-                if rid == ACCOUNT:
-                    if not by_h[hid]["account"]:
-                        raise LingnetError(f"本机 {by_h[hid]['label']} 没有登录官方账号")
-                    if not any(self.account_serves(by_h[hid], m) for m in (members if family else [model])):
-                        raise LingnetError(f"{by_h[hid]['label']} 自带账号不提供 {model}")
-                    continue
+                if rid not in by_id and is_account(rid):
+                    raise LingnetError(f"本机 {rid[len(ACCOUNT_PREFIX):]} 没有登录官方账号")
                 if rid not in by_id:
                     raise LingnetError(error or f"没有资源 {rid}")
+                if not self._fits(by_id[rid], by_h[hid]):
+                    raise LingnetError(f"{by_id[rid]['label']} 只能给 {by_h[by_id[rid]['harness']]['label']} 用")
                 if family and not any(m in by_id[rid]["models"] for m in members):
                     raise LingnetError(f"{by_id[rid]['label']} 不提供 {family} 家族的模型")
                 state = self.check(by_id[rid], by_h[hid], "" if family else model)
+                if not family and is_account(rid) and model not in by_id[rid]["models"]:
+                    raise LingnetError(f"{by_id[rid]['label']} 不提供 {model}")
                 if state["status"] != "ok":
                     raise LingnetError(f"{by_h[hid]['label']} 不支持 {by_id[rid]['label']} 的协议")
             if ids:
@@ -410,6 +448,18 @@ class Combos:
             self._fix_defaults(data)
             self._save(data)
 
+    @staticmethod
+    def shown_families(data: dict[str, Any]) -> list[str]:
+        """勾选显示的家族：搭配表的家族行、供应表的家族列都只显示这些（配过的家族行照显示）。没勾过用常用家族。"""
+        shown = data.get("shown_families")
+        return list(COMMON_FAMILIES) if shown is None else list(shown)
+
+    def set_shown_families(self, families: list[str]) -> None:
+        with self._lock:
+            data = self._data()
+            data["shown_families"] = list(dict.fromkeys(str(f) for f in families if str(f).strip()))
+            self._save(data)
+
     LAYOUTS = ("rows", "harnesses", "providers", "channels", "families")
 
     def set_layout(self, name: str, order: list[str]) -> None:
@@ -449,10 +499,11 @@ class Combos:
                 resources: list[dict[str, Any]]) -> list[str]:
         """这格实际能用的供应：自己配的照用；沿用家族的只留提供这个模型的。"""
         cell, inherited = effective_cell(routes, model, harness["id"])
+        accounts = {r["id"] for r in resources if r.get("harness") == harness["id"] and model in r["models"]}
         if not inherited:  # 自己配的照用，只是账号退出登录后不再用它
-            return [c for c in cell if c != ACCOUNT or self.account_serves(harness, model)]
-        served = {r["id"] for r in resources if model in r["models"]}
-        return [c for c in cell if (c == ACCOUNT and self.account_serves(harness, model)) or c in served]
+            return [c for c in cell if not is_account(c) or c in accounts]
+        served = {r["id"] for r in resources if model in r["models"] and self._fits(r, harness)}
+        return [c for c in cell if c in served]
 
     def _try_api(self, model: str, rid: str, prompt: str, timeout: int) -> dict[str, Any]:
         _, env, _ = self.launch(model, API, rid)
@@ -488,8 +539,8 @@ class Combos:
             raise LingnetError(f"不认识的 harness {hid}")
         if not harness["installed"]:
             raise LingnetError(f"本机没装 {harness['label']}")
-        if rid == ACCOUNT:
-            if not harness["account"]:
+        if is_account(rid):
+            if rid != account_id(hid) or not harness["account"]:
                 raise LingnetError(f"本机 {harness['label']} 没有登录官方账号")
             # 自带账号：就用日常配置目录里的官方登录，只指定模型
             flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"]}.get(hid, [])
@@ -572,7 +623,7 @@ class Combos:
             detail = output[-300:] if ok else ((done.stderr or "").strip() or output)[-600:]
         except subprocess.TimeoutExpired:
             ok, detail = False, f"{timeout} 秒没有答完"
-        key = self._secret(rid).get("api_key") or "" if rid != ACCOUNT else ""
+        key = self._secret(rid).get("api_key") or "" if not is_account(rid) else ""
         if key:
             detail = detail.replace(key, "***")
         result = {"ok": ok, "detail": detail, "seconds": round(time.time() - started, 1), "at": time.time()}

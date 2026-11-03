@@ -76,6 +76,9 @@ class NodeUpdate(BaseModel):
     inbox_dir: Optional[str] = None
     share_files: Optional[bool] = None
     remote_control: Optional[bool] = None
+    chat_retry_max: Optional[int] = None
+    chat_handoff_max: Optional[int] = None
+    chat_suggestions: Optional[bool] = None
 
 
 class DeleteRequest(BaseModel):
@@ -753,6 +756,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             return {"parts": seal(body["public_key"], _call(combos.channel_key, rid))}
         except (ValueError, KeyError) as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    @router.put("/combos/families")
+    def set_combo_families(body: dict[str, Any] = Body(...)):
+        _call(combos.set_shown_families, list(body.get("families") or []))
+        return {"ok": True}
 
     @router.put("/combos/layout/{name}")
     def set_combo_layout(name: str, body: dict[str, Any] = Body(...)):

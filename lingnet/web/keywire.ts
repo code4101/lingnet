@@ -47,7 +47,7 @@ export async function sealKey(session: { sid: string; key: string }, plaintext: 
   for (let block = 0; block * 32 < text.length; block++) {
     const counter = new Uint8Array([block >>> 24, block >>> 16 & 255, block >>> 8 & 255, block & 255])
     const stream = await hmac(key, nonce, counter)
-    for (let i = 0; i < 32 && block * 32 + i < text.length; i++) data[block * 32 + i] = text[block * 32 + i] ^ stream[i]
+    for (let i = 0; i < 32 && block * 32 + i < text.length; i++) data[block * 32 + i] = text[block * 32 + i]! ^ stream[i]!
   }
   const tag = await hmac(key, new TextEncoder().encode('tag'), nonce, data)
   return { sid: session.sid, nonce: toB64(nonce), data: toB64(data), tag: toB64(tag) }

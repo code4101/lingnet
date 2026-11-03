@@ -38,15 +38,15 @@ def test_options_follow_protocols_and_account(combos):
     combos.set_route("m", {})
     view = combos.view()
     # Claude Code 自带订阅账号给 claude-*；hahamodel 推得出 Anthropic 地址，也能接
-    assert status(view, "claude-opus-5-5", "claude-code") == {"account": "ok", "custom-hahamodel-claude": "ok"}
+    assert status(view, "claude-opus-5-5", "claude-code") == {"account:claude-code": "ok", "custom-hahamodel-claude": "ok"}
     assert status(view, "claude-opus-5-5", "codex") == {"custom-hahamodel-claude": "ok"}
     assert status(view, "m", "claude-code") == {"302ai": "no-protocol"}
     assert status(view, "m", "codex") == {"302ai": "ok"}  # 不设黑名单，能不能真用靠试跑
 
 
 def test_route_order_and_default(combos):
-    route = combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude", "account"], "codex": []})
-    assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account"]}}
+    route = combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude", "account:claude-code"], "codex": []})
+    assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account:claude-code"]}}
     assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
     assert combos.pick(harness="claude-code") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
     combos.set_route("deepseek-v4-flash", {"claude-code": ["deepseek"]})
@@ -56,16 +56,16 @@ def test_route_order_and_default(combos):
     assert combos.view()["defaults"] == {"claude-code": "claude-opus-5-5"}
     with pytest.raises(LingnetError, match="先配供应"):
         combos.set_default("codex", "claude-opus-5-5")
-    with pytest.raises(LingnetError, match="自带账号"):
-        combos.set_route("deepseek-v4-flash", {"codex": ["account"]})
+    with pytest.raises(LingnetError, match="ChatGPT 账号 不提供"):
+        combos.set_route("deepseek-v4-flash", {"codex": ["account:codex"]})
 
 
 def test_family_row_is_inherited(combos):
     combos.set_route("claude-opus-5-5", {})
-    assert status(combos.view(), "@Claude", "claude-code") == {"account": "ok", "custom-hahamodel-claude": "ok"}
-    combos.set_route("@Claude", {"claude-code": ["account", "custom-hahamodel-claude"]})
+    assert status(combos.view(), "@Claude", "claude-code") == {"account:claude-code": "ok", "custom-hahamodel-claude": "ok"}
+    combos.set_route("@Claude", {"claude-code": ["account:claude-code", "custom-hahamodel-claude"]})
     # 模型那格空着就沿用家族那格，也能当默认
-    assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "account")
+    assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "account:claude-code")
     assert combos.view()["defaults"] == {"claude-code": "claude-opus-5-5"}
     combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude"]})  # 单独配了就以模型行为准
     assert combos.pick("claude-opus-5-5")[2] == "custom-hahamodel-claude"
@@ -97,7 +97,7 @@ def test_old_combos_migrate(combos, tmp_path):
 
 def test_launch_isolates_config(combos, tmp_path):
     combos.set_route("claude-opus-5-5", {"codex": ["custom-hahamodel-claude"],
-                                         "claude-code": ["custom-hahamodel-claude", "account"]})
+                                         "claude-code": ["custom-hahamodel-claude", "account:claude-code"]})
     command, env, channel = combos.launch(harness="codex", args=["exec", "hi"])
     assert command[1:] == ["exec", "hi"] and channel == "custom-hahamodel-claude"
     home = tmp_path / "combos" / "codex" / "claude-opus-5-5" / "codex"
@@ -107,18 +107,47 @@ def test_launch_isolates_config(combos, tmp_path):
     _, env, _ = combos.launch("claude-opus-5-5", "claude-code")
     assert env["ANTHROPIC_BASE_URL"] == "https://hahamodel.com"
     assert env["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path))
-    command, env, channel = combos.launch("claude-opus-5-5", "claude-code", "account")
+    command, env, channel = combos.launch("claude-opus-5-5", "claude-code", "account:claude-code")
     assert command[1:3] == ["--model", "claude-opus-5-5"]
     assert "sk-secret" not in json.dumps(combos.view())
 
 
 def test_account_needs_login(combos, monkeypatch):
     """官方账号渠道只在本机登录了才有：没登录就不列出、不能保存，已配的也不再用。"""
-    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account"]})
+    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account:claude-code"]})
     monkeypatch.setattr("lingnet.combos.account_logged_in", lambda hid: False)
     combos._logins.clear()
     assert status(combos.view(), "@Claude", "claude-code") == {"custom-hahamodel-claude": "ok"}
     assert combos.view()["harnesses"][0]["account"] is None
     with pytest.raises(LingnetError, match="没有登录"):
-        combos.set_route("claude-opus-5-5", {"claude-code": ["account"]})
+        combos.set_route("claude-opus-5-5", {"claude-code": ["account:claude-code"]})
     assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
+
+
+def test_accounts_are_rows_in_supply_table(combos):
+    accounts = {r["id"]: r for r in combos.view()["resources"] if r["kind"] == "account"}
+    assert set(accounts) == {"account:claude-code", "account:codex"}
+    assert accounts["account:claude-code"]["models"] == ["claude-opus-5-5"]
+    assert accounts["account:claude-code"]["key_hint"] == "" and accounts["account:codex"]["harness"] == "codex"
+    with pytest.raises(LingnetError, match="只能给 Codex 用"):
+        combos.set_route("@GPT", {"claude-code": ["account:codex"]})
+
+
+def test_old_account_cells_migrate(combos):
+    combos.path.write_text(json.dumps({"routes": {"@Claude": {"cells": {"claude-code": ["account", "deepseek"]}}},
+                                       "tries": {"@Claude|claude-code|account": {"ok": True}}}))
+    view = combos.view()
+    assert view["routes"]["@Claude"]["cells"]["claude-code"] == ["account:claude-code", "deepseek"]
+    assert "@Claude|claude-code|account:claude-code" in view["tries"]
+
+
+def test_shown_families_switch(combos):
+    view = combos.view()
+    assert view["shown_families"] == ["Claude", "GPT", "DeepSeek", "Qwen"]
+    combos.set_shown_families(["GPT", "GPT", "Kimi"])
+    view = combos.view()
+    assert view["shown_families"] == ["GPT", "Kimi"]
+    assert "Claude" not in view["families"] and {"GPT", "Kimi"} <= set(view["families"])
+    assert set(view["families"]) <= set(view["all_families"])
+    combos.set_shown_families([])
+    assert combos.view()["shown_families"] == []

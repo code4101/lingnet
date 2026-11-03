@@ -4,8 +4,8 @@ import { inject, type InjectionKey } from 'vue'
 export interface HttpClient {
   get<T = unknown>(url: string, config?: { params?: Record<string, unknown> }): Promise<{ data: T }>
   post<T = unknown>(url: string, data?: unknown, config?: { timeout?: number }): Promise<{ data: T }>
-  put<T = unknown>(url: string, data?: unknown): Promise<{ data: T }>
-  delete<T = unknown>(url: string): Promise<{ data: T }>
+  put<T = unknown>(url: string, data?: unknown, config?: { timeout?: number }): Promise<{ data: T }>
+  delete<T = unknown>(url: string, config?: { timeout?: number }): Promise<{ data: T }>
 }
 
 export interface LingnetHostBinding {
@@ -261,6 +261,8 @@ export interface Harness {
 export interface ComboResource {
   id: string; label: string; provider: string; provider_label: string; protocols: string[]
   models: string[]; default_model: string; key_hint: string; base_url: string; kind: string
+  /** kind 为 account：harness 自带的官方账号，没有 Key，只能放进这个 harness 那列 */
+  harness?: string; patterns?: string[]
 }
 export interface ComboCheck { status: 'ok' | 'no-protocol' | 'missing'; protocol?: string }
 export interface ComboOption extends ComboCheck { resource: string }
@@ -272,7 +274,7 @@ export interface KeyBox { sid: string; nonce: string; data: string; tag: string 
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
   /** 显示的家族行；served：每个 harness 能当默认的模型 */
-  families: string[]; served: Record<string, string[]>
+  families: string[]; shown_families: string[]; all_families: string[]; served: Record<string, string[]>
   routes: Record<string, ComboRoute>; defaults: Record<string, string>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   source: string; cli: string; errors: string[]
   /** 拖出来的行列顺序：rows/harnesses/providers/channels/families */
@@ -378,6 +380,7 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<ComboRoute>(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`, route)),
     setComboDefault: (harness: string, model: string) => http.put(`${ADMIN}/combos/defaults/${harness}`, { model }),
     deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
+    setComboFamilies: (families: string[]) => http.put(`${ADMIN}/combos/families`, { families }),
     setComboLayout: (name: string, order: string[]) => http.put(`${ADMIN}/combos/layout/${name}`, { order }),
     /** 改供应（写回资源宿主）；id 为空即新建。新 Key 只放加密的 key_box。 */
     saveChannel: (id: string, fields: ChannelFields & { key_box?: KeyBox }) =>

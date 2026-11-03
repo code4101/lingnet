@@ -385,6 +385,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </div>
+        <ToolGroup v-else-if="'run' in block" :steps="block.run" />
         <MessageItem v-else :item="block.item" :turn-end="turnEnds.has(block.item.key)" :running="busy" />
       </template>
       <div v-if="busy" class="working">

@@ -5,7 +5,7 @@ import { formatDuration } from './time'
 /** 消息流的折叠规则：本机对话与终端镜像共用。 */
 export type RunStep = Extract<DisplayItem, { kind: 'tool' | 'thinking' }>
 export type Step = { key: string; item: DisplayItem } | { key: string; steps: RunStep[] }
-export type Block = { key: string; item: DisplayItem } | { key: string; steps: Step[]; label: string }
+export type Block = { key: string; item: DisplayItem } | { key: string; steps: Step[]; label: string } | { key: string; run: RunStep[] }
 
 /** 一轮的最终回复：其后（跳过结果行和报错）是下一条提问或列表末尾；running 时最后一轮还没结束。 */
 export function turnEndKeys(items: DisplayItem[], running: boolean): Set<string> {
@@ -42,7 +42,11 @@ export function buildBlocks(items: DisplayItem[], turnEnds: Set<string>): Block[
   const result: Block[] = []
   let buffer: DisplayItem[] = []
   let turnStart: number | undefined
-  const flush = () => { for (const item of buffer) result.push({ key: item.key, item }); buffer = [] }
+  // 还没结束的一轮不折叠，但连续工具调用照样合成一行（只有一条时单独显示）
+  const flush = () => {
+    for (const step of toSteps(buffer)) result.push('steps' in step ? { key: step.key, run: step.steps } : step)
+    buffer = []
+  }
   for (const item of items) {
     if (item.kind === 'user' || item.kind === 'image') {
       flush()
