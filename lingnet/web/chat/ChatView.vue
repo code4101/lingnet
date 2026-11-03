@@ -385,7 +385,9 @@ function attach(summary: RunSummary, after: number) {
   api.streamRun(ai, summary.run_id, after, onEvent, current.signal).catch(error => {
     if (controller !== current) return
     run.value = null
-    items.value.push({ key: nextKey(), kind: 'error', text: `连接中断：${errorMessage(error)}` })
+    // 404：服务重启后这一轮已不在（嵌入 CodeYun 时随宿主重启）；会话记录还在，接着发消息就能续上。
+    const lost = errorMessage(error) === 'HTTP 404'
+    items.value.push({ key: nextKey(), kind: 'error', text: lost ? '灵网服务重启，这一轮中断了；会话记录还在，接着发消息即可继续' : `连接中断：${errorMessage(error)}` })
   })
 }
 
