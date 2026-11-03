@@ -40,12 +40,13 @@ onMounted(() => load())
 onBeforeUnmount(() => clearTimeout(timer))
 
 const v = computed(() => view.value)
-/** 按钮上只放差异：改动数、↑待上传、↓待拉取；都没有就是「已同步」。 */
+/** 按钮上只放提交数：↑ 待上传（工作区有改动算一个提交）、↓ 待拉取；都没有就是「已同步」。 */
+const up = computed(() => (v.value?.ahead || 0) + (v.value?.changed ? 1 : 0))
 const label = computed(() => {
   const s = v.value
   if (!s) return '同步'
   if (s.running) return s.step || '同步中'
-  const parts = [s.changed ? `${s.changed} 改动` : '', s.ahead ? `↑${s.ahead}` : '', s.behind ? `↓${s.behind}` : ''].filter(Boolean)
+  const parts = [up.value ? `↑${up.value}` : '', s.behind ? `↓${s.behind}` : ''].filter(Boolean)
   return parts.length ? parts.join(' ') : '已同步'
 })
 const tone = computed(() => {
@@ -53,15 +54,14 @@ const tone = computed(() => {
   if (!s || s.running) return ''
   if (s.last && !s.last.ok) return 'bad'
   if (s.fetch_error || s.error) return 'warn'
-  return s.changed || s.ahead || s.behind ? 'todo' : 'ok'
+  return up.value || s.behind ? 'todo' : 'ok'
 })
 const tip = computed(() => {
   const s = v.value
   if (!s) return '与 GitHub 同步灵网代码'
   const lines = ['点一下：提交本机改动、合入 GitHub 的更新、推回 GitHub，并让新代码生效']
-  if (s.changed) lines.push(`本机有 ${s.changed} 个文件改动未提交`)
-  if (s.ahead) lines.push(`本机有 ${s.ahead} 个提交未上传`)
-  if (s.behind) lines.push(`GitHub 有 ${s.behind} 个新提交`)
+  if (up.value) lines.push(`↑${up.value}：本机有 ${up.value} 个提交待上传${s.changed ? '（含工作区改动，同步时自动提交）' : ''}`)
+  if (s.behind) lines.push(`↓${s.behind}：GitHub 有 ${s.behind} 个新提交待拉取`)
   if (s.fetch_error) lines.push(s.fetch_error)
   if (s.error) lines.push(s.error)
   if (s.fetched_at) lines.push(`上次查看 GitHub：${formatStamp(s.fetched_at * 1000)}`)
