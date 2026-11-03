@@ -4,10 +4,13 @@ import { ElMessage } from 'element-plus'
 
 import { errorMessage, type FeedbackInput } from '../api'
 import { useCategories } from './feedback'
+import TagInput from './TagInput.vue'
 
-/** 反馈的类别、评论、期望做法；消息下的评论框和评论收藏页共用。都不必填。 */
+/** 反馈的类别、评论、期望做法；消息下的评论框和评论收藏页共用。都不必填。
+ *  remark：这是一条评论（标签 + 一段话），改的是标签和评论正文。 */
 const draft = defineModel<FeedbackInput>({ required: true })
-defineProps<{ saving?: boolean }>()
+const props = defineProps<{ saving?: boolean; remark?: boolean }>()
+const tag = computed({ get: () => draft.value.tag ?? '', set: (value: string) => { draft.value = { ...draft.value, tag: value } } })
 const emit = defineEmits<{ save: []; close: [] }>()
 const { categories, add } = useCategories()
 
@@ -39,6 +42,12 @@ async function addCategory() {
 
 <template>
   <div class="feedback-editor">
+    <template v-if="props.remark">
+      <TagInput v-model="tag" @esc="emit('close')" />
+      <el-input v-model="draft.remark" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" placeholder="评论（⌘/Ctrl+Enter 保存）"
+                @keydown.enter.meta.prevent="emit('save')" @keydown.enter.ctrl.prevent="emit('save')" @keydown.esc="emit('close')" />
+    </template>
+    <template v-else>
     <div class="chips">
       <button
         v-for="c in choices" :key="c.key" class="chip" :class="{ picked: draft.categories.includes(c.key) }"
@@ -52,6 +61,7 @@ async function addCategory() {
     </div>
     <el-input v-model="draft.comment" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" placeholder="哪里不好" />
     <el-input v-model="draft.expected" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" placeholder="应该怎么做" />
+    </template>
     <div class="actions">
       <el-button size="small" text @click="emit('close')">收起</el-button>
       <el-button size="small" type="primary" :loading="saving" @click="emit('save')">保存</el-button>

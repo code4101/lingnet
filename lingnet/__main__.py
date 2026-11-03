@@ -22,7 +22,7 @@ python -m lingnet --data-dir <灵网数据目录> resources <设备>            
 python -m lingnet --data-dir <灵网数据目录> render <设备> 模板 输出文件            # 填 {{resource:id.字段}}，输出 0600
 python -m lingnet --data-dir <灵网数据目录> run <设备> --env 变量=id.字段 -- 命令  # 真值只进子进程环境
 
-python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的渠道顺序、黑名单
+python -m lingnet --data-dir <灵网数据目录> combo list                            # AI 搭配：模型 × harness 的渠道顺序
 python -m lingnet --data-dir <灵网数据目录> combo run [模型] [--harness h] [--channel 渠道] [-- harness 参数；API 时是要跑的命令]
                                                                              # 只给 harness 用它的默认模型；渠道取格子里排第一的；API Key 渠道用独立配置目录，不碰日常 ~/.claude、~/.codex
 python -m lingnet --data-dir <灵网数据目录> combo try [模型] [--harness h] [--channel 渠道]  # 真跑一句话，确认这一格能用

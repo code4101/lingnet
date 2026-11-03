@@ -1,9 +1,8 @@
-"""AI 搭配：harness（本机装的 Claude Code、Codex……）× API 资源（各供应商的 Key）× 模型，按黑名单禁掉不能用的组合。
+"""AI 搭配：harness（本机装的 Claude Code、Codex……）× API 资源（各供应商的 Key）× 模型，按格子里排的渠道顺序启动。
 
 四个维度各管各的：
 - 供应商、API 资源：全网共用，在资源宿主（CodeYun 的 AI 配置）统一管理，本机只读元数据，Key 只在启动那一刻取。
 - harness：每台设备自己装的不一样，本机探测。
-- 黑名单：资源宿主上的那份全网共用，各设备另可加本机的。规则里留空的字段匹配任意值。
 - 搭配：本机保存的“模型 × harness → 按顺序排的资源”，默认按家族（@Claude、@DeepSeek……）配，具体模型行只在要单配时加，
   空着的格子沿用家族；格子留空就是这台设备不提供；每个 harness 选一个模型作默认。“API”列不经 agent。
   启动时用排第一的资源、生成独立配置目录，不碰日常 ~/.claude、~/.codex，所以官方 GUI 照常用自己的登录，两边可以同时跑。
@@ -145,26 +144,21 @@ def account_logged_in(hid: str) -> bool:
     return False
 
 
-def rule_matches(rule: dict[str, Any], provider: str, resource: str, harness: str, model: str = "") -> bool:
-    return all([
-        not rule.get("provider") or rule["provider"] == provider,
-        not rule.get("resource") or rule["resource"] == resource,
-        not rule.get("harness") or rule["harness"] == harness,
-        not rule.get("model") or not model or fnmatch.fnmatch(model, rule["model"]),
-    ])
+def claude_last(harness: str, model: str) -> bool:
+    """排序键：Claude Code 以外的 harness 里，Claude 家族的模型默认排到最后。"""
+    return harness != "claude-code" and family_of(model) == "Claude"
 
 
 class Combos:
-    """resources：返回资源元数据列表（不含 Key）；secret：按资源 id 取含 api_key 的完整条目；
-    shared_rules：资源宿主上那份黑名单（本机就是资源宿主时为 None，本机规则即全网规则）。"""
+    """resources：返回资源元数据列表（不含 Key）；secret：按资源 id 取含 api_key 的完整条目；remote：资源宿主不是本机。"""
 
     def __init__(self, directory: Path, platform: Platform, *, resources: Callable[[], list[dict[str, Any]]],
-                 secret: Callable[[str], dict[str, Any]], shared_rules: Callable[[], list[dict[str, Any]]] | None,
-                 source_label: str = ""):
+                 secret: Callable[[str], dict[str, Any]], remote: bool = False, source_label: str = ""):
         self.dir = Path(directory).resolve()
         self.path = self.dir / "combos.json"
         self.platform = platform
-        self._resources, self._secret, self._shared = resources, secret, shared_rules
+        self._resources, self._secret = resources, secret
+        self.remote = remote  # 资源从别的设备（资源宿主）取
         self.source_label = source_label
         self._lock = threading.Lock()
         self._versions: dict[str, tuple[float, str]] = {}
@@ -175,7 +169,6 @@ class Combos:
     def _data(self) -> dict[str, Any]:
         data = _read(self.path, {})
         data = data if isinstance(data, dict) else {}
-        data.setdefault("rules", [])
         data.setdefault("routes", {})
         data.setdefault("tries", {})
         data.setdefault("defaults", {})
@@ -197,8 +190,6 @@ class Combos:
         self.dir.mkdir(parents=True, exist_ok=True)
         _write_private(self.path, data)
 
-    def local_rules(self) -> list[dict[str, Any]]:
-        return self._data()["rules"]
 
     # ---------- 各维度 ----------
 
@@ -236,35 +227,20 @@ class Combos:
         rows = []
         for item in items:
             pid, plabel, endpoints = _provider_of(item)
-            if self._shared is not None and urlparse(str(item.get("base_url") or "")).hostname in ("127.0.0.1", "localhost"):
+            if self.remote and urlparse(str(item.get("base_url") or "")).hostname in ("127.0.0.1", "localhost"):
                 # 资源宿主本机上的服务（如它的 Ollama），别的设备连不到
-                endpoints, plabel = {}, f"{plabel}（仅 {self.source_label or '资源宿主'} 本机）"
+                endpoints, plabel = {}, f"{plabel}（{(self.source_label or '资源宿主').split('@')[-1]}）"
             rows.append({"id": item["id"], "label": item.get("label") or item["id"], "provider": pid,
                          "provider_label": plabel, "protocols": [p for p in PROTOCOL_LABELS if p in endpoints],
-                         "models": item.get("models") or [], "default_model": item.get("default_model") or ""})
+                         "models": item.get("models") or [], "default_model": item.get("default_model") or "",
+                         "key_hint": item.get("key_hint") or ""})
         return rows, ""
-
-    def rules(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-        """（全网规则, 本机规则, 错误）。本机就是资源宿主时，本机规则就是全网规则。"""
-        local = self.local_rules()
-        if self._shared is None:
-            return local, [], ""
-        try:
-            return self._shared(), local, ""
-        except Exception as exc:  # noqa: BLE001
-            return [], local, f"取不到全网黑名单：{exc}"
 
     # ---------- 判定 ----------
 
-    def check(self, resource: dict[str, Any], harness: dict[str, Any], model: str = "",
-              rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """一格的状态：ok 可用（protocol 走哪种协议）/ blocked 黑名单 / no-protocol 协议对不上。"""
-        if rules is None:
-            shared, local, _ = self.rules()
-            rules = [*shared, *local]
-        hit = next((r for r in rules if rule_matches(r, resource["provider"], resource["id"], harness["id"], model)), None)
-        if hit:
-            return {"status": "blocked", "rule": hit}
+    @staticmethod
+    def check(resource: dict[str, Any], harness: dict[str, Any], model: str = "") -> dict[str, Any]:
+        """一格的状态：ok 可用（protocol 走哪种协议）/ no-protocol 协议对不上。能不能真用由用户自己配、试跑确认。"""
         protocol = next((p for p in harness["protocols"] if p in resource["protocols"]), "")
         return {"status": "ok", "protocol": protocol} if protocol else {"status": "no-protocol"}
 
@@ -278,8 +254,6 @@ class Combos:
         @家族 那行是全族共用的格子，模型那格空着就沿用；defaults 是每个 harness 默认用的模型。"""
         harnesses = self.harnesses()
         resources, resource_error = self.resources()
-        shared, local, rule_error = self.rules()
-        everything = [*shared, *local]
         data = self._data()
         models = sorted({m for r in resources for m in r["models"]})
         rows = [m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)]
@@ -287,7 +261,7 @@ class Combos:
                     | set(COMMON_FAMILIES))
         options = {
             model: {h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if self.account_serves(h, model) else []),
-                              *({"resource": r["id"], **self.check(r, h, model, everything)}
+                              *({"resource": r["id"], **self.check(r, h, model)}
                                 for r in resources if model in r["models"])] for h in harnesses}
             for model in rows}
         for family in families:  # 家族行：族里任一模型能用的渠道都可选
@@ -295,34 +269,14 @@ class Combos:
             options[FAMILY_PREFIX + family] = {
                 h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if any(self.account_serves(h, m) for m in members)
                             else []),
-                          *({"resource": r["id"], **self.check(r, h, "", everything)}
+                          *({"resource": r["id"], **self.check(r, h)}
                             for r in resources if any(m in r["models"] for m in members))] for h in harnesses}
         served = {h["id"]: [m for m in sorted({*models, *rows}) if self._usable(data["routes"], m, h, resources)]
                   for h in harnesses}
         return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families),
                 "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
-                "rules": {"shared": shared, "local": local, "local_is_shared": self._shared is None},
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
-                "errors": [e for e in (resource_error, rule_error) if e]}
-
-    # ---------- 黑名单 ----------
-
-    def add_rule(self, provider: str = "", resource: str = "", harness: str = "", model: str = "", note: str = "") -> dict:
-        if not (provider or resource or harness or model):
-            raise LingnetError("黑名单规则至少要限定一项")
-        rule = {"id": uuid.uuid4().hex[:8], "provider": provider, "resource": resource, "harness": harness,
-                "model": model, "note": note.strip(), "created_at": time.time()}
-        with self._lock:
-            data = self._data()
-            data["rules"].append(rule)
-            self._save(data)
-        return rule
-
-    def delete_rule(self, rule_id: str) -> None:
-        with self._lock:
-            data = self._data()
-            data["rules"] = [r for r in data["rules"] if r["id"] != rule_id]
-            self._save(data)
+                "errors": [resource_error] if resource_error else []}
 
     # ---------- 搭配 ----------
 
@@ -334,7 +288,6 @@ class Combos:
         resources, error = self.resources()
         by_id = {r["id"]: r for r in resources}
         by_h = {h["id"]: h for h in self.harnesses()}
-        shared, local, _ = self.rules()
         family = model[len(FAMILY_PREFIX):] if model.startswith(FAMILY_PREFIX) else ""
         if family:  # 家族行：族里任一模型能用就行
             members = [m for m in {*(m for r in resources for m in r["models"]), *self._data()["routes"]}
@@ -355,10 +308,7 @@ class Combos:
                     raise LingnetError(error or f"没有资源 {rid}")
                 if family and not any(m in by_id[rid]["models"] for m in members):
                     raise LingnetError(f"{by_id[rid]['label']} 不提供 {family} 家族的模型")
-                state = self.check(by_id[rid], by_h[hid], "" if family else model, [*shared, *local])
-                if state["status"] == "blocked":
-                    raise LingnetError(f"{by_id[rid]['label']} + {by_h[hid]['label']} 在黑名单里"
-                                       + (f"：{state['rule']['note']}" if state["rule"].get("note") else ""))
+                state = self.check(by_id[rid], by_h[hid], "" if family else model)
                 if state["status"] != "ok":
                     raise LingnetError(f"{by_h[hid]['label']} 不支持 {by_id[rid]['label']} 的协议")
             if ids:
@@ -374,7 +324,7 @@ class Combos:
                 picks = [m for r in resources for m in [r["default_model"], *r["models"]]
                          if m and self._usable(data["routes"], m, by_h[hid], resources)]
                 if picks:
-                    data["defaults"][hid] = picks[0]
+                    data["defaults"][hid] = sorted(picks, key=lambda m: claude_last(hid, m))[0]
             self._save(data)
         return route
 
@@ -388,7 +338,7 @@ class Combos:
             current = data["defaults"].get(hid, "")
             if current and not current.startswith(FAMILY_PREFIX) and effective_cell(routes, current, hid)[0]:
                 continue
-            first = next((m for m in models if effective_cell(routes, m, hid)[0]), "")
+            first = next((m for m in sorted(models, key=lambda m: claude_last(hid, m)) if effective_cell(routes, m, hid)[0]), "")
             if first:
                 data["defaults"][hid] = first
             else:
@@ -488,7 +438,7 @@ class Combos:
             raise LingnetError(error or f"资源 {rid} 已不存在")
         state = self.check(resource, harness, model)
         if state["status"] != "ok":
-            raise LingnetError("这一格现在不可用（黑名单或协议不符）")
+            raise LingnetError("这一格的协议对不上")
         protocol = state["protocol"]
         secret = self._secret(resource["id"])
         key = secret.get("api_key") or ""
@@ -597,7 +547,7 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
     """资源从哪来：本宿主自己管资源（CodeYun）就用本机的；否则找提供资源的对端（node.json 的 resource_peer，缺省取第一个）。"""
     if host.list_resources() is not None:
         return Combos(directory, platform, resources=host.list_resources,
-                      secret=lambda rid: host.get_resource(rid) or {}, shared_rules=None, source_label=host.name)
+                      secret=lambda rid: host.get_resource(rid) or {}, source_label=host.name)
     from lingnet.peers import PeerClient
 
     cache: dict[str, Any] = {}
@@ -617,18 +567,8 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
         cache.update(items=peer.list_resources(), at=time.time(), name=name)
         return cache["items"]
 
-    def shared() -> list[dict[str, Any]]:
-        from lingnet.errors import PeerError
-
-        try:
-            return client()[0].request("GET", "/combo-rules")["items"]
-        except PeerError as exc:
-            if "404" in str(exc):  # 对端灵网还没更新到有黑名单的版本
-                return []
-            raise
-
     combos = Combos(directory, platform, resources=resources, secret=lambda rid: client()[0].get_resource(rid),
-                    shared_rules=shared)
+                    remote=True)
     try:
         combos.source_label = client()[1]
     except LingnetError:

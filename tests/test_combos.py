@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from lingnet.combos import Combos, rule_matches
+from lingnet.combos import Combos
 from lingnet.errors import LingnetError
 from lingnet.platform import GenericPlatform
 
@@ -25,16 +25,15 @@ class Installed(GenericPlatform):
 def combos(tmp_path, monkeypatch):
     monkeypatch.setattr("lingnet.combos.account_logged_in", lambda hid: True)
     secrets = {r["id"]: {**r, "api_key": "sk-secret-" + r["id"]} for r in RESOURCES}
-    shared = [{"id": "s1", "provider": "", "resource": "302ai", "harness": "codex", "model": "", "note": "测过不行"}]
     return Combos(tmp_path, Installed(), resources=lambda: RESOURCES, secret=secrets.__getitem__,
-                  shared_rules=lambda: shared, source_label="CodeYun")
+                  remote=True, source_label="CodeYun")
 
 
 def status(view, model, harness):
     return {o["resource"]: o["status"] for o in view["options"][model][harness]}
 
 
-def test_options_follow_protocols_rules_and_account(combos):
+def test_options_follow_protocols_and_account(combos):
     combos.set_route("claude-opus-5-5", {})
     combos.set_route("m", {})
     view = combos.view()
@@ -42,10 +41,10 @@ def test_options_follow_protocols_rules_and_account(combos):
     assert status(view, "claude-opus-5-5", "claude-code") == {"account": "ok", "custom-hahamodel-claude": "ok"}
     assert status(view, "claude-opus-5-5", "codex") == {"custom-hahamodel-claude": "ok"}
     assert status(view, "m", "claude-code") == {"302ai": "no-protocol"}
-    assert status(view, "m", "codex") == {"302ai": "blocked"}
+    assert status(view, "m", "codex") == {"302ai": "ok"}  # 不设黑名单，能不能真用靠试跑
 
 
-def test_route_order_default_and_rules(combos):
+def test_route_order_and_default(combos):
     route = combos.set_route("claude-opus-5-5", {"claude-code": ["custom-hahamodel-claude", "account"], "codex": []})
     assert route == {"cells": {"claude-code": ["custom-hahamodel-claude", "account"]}}
     assert combos.pick("claude-opus-5-5") == ("claude-opus-5-5", "claude-code", "custom-hahamodel-claude")
@@ -59,12 +58,6 @@ def test_route_order_default_and_rules(combos):
         combos.set_default("codex", "claude-opus-5-5")
     with pytest.raises(LingnetError, match="自带账号"):
         combos.set_route("deepseek-v4-flash", {"codex": ["account"]})
-    combos.add_rule(model="deepseek-*", harness="claude-code")
-    with pytest.raises(LingnetError, match="黑名单"):
-        combos.set_route("deepseek-v4-flash", {"claude-code": ["deepseek"]})
-    assert rule_matches({"model": "qwen*"}, "p", "r", "h", "qwen3.8-max")
-    with pytest.raises(LingnetError):
-        combos.add_rule()
 
 
 def test_family_row_is_inherited(combos):

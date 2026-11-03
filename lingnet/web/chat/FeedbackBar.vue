@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 
 import { errorMessage, useApi, type FeedbackInput, type FeedbackRecord } from '../api'
 import { useFeedback } from './feedback'
+import TagInput from './TagInput.vue'
 
 /** 消息下的评论：一条消息可以写多条，每条一段话、带一个分类标签（默认「评论」，可写任意文字）。
  *  按钮新写一条；下面逐行列出已有的，点正文就地修改，悬停出现 ✕ 删除。⌘/Ctrl+Enter 保存，改成空即删除。
@@ -21,19 +22,6 @@ const DEFAULT_TAG = '评论'
 /** 正在编辑哪条：'new' 是新写一条，其余是反馈 id，空是没在编辑 */
 const editing = ref('')
 const saving = ref(false), draft = ref(''), tag = ref(DEFAULT_TAG)
-/** 标签候选：用过的标签按次数从多到少，打开编辑时取一次。可以下拉选，也可以直接输入新标签。
- *  框里的字只匹配到它自己（如已填好的「前端」）或什么都没匹配到时，列出全部，免得下拉只剩一项。 */
-const tagOptions = ref<string[]>([DEFAULT_TAG])
-// 多个标签用逗号隔开：联想只针对最后一段，选中后接在前面已输入的标签后面
-function suggestTags(query: string, done: (items: { value: string }[]) => void) {
-  const cut = Math.max(query.lastIndexOf(','), query.lastIndexOf('，'), query.lastIndexOf('、'))
-  const prefix = cut >= 0 ? query.slice(0, cut + 1) : ''
-  const q = query.slice(cut + 1).trim()
-  const used = new Set(prefix.split(/[,，、]/).map(t => t.trim()).filter(Boolean))
-  const pool = tagOptions.value.filter(t => !used.has(t))
-  const hits = pool.filter(t => !q || t.includes(q))
-  done((hits.length > 1 || (hits.length === 1 && hits[0] !== q) ? hits : pool).map(t => ({ value: prefix + t })))
-}
 const labels = computed(() => new Map(feedback.categories.value.map(c => [c.key, c.label])))
 /** 一条反馈收起时的一行字：评论正文；没有正文的旧记录显示当时的类别和说明。 */
 const lineOf = (r: FeedbackRecord) => r.remark || [...r.categories.map(k => labels.value.get(k) ?? k), r.comment].filter(Boolean).join(' · ')
@@ -42,7 +30,6 @@ function open(r?: FeedbackRecord) {
   editing.value = r?.id ?? 'new'
   draft.value = r?.remark ?? ''
   tag.value = r?.tag || DEFAULT_TAG
-  api.feedbackTags().then(found => { tagOptions.value = found }).catch(() => {})
 }
 function toggleNew() { if (editing.value === 'new') editing.value = ''; else open() }
 async function save() {
@@ -83,10 +70,7 @@ function onKey(event: KeyboardEvent) {
       </div>
     </template>
     <div v-if="editing" class="remark">
-      <div class="tag-input"><el-autocomplete
-        v-model="tag" size="small" :fetch-suggestions="suggestTags" :trigger-on-focus="true"
-        placeholder="标签" maxlength="40" title="分类标签：下拉选用过的（按次数排），也可以直接输入新的；多个标签用逗号隔开" @keydown.esc="editing = ''"
-      ><template #suffix><span class="caret">⌄</span></template></el-autocomplete></div>
+      <TagInput v-model="tag" @esc="editing = ''" />
       <el-input
         v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" placeholder="评论（⌘/Ctrl+Enter 保存）"
         maxlength="10000" @keydown="onKey"
@@ -111,7 +95,6 @@ function onKey(event: KeyboardEvent) {
 .icon.star.on svg { fill: currentColor; }
 .remark { display: flex; flex-direction: column; gap: 6px; width: 560px; max-width: 100%; }
 .remark-ops { display: flex; justify-content: flex-end; }
-.tag-input { width: 140px; }
 .tag { margin-right: 6px; color: #a8abb2; font-size: 11px; }
 .tag::after { content: '·'; margin-left: 6px; }
 .line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
@@ -120,5 +103,4 @@ function onKey(event: KeyboardEvent) {
 .del:hover { color: #f56c6c; }
 .summary { min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #a8abb2; cursor: pointer; }
 .summary:hover { color: #606266; }
-.caret { color: #a8abb2; font-size: 12px; line-height: 1; pointer-events: none; }
 </style>
