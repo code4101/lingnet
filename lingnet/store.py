@@ -231,6 +231,18 @@ class Store:
         with self._connect() as conn:
             conn.execute('DELETE FROM web_sessions WHERE ai=? AND session_id=?', (ai, session_id))
 
+    def replace_web_session(self, ai: str, old: str, new: str) -> None:
+        """新会话顶替旧会话在网页组的位置（接替用），旧会话移出网页组。"""
+        with self._connect() as conn:
+            row = conn.execute('SELECT position FROM web_sessions WHERE ai=? AND session_id=?', (ai, old)).fetchone()
+            conn.execute('DELETE FROM web_sessions WHERE ai=? AND session_id=?', (ai, old))
+            if row is None:
+                conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at) '
+                             'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM web_sessions', (ai, new, time.time()))
+            else:
+                conn.execute('INSERT OR REPLACE INTO web_sessions(ai, session_id, position, created_at) VALUES (?, ?, ?, ?)',
+                             (ai, new, row[0], time.time()))
+
     def order_web_sessions(self, ids: list[str]) -> None:
         """按给出的会话 id 重排网页组；没列出的保持原相对顺序排在后面。"""
         rank = {sid: index for index, sid in enumerate(dict.fromkeys(ids))}

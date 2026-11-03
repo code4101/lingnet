@@ -257,5 +257,18 @@ class Sessions:
         self.store.rename_session(ai, session_id, name)
         return {"name": name}
 
+    def succeed(self, ai: str, old: str, new: str) -> None:
+        """新会话接替旧会话：顶替网页组里的位置，沿用旧会话的名字。"""
+        name = self.store.session_names().get((ai, old))
+        if not name:
+            try:
+                name = (self.chats[ai].lookup(old) or {}).get("name") or ""
+            except Exception:  # noqa: BLE001
+                name = ""
+        self.store.replace_web_session(ai, old, new)
+        if name:
+            self.store.rename_session(ai, new, name)
+        self.invalidate()
+
     def order_web(self, ids: list[str]) -> None:
         self.store.order_web_sessions(ids)

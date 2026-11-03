@@ -261,6 +261,14 @@ class ChatBackend(ABC):
         if sessions is not None:
             sessions.add_web(self.id, session_id)
 
+    def succeed(self, old: str, new: str) -> None:
+        """新会话接替旧会话（API 连续报错后的接替）：网页组里顶替旧会话、沿用名字。"""
+        sessions = getattr(self.node, "sessions", None)
+        if sessions is not None:
+            sessions.succeed(self.id, old, new)
+        else:
+            self.claim(new)
+
     @abstractmethod
     def session_items(self, session_id: str) -> list[dict[str, Any]]:
         """一个历史会话的全部消息条目。"""

@@ -307,9 +307,13 @@ class FlakyClient(FakeClient):
         outcome = FlakyClient.script.pop(0)
         yield SystemMessage(subtype="init", data={"session_id": "s1", "model": "claude-test", "permissionMode": "bypassPermissions"})
         yield UserMessage(content=prompt)
-        if outcome == "error":
+        if outcome in ("synthetic", "synthetic-generic", "synthetic-eof"):
+            yield AssistantMessage(content=[TextBlock(text="API Error: 499 Client Closed Request")], model="<synthetic>", error="unknown")
+        if outcome == "synthetic-eof":
+            return
+        if outcome in ("error", "synthetic", "synthetic-generic"):
             yield ResultMessage(subtype="success", duration_ms=10, duration_api_ms=5, is_error=True, num_turns=1,
-                                session_id="s1", result="API Error: 499 Client Closed Request")
+                                session_id="s1", result=None if outcome == "synthetic-generic" else "API Error: 499 Client Closed Request")
         else:
             yield AssistantMessage(content=[TextBlock(text=f"ok:{prompt}")], model="m")
             yield self.result()
@@ -343,6 +347,26 @@ def test_api_error_gives_up_after_max(client, lingnet, flaky):
     retries = [e for e in events(client, run["run_id"]) if e["type"] == "retry"]
     assert [r["attempt"] for r in retries] == [1, 2, 3, 4, 5, 5] and retries[-1]["gave_up"]
     assert len(flaky.seen) == 6 and not flaky.script
+
+
+def test_synthetic_api_errors_do_not_reset_retry_count_or_repeat_in_stream(client, lingnet, flaky):
+    flaky.script = ["synthetic-generic"] * 6
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    seen = list(events(client, run["run_id"]))
+    retries = [e for e in seen if e["type"] == "retry"]
+    assert [e["attempt"] for e in retries] == [1, 2, 3, 4, 5, 5]
+    assert retries[-1]["gave_up"] and "499" in retries[-1]["reason"]
+    assert not [e for e in seen if e["type"] in ("items", "result")]
+    assert len(flaky.seen) == 6
+
+
+def test_synthetic_api_error_then_stream_closes_retries(client, lingnet, flaky):
+    flaky.script = ["synthetic-eof", "ok"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    seen = list(events(client, run["run_id"]))
+    assert [e["attempt"] for e in seen if e["type"] == "retry"] == [1]
+    assert flaky.seen == [("干活", None), ("继续", "s1")]
+    assert any(e["type"] == "items" and e["items"][0].get("text") == "ok:继续" for e in seen)
 
 
 def test_permanent_errors_not_retried():

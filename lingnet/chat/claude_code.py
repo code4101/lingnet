@@ -24,7 +24,8 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk._internal.sessions import _read_session_file
 
-from .base import ChatBackend, Run, iso_ms, merge_thinking, message_id, with_file_note
+from . import handoff
+from .base import ChatBackend, ChatError, Run, iso_ms, merge_thinking, message_id, with_file_note
 
 MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5"),
           ("claude-fable-5-1", "Fable 5.1")]
@@ -39,6 +40,8 @@ SUGGEST_GRACE = 8
 RETRY_MAX = 5
 RETRY_DELAYS = (15, 30, 60, 60, 60)
 RETRY_PROMPT = "继续"
+#: 重试用完仍失败，就写交接文件、新开会话接替（见 chat/handoff.py）；一轮里最多连环接替这么多代
+HANDOFF_MAX = 2
 _TRANSIENT = re.compile(
     r"API Error:?\s*(408|409|429|499|5\d\d)\b|overloaded|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up"
     r"|Connection (error|closed|reset)|Request timed out|timed? ?out|fetch failed|network error|terminated|stream (closed|ended)",
@@ -210,6 +213,9 @@ class ClaudeRun(Run):
         self._tokens_now = 0
         #: 这个客户端里 AI 正常输出过内容（中途报错时据此重新计数重试次数）
         self._progressed = False
+        #: 已接替的代数；replaces：正在被新会话接替的旧会话 id，新会话拿到 id 时顶替它在网页组的位置
+        self.handoffs = 0
+        self.replaces: str | None = None
 
     @property
     def output_tokens(self) -> int | None:  # type: ignore[override]
@@ -322,8 +328,14 @@ class ClaudeRun(Run):
             if self._progressed:
                 failures = 0
             if failures >= RETRY_MAX:
-                self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True, "reason": error})
-                return
+                if self.handoffs >= HANDOFF_MAX or not self.session_id:
+                    self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "gave_up": True, "reason": error})
+                    return
+                prompt = self._handoff(failures)
+                self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "handoff": True,
+                           "from_session": self.replaces, "reason": error})
+                failures = 0
+                continue
             failures += 1
             delay = RETRY_DELAYS[min(failures, len(RETRY_DELAYS)) - 1]
             self.emit({"type": "retry", "attempt": failures, "max": RETRY_MAX, "delay": delay, "reason": error})
@@ -331,6 +343,28 @@ class ClaudeRun(Run):
             if self.interrupted:
                 return
             prompt = RETRY_PROMPT
+
+    def _handoff(self, failures: int) -> str:
+        """写交接文件，换成新会话（session_id 置空，新 id 到了由 emit 顶替旧会话），返回新会话的提示词。"""
+        claude_dir = getattr(getattr(self.backend.node, "terminals", None), "claude_dir", None) or Path.home() / ".claude"
+        old = self.session_id or ""
+        transcript = next((claude_dir / "projects").glob(f"*/{old}.jsonl"), None)
+        cwd = self.cwd or self.backend.session_cwd(old)
+        if transcript is None:
+            raise ChatError(f"找不到会话记录，无法接替：{old}")
+        prompt = handoff.write(old, transcript, cwd, failures, claude_dir)
+        self.cwd = cwd
+        self.handoffs += 1
+        self.replaces = old
+        self.session_id = None
+        return prompt
+
+    def emit(self, event: dict[str, Any]) -> None:
+        if event.get("type") == "session" and event.get("session_id") and self.replaces \
+                and event["session_id"] != self.replaces:
+            self.backend.succeed(self.replaces, event["session_id"])
+            self.replaces = None
+        super().emit(event)
 
     async def _session(self, prompt: Any) -> str | None:
         """一个 CLI 客户端跑到底。临时性 API 报错就地「继续」不在这里做：返回报错文字由 execute 等待后另起客户端续接
@@ -361,8 +395,9 @@ class ClaudeRun(Run):
                         self._closing = False
                         continue
                     if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
-                        if message.error:
-                            reason = '\n'.join(block.text for block in message.content if isinstance(block, TextBlock))
+                        reason = '\n'.join(block.text for block in message.content if isinstance(block, TextBlock))
+                        # 报错消息有时不带 error 标记，只有一行「API Error: …」，同样不算 AI 的正常进展
+                        if message.error or (len(message.content) == 1 and reason.lstrip().startswith("API Error")):
                             if self.session_id and transient_error(reason):
                                 # 合成的报错消息不是正常进展，也不再与 result 和 retry 重复显示。
                                 transient_message = reason
