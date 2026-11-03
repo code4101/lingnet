@@ -2,13 +2,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type ChatInfo, type Session, type SessionGroup } from './api'
+import { errorMessage, useApi, type ChatInfo, type Conversation, type Session, type SessionGroup } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
+import MessagesPanel from './MessagesPanel.vue'
 import TerminalView from './TerminalView.vue'
 
 /** 「会话」：本机 AI 会话分网页 / 终端 / 自动 / 历史四组，一个会话只在一组里，最终都归入历史。
- *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。 */
+ *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。
+ *  其他设备发来的 AI 请求在本机就是 CC 进程，自然落在自动组；不经 AI 的设备间消息与文件是「工程」，
+ *  每台设备一条，和 CC、CX 一样是历史里的一个来源开关（ai 记作 device，id 是对端节点 id）。 */
 const api = useApi()
 const AI_KEY = 'lingnet:sessions:ai'
 
@@ -23,6 +26,7 @@ const historyCounts = ref<Record<string, number>>({})
 const query = ref('')
 /** 历史按来源开关：CC、CX 各一个，默认只看 CC；记住选择。 */
 const AI_SHORT: Record<string, string> = { 'claude-code': 'CC', codex: 'CX' }
+const DEVICE = 'device' as const
 const HISTORY_AIS_KEY = 'lingnet:sessions:history-ais'
 const historyAis = ref<string[]>((() => {
   try { const saved = JSON.parse(localStorage.getItem(HISTORY_AIS_KEY) || 'null'); if (Array.isArray(saved)) return saved } catch { /* 忽略 */ }
@@ -52,7 +56,23 @@ function select(next: { ai: string; id: string }) {
   window.history.replaceState(window.history.state, '', next.id ? hrefOf(next) : '#sessions')
 }
 
-const all = computed(() => [...live.value.web, ...live.value.terminal, ...live.value.auto, ...historyList.value])
+// ---------- 工程：设备间消息与文件 ----------
+
+const conversations = ref<Conversation[]>([])
+const deviceUnread = computed(() => conversations.value.reduce((n, c) => n + (c.unread || 0), 0))
+const deviceItems = computed<Session[]>(() => conversations.value.map(c => ({
+  ai: DEVICE, id: c.key, group: 'history', name: c.name, cwd: '',
+  updated_at: (c.last_at ?? 0) * 1000, status: 'closed', run_id: null, pid: null, control: false, unread: c.unread,
+})))
+/** 历史列表：CC、CX 按页从后端拉，工程条目（每台设备一条，很少）全部按时间并进去，没拉到的更早条目以后再往下补。 */
+const historyShown = computed(() => {
+  if (!historyAis.value.includes(DEVICE)) return historyList.value
+  const q = query.value.trim().toLowerCase()
+  const devices = deviceItems.value.filter(d => !q || d.name.toLowerCase().includes(q))
+  return [...historyList.value, ...devices].sort((a, b) => b.updated_at - a.updated_at)
+})
+
+const all = computed(() => [...live.value.web, ...live.value.terminal, ...live.value.auto, ...historyList.value, ...deviceItems.value])
 const current = computed(() => selected.value.id
   ? all.value.find(s => s.ai === selected.value.ai && s.id === selected.value.id) ?? null : null)
 const currentInfo = computed(() => backends.value.find(b => b.id === (current.value?.ai || selected.value.ai || newAi.value))
@@ -69,10 +89,10 @@ const groups = computed(() => {
     { key: 'web', label: '网页', items: live.value.web },
     ...(terminalLabel.value ? [{ key: 'terminal' as Key, label: terminalLabel.value, items: live.value.terminal }] : []),
     { key: 'auto', label: '自动', items: live.value.auto },
-    { key: 'history', label: '历史', items: historyList.value },
+    { key: 'history', label: '历史', items: historyShown.value },
   ]
   // 只按用户的展开操作：每次打开时自动、历史都是折叠的，选中的会话在里面也不自动展开。
-  return list.map(g => ({ ...g, expanded: opened.value.has(g.key) }))
+  return list.map(g => ({ ...g, expanded: opened.value.has(g.key), axis: g.key === 'history' ? null : axisOf(g.items) }))
 })
 function toggle(key: Key) {
   const next = new Set(opened.value)
@@ -83,9 +103,12 @@ function toggle(key: Key) {
 async function refresh() {
   try {
     const view = await api.sessions()
+    // 正在重命名时先不换列表：会话顺序一变，输入框所在的行被挪动就会失焦（失焦即保存退出）。改完名的下一轮刷新再应用。
+    if (renaming.value) return
     terminalLabel.value = view.terminal_label
     live.value = { web: view.web, terminal: view.terminal, auto: view.auto }
     historyCounts.value = view.history_counts ?? {}
+    conversations.value = await api.conversations().catch(() => conversations.value)
     // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。
     if (selected.value.id && !current.value && historyList.value.length) void loadHistory(true)
   } catch (error) { console.warn(errorMessage(error)) }
@@ -96,11 +119,12 @@ async function loadHistory(reset = false) {
   if (historyLoading.value && !reset) return
   if (!reset && !historyMore.value) return
   const ticket = ++historyTicket
-  // 两个都关掉就是空列表，不去请求（接口里空表示全部）。
-  if (!historyAis.value.length) { historyList.value = []; historyMore.value = false; return }
+  // CC、CX 都关掉就是空列表，不去请求（接口里空表示全部）；工程条目不走这个接口。
+  const ais = historyAis.value.filter(a => a !== DEVICE)
+  if (!ais.length) { historyList.value = []; historyMore.value = false; return }
   historyLoading.value = true
   try {
-    const page = await api.sessionHistory(reset ? 0 : historyList.value.length, 30, query.value.trim(), historyAis.value)
+    const page = await api.sessionHistory(reset ? 0 : historyList.value.length, 30, query.value.trim(), ais)
     if (ticket !== historyTicket) return
     historyList.value = reset ? page.items : [...historyList.value, ...page.items.filter(s => !historyList.value.some(h => h.ai === s.ai && h.id === s.id))]
     historyMore.value = page.has_more
@@ -153,6 +177,7 @@ const renameDraft = ref('')
 const renameInput = ref<HTMLInputElement>()
 const keyOf = (s: Session) => `${s.ai}/${s.id}`
 async function startRename(s: Session) {
+  if (s.ai === DEVICE) return
   renaming.value = keyOf(s)
   renameDraft.value = s.name
   await nextTick()
@@ -211,6 +236,43 @@ const title = (s: Session) => s.name || s.id.slice(0, 8)
 const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
 /** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间：今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
+/** 运行中的转圈：把圆周看成 n+2 份长，等间距摆开 n 段长度为 1 份的弧（n 个代理），留白的 2 份平分成 n 道间隔。
+ *  1 个是 1/3 圈；2 个是两段 1/4、间隔各 1/4；4 个是四段 1/6、间隔各 1/12。留白比 n+1 多一份，圈小也数得清。
+ *  转速按这些代理的平均吐 token 速度，约 10 个 token 转一圈（最快 0.3 秒、最慢 4 秒一圈）。 */
+const SPIN_R = 4.25
+const SPIN_C = 2 * Math.PI * SPIN_R
+function spinDash(s: Session) {
+  const n = Math.max(1, s.agents ?? 1)
+  return `${(SPIN_C / (n + 2)).toFixed(2)} ${(2 * SPIN_C / (n * (n + 2))).toFixed(2)}`
+}
+function spinStyle(s: Session) {
+  const rate = s.tokens_per_sec ?? 0
+  return { animationDuration: `${(rate > 0 ? Math.min(4, Math.max(0.3, 10 / rate)) : 4).toFixed(2)}s` }
+}
+/** 时间轴：每组从组里最早的记录到现在画一条轴（不画底色），每个会话在工作的时段画实线、颜色随 AI。
+ *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
+const axisNow = ref(Date.now())
+let axisTimer = 0
+type Axis = { from: number; span: number }
+function axisOf(items: Session[]): Axis | null {
+  const starts = items.flatMap(s => s.spans?.length ? [s.spans[0]![0]!] : [])
+  if (!starts.length) return null
+  const from = Math.min(...starts)
+  return axisNow.value > from ? { from, span: axisNow.value - from } : null
+}
+function segments(s: Session, axis: Axis) {
+  const spans = (s.spans ?? []).map(([a = 0, b = 0]) => [a, b] as [number, number])
+  const last = spans[spans.length - 1]
+  if (last && running(s)) last[1] = axisNow.value
+  return spans.map(([a, b]) => ({
+    left: `${((a - axis.from) / axis.span) * 100}%`,
+    width: `max(1px, ${((b - a) / axis.span) * 100}%)`,
+  }))
+}
+
+/** 悬停说明：弧段数 = 并发代理数，转速 ≈ 每 10 个 token 一圈。 */
+const spinTip = (s: Session) => [`${s.agents ?? 1} 个代理在跑（${s.agents ?? 1} 段弧）`,
+  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，约 10 个 token 转一圈` : '最近一分钟没出 token，慢转'].join('\n')
 function shortStamp(ms: number) {
   if (!ms) return ''
   const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
@@ -222,7 +284,7 @@ function shortStamp(ms: number) {
   const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
   return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}-${day}`
 }
-const rowTip = (s: Session) => [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.updated_at ? formatStamp(s.updated_at) : '', s.cwd].filter(Boolean).join('\n')
+const rowTip = (s: Session) => s.ai === DEVICE ? `和 ${s.name} 互发的消息与文件（不经 AI）` : [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.updated_at ? formatStamp(s.updated_at) : '', s.cwd].filter(Boolean).join('\n')
 
 /** 手机下拉：value 用 ai/id。 */
 const mobileValue = computed(() => selected.value.id ? `${selected.value.ai}/${selected.value.id}` : '')
@@ -256,9 +318,11 @@ onMounted(async () => {
     else startNew()
   }
   timer = window.setInterval(refresh, 3000)
+  axisTimer = window.setInterval(() => { axisNow.value = Date.now() }, 60_000)
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
+  clearInterval(axisTimer)
   media?.removeEventListener('change', syncNarrow)
   window.removeEventListener('hashchange', onHash)
 })
@@ -277,6 +341,10 @@ onBeforeUnmount(() => {
               v-for="b in (g.key === 'history' ? backends : [])" :key="b.id" class="chip"
               :class="[`ai-${b.id}`, { on: historyAis.includes(b.id) }]" :title="b.label" @click.stop="toggleAi(b.id)"
             >{{ AI_SHORT[b.id] ?? b.label }} {{ historyCounts[b.id] ?? 0 }}</button>
+            <button
+              v-if="g.key === 'history' && conversations.length" class="chip ai-device" :class="{ on: historyAis.includes(DEVICE) }"
+              :title="deviceUnread ? `和其他设备互发的消息与文件，${deviceUnread} 条未读` : '和其他设备互发的消息与文件（不经 AI）'" @click.stop="toggleAi(DEVICE)"
+            >工程 {{ conversations.length }}<i v-if="deviceUnread" class="unread" /></button>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
             <span v-if="g.key === 'web'" class="adds">
               <button
@@ -291,7 +359,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="g.expanded" class="group-body" @scroll.passive="g.key === 'history' && onListScroll($event)">
             <el-dropdown
-              v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" class="row-menu"
+              v-for="s in g.items" :key="keyOf(s)" trigger="contextmenu" class="row-menu" :disabled="s.ai === DEVICE"
               @command="(c: string) => action(c, s)"
             >
               <a
@@ -309,9 +377,13 @@ onBeforeUnmount(() => {
                 >
                 <span v-else class="name">{{ title(s) }}</span>
                 <span class="state" :class="s.status">
-                  <span v-if="running(s)" class="spin" />
+                  <svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg>
                   <span v-else-if="s.status === 'waiting'" class="ask" />
+                  <span v-else-if="s.unread" class="badge">{{ s.unread }}</span>
                   <template v-else>{{ shortStamp(s.updated_at) }}</template>
+                </span>
+                <span v-if="g.axis && s.spans?.length" class="timeline">
+                  <i v-for="(seg, n) in segments(s, g.axis)" :key="n" :style="seg" />
                 </span>
               </a>
               <template #dropdown>
@@ -333,7 +405,7 @@ onBeforeUnmount(() => {
         <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
           <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
             <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
-              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><span v-if="running(s)" class="spin" /><span v-else-if="s.status === 'waiting'" class="ask" /><template v-else>{{ shortStamp(s.updated_at) }}</template></span></span>
+              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><template v-else>{{ shortStamp(s.updated_at) }}</template></span></span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -343,7 +415,8 @@ onBeforeUnmount(() => {
           :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
         >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
       </div>
-      <TerminalView v-if="mirror && current" :session="current" />
+      <MessagesPanel v-if="selected.ai === DEVICE && selected.id" :peer="selected.id" />
+      <TerminalView v-else-if="mirror && current" :session="current" />
       <ChatView
         v-else-if="currentInfo" :key="currentInfo.id" :info="currentInfo"
         :session-id="selected.id || null" :run-id="current?.run_id ?? null" :cwd="current?.cwd ?? ''"
@@ -383,7 +456,9 @@ onBeforeUnmount(() => {
 .search:focus { border-color: #409eff; }
 .row-menu { display: block; }
 :global(.sessions-context-menu) { width: max-content; }
-.row { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
+.timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 2px; pointer-events: none; }
+.timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .55; border-radius: 1px; }
+.row { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }
 .row.drop { outline: 1px dashed #c0c4cc; }
@@ -393,8 +468,12 @@ onBeforeUnmount(() => {
 .state { flex: none; min-width: 34px; white-space: nowrap; display: flex; justify-content: flex-end; align-items: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ai, #a8abb2); }
 .ai-claude-code { --ai: #d97757; }
 .ai-codex { --ai: #4a7fd1; }
+.ai-device { --ai: #529b2e; }
+.unread { display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 3px; border-radius: 50%; background: #f56c6c; vertical-align: middle; }
+.badge { min-width: 14px; padding: 0 4px; border-radius: 7px; background: #f56c6c; color: #fff; font-size: 10px; line-height: 14px; text-align: center; }
 .state.closed { opacity: .55; }
-.spin { width: 9px; height: 9px; border: 1.5px solid transparent; border-top-color: var(--ai, #409eff); border-right-color: var(--ai, #409eff); border-radius: 50%; animation: spin .8s linear infinite; }
+.spin { width: 11px; height: 11px; animation: spin 4s linear infinite; }
+.spin circle { fill: none; stroke: var(--ai, #409eff); stroke-width: 1.5; }
 .ask { width: 7px; height: 7px; border-radius: 50%; background: #f56c6c; animation: pulse 1.2s ease-in-out infinite; }
 .hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
