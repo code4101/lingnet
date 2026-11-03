@@ -51,15 +51,25 @@ const FAMILY = '@'
 const isFamily = (key: string) => key.startsWith(FAMILY)
 /** 每个家族一组：先是家族行（键 @家族，全族共用），再是单配的模型行。 */
 const rows = computed(() => {
-  const keys = Object.keys(view.value?.routes ?? {})
-  const groups = groupByFamily(keys.filter(k => !isFamily(k)))
-  for (const k of keys.filter(isFamily)) {
-    if (!groups.some(g => g.family === k.slice(1))) groups.push({ family: k.slice(1), items: [] })
+  const groups = groupByFamily(Object.keys(view.value?.routes ?? {}).filter(k => !isFamily(k)))
+  for (const f of view.value?.families ?? []) {
+    if (!groups.some(g => g.family === f)) groups.push({ family: f, items: [] })
   }
   return groups.sort((a, b) => a.family.localeCompare(b.family))
 })
-const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m])))
-const modelRows = computed(() => rows.value.flatMap(g => g.items))
+/** 可加的：没显示的家族（整族一行），以及要单配的具体模型。 */
+const addable = computed(() => groupByFamily((view.value?.models ?? []).filter(m => !view.value?.routes[m]))
+  .map(g => ({ ...g, whole: !view.value?.families.includes(g.family) })))
+/** 列头分组：agent harness 一组，纯 API 一组。 */
+const columnGroups = computed(() => {
+  const out: { group: string; span: number }[] = []
+  for (const h of harnesses.value) {
+    const last = out[out.length - 1]
+    if (last?.group === h.group) last.span++
+    else out.push({ group: h.group, span: 1 })
+  }
+  return out
+})
 const providers = computed(() => [...new Map(resources.value.map(r => [r.provider, r.provider_label])).entries()])
 
 const cellOf = (model: string, h: Harness) => view.value?.routes[model]?.cells[h.id] ?? []
@@ -68,7 +78,7 @@ const inheritedOf = (model: string, h: Harness) => isFamily(model) || cellOf(mod
   : (view.value?.routes[FAMILY + familyOf(model)]?.cells[h.id] ?? []).filter(id => optionsOf(model, h).some(o => o.resource === id))
 const shownOf = (model: string, h: Harness) => cellOf(model, h).length ? cellOf(model, h) : inheritedOf(model, h)
 /** 这个 harness 配了渠道的模型，可选作默认。 */
-const servedBy = (h: Harness) => modelRows.value.filter(m => shownOf(m, h).length)
+const servedBy = (h: Harness) => view.value?.served[h.id] ?? []
 const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
 /** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
 const editorRows = (model: string, h: Harness) => {
@@ -86,7 +96,8 @@ function optionNote(o: ComboOption, h: Harness) {
   if (o.status === 'no-protocol') return `${h.label} 只说 ${h.protocols.map(p => PROTOCOL[p]).join('、')}`
   if (o.status === 'missing') return '渠道已不存在'
   if (o.resource === ACCOUNT) return '官方登录，用日常配置'
-  return `API Key ${resources.value.find(r => r.id === o.resource)?.key_hint ?? ''} · ${PROTOCOL[o.protocol ?? ''] ?? ''}`
+  // Key 本身认不出是哪个渠道，不显示；harness 只说一种协议时也不用写协议
+  return h.protocols.length > 1 ? PROTOCOL[o.protocol ?? ''] ?? '' : ''
 }
 const tryKey = (model: string, h: Harness, id: string) => `${model}|${h.id}|${id}`
 const lastTry = (model: string, h: Harness, id: string) => view.value?.tries[tryKey(model, h, id)]
@@ -143,7 +154,7 @@ async function tryChannel(model: string, h: Harness, id: string) {
 }
 async function copyCommand(model: string, h: Harness) {
   try {
-    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${model} --harness ${h.id}`)
+    await navigator.clipboard.writeText(`${view.value?.cli} combo run ${model} --harness ${h.id}${h.group === 'api' ? ' -- <你的命令>' : ''}`)
     ElMessage.success('启动命令已复制')
   } catch { ElMessage.error('复制失败') }
 }
@@ -185,9 +196,13 @@ function ruleText(r: ComboRule) {
       </header>
       <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(130px, max-content))` }">
         <div class="corner" />
+        <div v-for="(c, i) in columnGroups" :key="i" class="col-group" :style="{ gridColumn: `span ${c.span}` }">
+          {{ c.span > 1 ? (c.group === 'api' ? '纯 API' : 'Agent') : '' }}
+        </div>
+        <div class="corner" />
         <div v-for="h in harnesses" :key="h.id" class="col" :class="{ absent: !h.installed }" :title="h.installed ? h.path : '本机没装'">
           <b>{{ h.label }}</b>
-          <span class="muted">{{ h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
+          <span class="muted">{{ h.group === 'api' ? '脚本直接调' : h.installed ? (h.version || '已装') : '未装' }} · {{ h.protocols.map(p => PROTOCOL[p]).join(' / ') }}</span>
           <el-dropdown v-if="servedBy(h).length" trigger="click" @command="(m: string) => makeDefault(m, h)">
             <span class="default" title="不指定模型时用这个">默认 <b>{{ view?.defaults[h.id] }}</b> ▾</span>
             <template #dropdown>
@@ -242,8 +257,9 @@ function ruleText(r: ComboRule) {
           </template>
         </template>
         <div class="add-row">
-          <el-select v-model="adding" placeholder="+ 模型" size="small" filterable allow-create class="w-m" @change="addRow">
+          <el-select v-model="adding" placeholder="+ 家族或单配模型" size="small" filterable allow-create class="w-m" @change="addRow">
             <el-option-group v-for="g in addable" :key="g.family" :label="g.family">
+              <el-option v-if="g.whole" :label="`${g.family} 全族`" :value="FAMILY + g.family" />
               <el-option v-for="m in g.items" :key="m" :label="m" :value="m" />
             </el-option-group>
           </el-select>
@@ -295,6 +311,8 @@ function ruleText(r: ComboRule) {
 .matrix > * { border-bottom: 1px solid #f0f2f5; }
 .col { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 8px; }
 .col.absent { opacity: .45; }
+.col-group:empty { border: 0; }
+.col-group { padding: 2px 10px; font-size: 12px; color: #909399; border-bottom: 1px solid #ebeef5; margin: 0 4px; }
 .model-row:not(.family) { padding-left: 26px; }
 .model-row.family, .cell.family { background: #fafbfc; font-weight: 600; border-top: 1px solid #ebeef5; }
 .cell.family ol { font-weight: 400; }

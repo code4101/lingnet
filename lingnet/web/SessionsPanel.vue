@@ -323,8 +323,15 @@ async function saveFolder(folder: WebFolder) {
   try { folder.name = (await api.renameWebFolder(folder.id, name)).name } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key))
-async function headAction(command: number | string, key: Key) {
-  if (typeof command === 'number') return setAxisHours(command)
+/** 会话栏的设置：在侧栏空白处右键打开。行和网页组标题有自己的右键菜单，不抢。 */
+const settingsOpen = ref(false)
+function onSideMenu(event: MouseEvent) {
+  const target = event.target as Element
+  if (target.closest('.row, .group.web .group-head, input')) return
+  event.preventDefault()
+  settingsOpen.value = true
+}
+async function headAction(command: string, key: Key) {
   const folder = folderOf(key)
   if (command === 'add-folder') void addFolder()
   else if (command === 'rename-folder' && folder) void startFolderRename(folder)
@@ -358,7 +365,7 @@ function spinStyle(s: Session) {
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
 const axisNow = ref(Date.now())
 let axisTimer = 0
-/** 时间轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；右键组标题切换，按浏览器记住。 */
+/** 时间轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；在「设置」里改，按浏览器记住。 */
 const AXIS_RANGE_KEY = 'lingnet:sessions:axis-hours'
 const AXIS_RANGES = [{ hours: 0, label: '不限' }, { hours: 168, label: '最近 7 天' }, { hours: 24, label: '最近 24 小时' }, { hours: 6, label: '最近 6 小时' }]
 const axisHours = ref(Number(readStorage(AXIS_RANGE_KEY)) || 0)
@@ -456,10 +463,10 @@ onBeforeUnmount(() => {
   <div ref="root" class="sessions-panel" :class="{ narrow, 'with-btw': !!btw }">
     <aside v-if="!narrow" class="side">
       <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
-      <div class="list">
+      <div class="list" @contextmenu="onSideMenu">
         <section v-for="g in groups" :key="g.key" class="group" :class="[isWeb(g.key) ? 'web' : g.key, { expanded: g.expanded }]">
-          <!-- 右键组标题：选时间轴最长回看多久 -->
-          <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!g.axis && !isWeb(g.key)" @command="(c: number | string) => headAction(c, g.key)">
+          <!-- 右键网页组标题：新建、重命名、删除分组 -->
+          <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!isWeb(g.key)" @command="(c: string) => headAction(c, g.key)">
           <div
             class="group-head" :class="{ drop: dragHead === g.key }" @click="toggle(g.key)"
             @dblclick="g.key.startsWith('f:') && folderOf(g.key) && startFolderRename(folderOf(g.key)!)"
@@ -495,14 +502,6 @@ onBeforeUnmount(() => {
                 <template v-if="g.key.startsWith('f:')">
                   <el-dropdown-item command="rename-folder">重命名分组</el-dropdown-item>
                   <el-dropdown-item command="remove-folder">删除分组（会话回到网页组）</el-dropdown-item>
-                </template>
-                <template v-if="g.axis">
-                <el-dropdown-item
-                  v-for="(r, n) in AXIS_RANGES" :key="r.hours" :command="r.hours" :divided="n === 0 && isWeb(g.key)"
-                  :class="{ checked: axisHours === r.hours }"
-                >
-                  时间轴：{{ r.label }}
-                </el-dropdown-item>
                 </template>
               </el-dropdown-menu>
             </template>
@@ -552,6 +551,14 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </aside>
+    <el-dialog v-model="settingsOpen" title="会话栏设置" width="360px" append-to-body>
+      <div class="setting">
+        <span class="setting-label" title="时间轴从多久以前画起；不限 = 从组里最早的记录画起">时间轴范围</span>
+        <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
+          <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
+        </el-radio-group>
+      </div>
+    </el-dialog>
 
     <section class="main">
       <div v-if="narrow" class="picker">
@@ -610,7 +617,8 @@ onBeforeUnmount(() => {
 .search:focus { border-color: #409eff; }
 .row-menu { display: block; }
 .group > .row-menu { flex: none; }
-:global(.sessions-context-menu .checked) { color: #409eff; font-weight: 600; }
+.setting { display: flex; align-items: center; gap: 12px; }
+.setting-label { color: #606266; font-size: 13px; cursor: help; }
 :global(.sessions-context-menu) { width: max-content; }
 .timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 2px; pointer-events: none; }
 .timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .55; border-radius: 1px; }

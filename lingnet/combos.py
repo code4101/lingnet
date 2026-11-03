@@ -31,6 +31,7 @@ PROTOCOL_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemi
 
 #: 已知 harness：能说的协议按优先顺序排。
 #: account：harness 自带的官方账号登录（订阅额度）也是一个渠道，按模型名通配判断它给不给这个模型。
+API = "api"
 HARNESSES: dict[str, dict[str, Any]] = {
     "claude-code": {"label": "Claude Code", "executable": "claude", "protocols": ["anthropic"],
                     "account": {"label": "Claude 订阅账号", "models": ["claude-*"]}},
@@ -39,7 +40,12 @@ HARNESSES: dict[str, dict[str, Any]] = {
     "opencode": {"label": "OpenCode", "executable": "opencode", "protocols": ["anthropic", "openai", "gemini"]},
     "gemini-cli": {"label": "Gemini CLI", "executable": "gemini", "protocols": ["gemini"],
                    "account": {"label": "Google 账号", "models": ["gemini-*"]}},
+    # 纯 API：不经 agent，脚本直接按协议调接口；combo run 把地址、Key、模型放进环境变量交给后面的命令
+    API: {"label": "纯 API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
+
+#: 常用家族：没配也显示家族行。
+COMMON_FAMILIES = ["Claude", "GPT", "DeepSeek", "Qwen"]
 
 #: 格子里代表“harness 自带账号”的渠道 id。
 ACCOUNT = "account"
@@ -173,6 +179,10 @@ class Combos:
     def harnesses(self) -> list[dict[str, Any]]:
         rows = []
         for hid, spec in HARNESSES.items():
+            if hid == API:
+                rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"], "account": None,
+                             "installed": True, "path": "", "version": "", "group": "api"})
+                continue
             path = self.platform.find_executable(spec["executable"]) or ""
             version = ""
             if path:
@@ -182,7 +192,7 @@ class Combos:
                     self._versions[path] = cached
                 version = cached[1]
             rows.append({"id": hid, "label": spec["label"], "protocols": spec["protocols"], "account": spec.get("account"),
-                         "installed": bool(path), "path": path, "version": version})
+                         "installed": bool(path), "path": path, "version": version, "group": "agent"})
         return rows
 
     def resources(self) -> tuple[list[dict[str, Any]], str]:
@@ -198,8 +208,7 @@ class Combos:
                 endpoints, plabel = {}, f"{plabel}（仅 {self.source_label or '资源宿主'} 本机）"
             rows.append({"id": item["id"], "label": item.get("label") or item["id"], "provider": pid,
                          "provider_label": plabel, "protocols": [p for p in PROTOCOL_LABELS if p in endpoints],
-                         "models": item.get("models") or [], "default_model": item.get("default_model") or "",
-                         "key_hint": item.get("key_hint") or ""})
+                         "models": item.get("models") or [], "default_model": item.get("default_model") or ""})
         return rows, ""
 
     def rules(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
@@ -241,7 +250,8 @@ class Combos:
         data = self._data()
         models = sorted({m for r in resources for m in r["models"]})
         rows = [m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)]
-        families = {k[1:] for k in data["routes"] if k.startswith(FAMILY_PREFIX)} | {family_of(m) for m in rows}
+        families = ({k[1:] for k in data["routes"] if k.startswith(FAMILY_PREFIX)} | {family_of(m) for m in rows}
+                    | set(COMMON_FAMILIES))
         options = {
             model: {h["id"]: [*([{"resource": ACCOUNT, "status": "ok"}] if self.account_serves(h, model) else []),
                               *({"resource": r["id"], **self.check(r, h, model, everything)}
@@ -254,8 +264,10 @@ class Combos:
                             else []),
                           *({"resource": r["id"], **self.check(r, h, "", everything)}
                             for r in resources if any(m in r["models"] for m in members))] for h in harnesses}
-        return {"harnesses": harnesses, "resources": resources, "models": models,
-                "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
+        served = {h["id"]: [m for m in sorted({*models, *rows}) if self._usable(data["routes"], m, h, resources)]
+                  for h in harnesses}
+        return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families),
+                "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "rules": {"shared": shared, "local": local, "local_is_shared": self._shared is None},
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
                 "errors": [e for e in (resource_error, rule_error) if e]}
@@ -321,6 +333,13 @@ class Combos:
             data = self._data()
             data["routes"][model] = route
             self._fix_defaults(data)
+            for hid in clean:  # 只配了家族行的列也给个默认：优先渠道自己的默认模型
+                if data["defaults"].get(hid):
+                    continue
+                picks = [m for r in resources for m in [r["default_model"], *r["models"]]
+                         if m and self._usable(data["routes"], m, by_h[hid], resources)]
+                if picks:
+                    data["defaults"][hid] = picks[0]
             self._save(data)
         return route
 
@@ -332,7 +351,7 @@ class Combos:
         models = [m for m in routes if not m.startswith(FAMILY_PREFIX)]
         for hid in harnesses:
             current = data["defaults"].get(hid, "")
-            if current in models and effective_cell(routes, current, hid)[0]:
+            if current and not current.startswith(FAMILY_PREFIX) and effective_cell(routes, current, hid)[0]:
                 continue
             first = next((m for m in models if effective_cell(routes, m, hid)[0]), "")
             if first:
@@ -371,16 +390,36 @@ class Combos:
             raise LookupError(f"没配过模型 {model}，它的家族也没配")
         if not harness:
             harness = next((h for h, m in data["defaults"].items() if m == model), "") or hids[0]
-        cell, inherited = effective_cell(routes, model, harness)
-        if inherited:  # 家族那格里挑提供这个模型的渠道
-            harness_row = next((h for h in self.harnesses() if h["id"] == harness), {})
-            served = {m for r in self.resources()[0] if model in r["models"] for m in [r["id"]]}
-            cell = [c for c in cell if (c == ACCOUNT and self.account_serves(harness_row, model)) or c in served]
+        harness_row = next((h for h in self.harnesses() if h["id"] == harness), {"id": harness})
+        cell = self._usable(routes, model, harness_row, self.resources()[0])
         if not cell:
             raise LookupError(f"{model} 在 {harness or '默认 harness'} 下没配资源")
         if resource and resource not in cell:
             raise LookupError(f"{resource} 不在 {model} + {harness} 这格里")
         return model, harness, resource or cell[0]
+
+    def _usable(self, routes: dict[str, Any], model: str, harness: dict[str, Any],
+                resources: list[dict[str, Any]]) -> list[str]:
+        """这格实际能用的渠道：自己配的照用；沿用家族的只留提供这个模型的。"""
+        cell, inherited = effective_cell(routes, model, harness["id"])
+        if not inherited:
+            return cell
+        served = {r["id"] for r in resources if model in r["models"]}
+        return [c for c in cell if (c == ACCOUNT and self.account_serves(harness, model)) or c in served]
+
+    def _try_api(self, model: str, rid: str, prompt: str, timeout: int) -> dict[str, Any]:
+        _, env, _ = self.launch(model, API, rid)
+        key = env["LINGNET_COMBO_API_KEY"]
+        started = time.time()
+        try:
+            output = _api_request(env["LINGNET_COMBO_PROTOCOL"], env["LINGNET_COMBO_BASE_URL"], key, model, prompt, timeout)
+            ok, detail = "OK" in output.upper(), output.strip()[-300:]
+        except Exception as exc:  # noqa: BLE001 — HTTP 错误、超时、格式不符都算这格不能用
+            body = exc.read().decode(errors="replace")[:400] if hasattr(exc, "read") else ""
+            ok, detail = False, f"{exc} {body}".strip().replace(key, "***")
+        result = {"ok": ok, "detail": detail, "seconds": round(time.time() - started, 1), "at": time.time()}
+        self._record_try(f"{model}|{API}|{rid}", result)
+        return result
 
     def _record_try(self, key: str, result: dict[str, Any]) -> None:
         with self._lock:
@@ -421,6 +460,10 @@ class Combos:
             raise LingnetError(f"资源 {resource['id']} 没有 Key")
         _, _, endpoints = _provider_of(secret)
         base = endpoints.get(protocol, "")
+        if hid == API:
+            env = dict(os.environ) | {"LINGNET_COMBO_PROTOCOL": protocol, "LINGNET_COMBO_BASE_URL": base,
+                                      "LINGNET_COMBO_API_KEY": key, "LINGNET_COMBO_MODEL": model}
+            return list(args or []), env, rid
         home = self.home(hid, model)
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         env = {k: v for k, v in os.environ.items() if not k.startswith(
@@ -457,6 +500,8 @@ class Combos:
         """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个渠道答话。"""
         model, hid, rid = self.pick(model, harness, resource)
         prompt = "只回复两个字母：OK"
+        if hid == API:
+            return self._try_api(model, rid, prompt, timeout)
         flags = {"claude-code": ["-p", prompt, "--max-turns", "1"],
                  "codex": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", prompt],
                  "opencode": ["run", prompt], "gemini-cli": ["-p", prompt]}[hid]
@@ -478,6 +523,30 @@ class Combos:
         result = {"ok": ok, "detail": detail, "seconds": round(time.time() - started, 1), "at": time.time()}
         self._record_try(f"{model}|{hid}|{rid}", result)
         return result
+
+
+def _api_request(protocol: str, base: str, key: str, model: str, prompt: str, timeout: int) -> str:
+    """按协议发一句话，返回回答文本。"""
+    import urllib.request
+
+    if protocol == "anthropic":
+        url, headers = f"{base}/v1/messages", {"x-api-key": key, "authorization": f"Bearer {key}",
+                                                "anthropic-version": "2023-06-01"}
+        body = {"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": prompt}]}
+    elif protocol == "gemini":
+        url, headers = f"{base}/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}
+        body = {"contents": [{"parts": [{"text": prompt}]}]}
+    else:
+        url, headers = f"{base}/chat/completions", {"authorization": f"Bearer {key}"}
+        body = {"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": prompt}]}
+    request = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **headers})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read())
+    if protocol == "anthropic":
+        return "".join(b.get("text", "") for b in data.get("content", []))
+    if protocol == "gemini":
+        return "".join(p.get("text", "") for c in data.get("candidates", []) for p in c["content"].get("parts", []))
+    return data["choices"][0]["message"].get("content") or ""
 
 
 def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) -> Combos:

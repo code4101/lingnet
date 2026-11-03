@@ -79,6 +79,18 @@ def test_family_row_is_inherited(combos):
         combos.set_route("@Claude", {"codex": ["deepseek"]})
 
 
+def test_api_column_and_common_families(combos):
+    view = combos.view()
+    assert {"Claude", "GPT", "DeepSeek", "Qwen"} <= set(view["families"])
+    assert status(view, "@DeepSeek", "api") == {"deepseek": "ok"}
+    combos.set_route("@DeepSeek", {"api": ["deepseek"]})
+    assert combos.view()["served"]["api"] == ["deepseek-v4-flash"]
+    command, env, rid = combos.launch("deepseek-v4-flash", "api", args=["python", "x.py"])
+    assert command == ["python", "x.py"] and rid == "deepseek"
+    assert env["LINGNET_COMBO_BASE_URL"] == "https://api.deepseek.com/v1" and env["LINGNET_COMBO_PROTOCOL"] == "openai"
+    assert env["LINGNET_COMBO_API_KEY"] == "sk-secret-deepseek"
+
+
 def test_old_combos_migrate(combos, tmp_path):
     (tmp_path / "combos.json").write_text(json.dumps({"rules": [], "combos": [
         {"id": "a", "name": "x", "harness": "codex", "resource": "deepseek", "model": "deepseek-v4-flash",

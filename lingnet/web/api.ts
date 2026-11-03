@@ -255,11 +255,12 @@ export interface FeedbackFilters { ai?: string; session_id?: string; category?: 
 
 export interface Harness {
   id: string; label: string; protocols: string[]; installed: boolean; path: string; version: string
+  group: 'agent' | 'api'
   account: { label: string; models: string[] } | null
 }
 export interface ComboResource {
   id: string; label: string; provider: string; provider_label: string; protocols: string[]
-  models: string[]; default_model: string; key_hint: string
+  models: string[]; default_model: string
 }
 export interface ComboRule { id: string; provider: string; resource: string; harness: string; model: string; note: string; created_at: number }
 export interface ComboCheck { status: 'ok' | 'blocked' | 'no-protocol' | 'missing'; protocol?: string; rule?: ComboRule }
@@ -268,6 +269,8 @@ export interface ComboRoute { cells: Record<string, string[]> }
 export interface ComboTry { ok: boolean; detail: string; seconds: number; at: number }
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
+  /** 显示的家族行；served：每个 harness 能当默认的模型 */
+  families: string[]; served: Record<string, string[]>
   routes: Record<string, ComboRoute>; defaults: Record<string, string>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   rules: { shared: ComboRule[]; local: ComboRule[]; local_is_shared: boolean }
   source: string; cli: string; errors: string[]
