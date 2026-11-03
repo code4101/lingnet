@@ -105,3 +105,20 @@ def test_status_counts(repos):
     (a / "f.txt").write_text("changed")
     view = make(a).status(refresh=True)
     assert view["available"] and view["changed"] == 1 and view["ahead"] == 0 and view["behind"] == 0
+
+
+def test_run_when_idle_waits_then_runs_detached(tmp_path):
+    import sys
+    import time
+    from lingnet.codesync import run_when_idle
+    marker = tmp_path / "ran"
+    state = {"busy": True}
+    run_when_idle(GenericPlatform(), f'"{sys.executable}" -c "open(r\'{marker}\', \'w\').write(\'ok\')"', lambda: state["busy"], poll=0.1)
+    time.sleep(0.5)
+    assert not marker.exists()
+    state["busy"] = False
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.1)
+    assert marker.read_text() == "ok"
