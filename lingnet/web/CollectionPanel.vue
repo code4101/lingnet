@@ -69,7 +69,7 @@ async function save(item: FeedbackRecord) {
 }
 async function remove(item: CollectionItem) {
   const favorite = item.kind === 'favorite'
-  try { await ElMessageBox.confirm(favorite ? '取消收藏这条消息？' : '删除这条评论？', favorite ? '取消收藏' : '删除', { type: 'warning' }) } catch { return }
+  try { await ElMessageBox.confirm(favorite ? '取消收藏这一问一答？' : '删除这条评论？', favorite ? '取消收藏' : '删除', { type: 'warning' }) } catch { return }
   try {
     if (favorite) await api.unstar(item.ai, item.session_id, item.message_id)
     else await api.deleteFeedback(item.id)
@@ -131,7 +131,7 @@ async function exportAll() {
               <span v-if="item.remark" class="kind">{{ item.tag || '评论' }}</span>
               <span v-for="key in item.categories" :key="key" class="cat-tag">{{ labels.get(key) ?? key }}</span>
             </template>
-            <span class="source">{{ AI_LABELS[item.ai] ?? item.ai }} · {{ item.role === 'user' ? '我的消息' : 'AI 回答' }} · {{ formatStamp(item.updated_at * 1000) }}</span>
+            <span class="source">{{ AI_LABELS[item.ai] ?? item.ai }}<template v-if="item.kind === 'comment'"> · {{ item.role === 'user' ? '我的消息' : 'AI 回答' }}</template> · {{ formatStamp(item.updated_at * 1000) }}</span>
             <span class="ops">
               <a class="open" :href="sessionHref(item)">打开会话</a>
               <el-button v-if="item.kind === 'comment'" link size="small" @click="edit(item)">修改</el-button>
@@ -147,11 +147,16 @@ async function exportAll() {
             </template>
           </template>
           <button class="evidence" :class="{ open: expanded.has(item.id), fav: item.kind === 'favorite' }" @click="toggle(item.id)">
-            <span class="quote">{{ item.kind === 'favorite' ? item.snapshot.text : item.snapshot.prompt ? `问：${item.snapshot.prompt}` : item.snapshot.text }}</span>
+            <span class="quote">{{ item.snapshot.prompt ? `问：${item.snapshot.prompt}` : item.snapshot.text }}</span>
           </button>
-          <div v-if="expanded.has(item.id)" class="context">
+          <div v-if="expanded.has(item.id) && item.kind === 'favorite'" class="context">
+            <div><b>提问</b><pre>{{ item.snapshot.prompt || item.snapshot.text }}</pre></div>
+            <div v-if="item.snapshot.answer || item.role === 'assistant'"><b>回答</b><pre>{{ item.snapshot.answer || item.snapshot.text }}</pre></div>
+            <p class="ids">{{ item.snapshot.cwd }} · 会话 {{ item.session_id }}</p>
+          </div>
+          <div v-else-if="expanded.has(item.id)" class="context">
             <div v-if="item.snapshot.prompt && item.role === 'assistant'"><b>这一轮的提问</b><pre>{{ item.snapshot.prompt }}</pre></div>
-            <div><b>{{ item.role === 'user' ? '我的消息' : item.kind === 'favorite' ? '收藏的回答' : '被评论的回答' }}</b><pre>{{ item.snapshot.text }}</pre></div>
+            <div><b>{{ item.role === 'user' ? '我的消息' : '被评论的回答' }}</b><pre>{{ item.snapshot.text }}</pre></div>
             <div v-if="item.snapshot.answer && item.snapshot.answer !== item.snapshot.text"><b>这一轮的最终回答</b><pre>{{ item.snapshot.answer }}</pre></div>
             <p class="ids">{{ item.snapshot.cwd }} · 会话 {{ item.session_id }} · 消息 {{ item.message_id }}<template v-if="item.snapshot.tools?.length"> · 用到 {{ item.snapshot.tools.join('、') }}</template></p>
           </div>
@@ -201,5 +206,5 @@ async function exportAll() {
 .empty { color: #909399; font-size: 13px; }
 .more { align-self: flex-start; }
 .side-pick { display: none; }
-@media (max-width: 768px) { .side { display: none; } .side-pick { display: inline-flex; width: 96px; } }
+@media (max-width: 768px) { .side { display: none; } .side-pick { display: inline-block; width: 96px; } }
 </style>

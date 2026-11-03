@@ -81,11 +81,9 @@ export function provideFeedback(ai: FeedbackAi, sessionId: Readonly<Ref<string |
       const on = starred.value.has(mid)
       if (on) await api.unstar(ai, id, mid)
       else await api.star(ai, id, mid)
-      if (sessionId.value !== id) return
-      const next = new Set(starred.value)
-      if (on) next.delete(mid)
-      else next.add(mid)
-      starred.value = next
+      // 收藏的是一轮问答：提问和最终回答一起亮、一起灭，以服务端为准
+      const ids = await api.starred(ai, id)
+      if (sessionId.value === id) starred.value = new Set(ids)
     },
   }
   provide(FEEDBACK_KEY, context)

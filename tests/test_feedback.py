@@ -254,23 +254,45 @@ def test_remark_tag_defaults_and_custom(store):
 
 
 def test_favorites_and_collection(store):
+    # 收藏的是一轮问答：在回答上点，记在这一轮的提问上，快照有问有答
     fav = store.star("claude-code", CLAUDE_SID, "a3")
-    assert fav["kind"] == "favorite" and fav["snapshot"]["text"] == "设置页做好了，加了六个按钮。"
-    assert store.star("claude-code", CLAUDE_SID, "a3")["created_at"] == fav["created_at"]  # 重复收藏不变
+    assert fav["kind"] == "favorite" and fav["message_id"] == "u1"
+    assert fav["snapshot"]["prompt"] == "做一个设置页" and fav["snapshot"]["answer"] == "设置页做好了，加了六个按钮。"
+    # 在提问上再点是同一条收藏
+    assert store.star("claude-code", CLAUDE_SID, "u1")["created_at"] == fav["created_at"]
     store.star("codex", CODEX_SID, "msg_c1")
     store.save("claude-code", CLAUDE_SID, "u2", remark="按钮太多要记住", tag="前端")
-    assert store.starred("claude-code", CLAUDE_SID) == ["a3"]
+    assert set(store.starred("claude-code", CLAUDE_SID)) == {"u1", "a3"}
 
     every = store.collection()
     assert every["total"] == 3 and every["items"][0]["kind"] == "comment"
-    assert [i["message_id"] for i in store.collection(kind="favorite")["items"]] == ["msg_c1", "a3"]
+    assert [i["message_id"] for i in store.collection(kind="favorite")["items"]] == ["cu1", "u1"]
     # 标签只筛评论；搜索同时搜收藏的原文
     assert [i["kind"] for i in store.collection(tag="前端")["items"]] == ["comment"]
-    assert [i["message_id"] for i in store.collection(q="六个按钮")["items"]] == ["a3"]
+    assert [i["message_id"] for i in store.collection(q="六个按钮")["items"]] == ["u1"]
     assert store.collection(ai="codex")["total"] == 1
     assert store.counts() == {"favorite": 2, "comment": 1, "tags": [{"tag": "前端", "count": 1}]}
 
+    # 提问拆成几条（图文混发）时都一起亮
+    store.star("claude-code", CLAUDE_SID, "u2#1")
+    assert set(store.starred("claude-code", CLAUDE_SID)) == {"u1", "a3", "u2", "u2#1", "a4"}
+    store.unstar("claude-code", CLAUDE_SID, "a4")
+    # 在回答上取消，整轮取消
     store.unstar("claude-code", CLAUDE_SID, "a3")
     assert store.starred("claude-code", CLAUDE_SID) == []
     with pytest.raises(LingnetError):
         store.star("claude-code", CLAUDE_SID, "bad id!")
+
+
+def test_old_answer_favorites_move_to_prompt(store, tmp_path):
+    import sqlite3
+    with sqlite3.connect(store.path) as db:
+        snap = {"role": "assistant", "text": "设置页做好了，加了六个按钮。", "prompt": "做一个设置页", "prompt_mid": "u1"}
+        db.execute("INSERT INTO favorites VALUES ('claude-code', ?, 'a3', 'assistant', ?, 1.0)", (CLAUDE_SID, json.dumps(snap)))
+        db.execute("INSERT INTO favorites VALUES ('claude-code', ?, 'u1', 'user', '{}', 2.0)", (CLAUDE_SID,))
+        db.execute("INSERT INTO favorites VALUES ('claude-code', ?, 'a4', 'assistant', ?, 3.0)",
+                   (CLAUDE_SID, json.dumps({**snap, "text": "已精简", "prompt": "按钮太多", "prompt_mid": "u2#0"})))
+    again = Feedback(store.path, claude_dir=store.claude_dir, codex_home=store.codex_home)
+    items = again.collection(kind="favorite")["items"]
+    assert [(i["message_id"], i["role"]) for i in items] == [("u2#0", "user"), ("u1", "user")]
+    assert items[0]["snapshot"]["answer"] == "已精简" and items[0]["snapshot"]["answer_mid"] == "a4"
