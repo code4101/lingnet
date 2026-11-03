@@ -440,7 +440,8 @@ class ClaudeChat(ChatBackend):
 
     @staticmethod
     def _entry(info: Any) -> dict[str, Any]:
-        return {"id": info.session_id, "updated_at": info.last_modified, "cwd": info.cwd or "",
+        return {"id": info.session_id, "updated_at": info.last_modified, "created_at": info.created_at or 0,
+                "cwd": info.cwd or "",
                 "name": info.custom_title or info.summary or info.first_prompt or info.session_id}
 
     def index(self) -> list[dict[str, Any]]:
