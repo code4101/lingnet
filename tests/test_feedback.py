@@ -80,7 +80,7 @@ def test_downvote_with_context_then_edit_is_idempotent(store):
     assert saved["role"] == "assistant" and snap["text"].startswith("设置页做好了")
     assert snap["prompt"] == "做一个设置页" and snap["prompt_mid"] == "u1" and snap["tools"] == ["Edit"]
     assert snap["cwd"] == "/work/demo"
-    # 补类别、点评、期望：还是同一条
+    # 补类别、评论、期望：还是同一条
     again = store.save("claude-code", CLAUDE_SID, "a3", "down", ["ui-not-clean", "ui-not-clean"],
                        "按钮太多", "只留一个保存按钮")
     assert again["id"] == saved["id"] and again["categories"] == ["ui-not-clean"]
@@ -97,13 +97,13 @@ def test_downvote_with_context_then_edit_is_idempotent(store):
 
 
 def test_remark_alone_is_kept_and_survives_rating(store, tmp_path):
-    # 纯点评：不点好坏也能存
+    # 纯评论：不点好坏也能存
     saved = store.save("claude-code", CLAUDE_SID, "a3", remark="  先记下这个回答的写法，以后再归类  ")
     assert saved["rating"] == "" and saved["remark"] == "先记下这个回答的写法，以后再归类"
-    # 之后点赞、补类别都带着原来的点评
+    # 之后点赞、补类别都带着原来的评论
     again = store.save("claude-code", CLAUDE_SID, "a3", "up", remark=saved["remark"])
     assert again["id"] == saved["id"] and again["remark"] == saved["remark"]
-    # 清空点评且没有评价 → 删除
+    # 清空评论且没有评价 → 删除
     assert store.save("claude-code", CLAUDE_SID, "a3") is None
     # 旧库没有 remark 列：打开时补上
     import sqlite3
@@ -210,3 +210,20 @@ def test_feedback_api_is_admin_only(tmp_path, homes):
     assert any(c["key"] == created["key"] for c in client.get(f"{base}/categories", headers=ADMIN).json())
     assert client.delete(f"{base}/{item['id']}", headers=ADMIN).status_code == 200
     assert client.get(f"{base}/{item['id']}", headers=ADMIN).status_code == 404
+
+
+def test_remark_tag_defaults_and_custom(store):
+    # 评论默认标签「评论」，可改成任意标签，之后不传标签就沿用
+    saved = store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦")
+    assert saved["tag"] == "评论"
+    custom = store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag=" 文风 ")
+    assert custom["tag"] == "文风"
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", remark="写得啰嗦")["tag"] == "文风"
+    # 空标签回到默认；没有评论就没有标签
+    assert store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="")["tag"] == "评论"
+    assert store.save("claude-code", CLAUDE_SID, "a3", "up", tag="文风")["tag"] == ""
+    # 按标签筛选、搜索评论正文、列出用过的标签
+    store.save("claude-code", CLAUDE_SID, "a3", remark="写得啰嗦", tag="文风")
+    assert store.query(tag="文风")["total"] == 1 and store.query(tag="评论")["total"] == 0
+    assert store.query(q="啰嗦")["total"] == 1
+    assert store.tags() == ["文风", "评论"]

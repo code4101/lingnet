@@ -1,9 +1,9 @@
-"""人工反馈：对本机对话、终端里的具体消息点赞 / 点踩，补问题类别、点评和期望做法，形成结构化学习样本。
+"""人工反馈：对本机对话、终端里的具体消息点赞 / 点踩，补问题类别、评论和期望做法，形成结构化学习样本。
 
 - 消息身份：(ai, session_id, message_id)。message_id 取自 AI 自己会话记录里的消息 id（Claude Code 记录 uuid、
   Codex item id，见 chat/base.py 的 message_id），与页面上的显示顺序、分页无关；保存时回到会话记录里核实消息存在，
   并把这条消息与这一轮的提问 / 回答正文存成证据快照（之后会话被删、被压缩，样本仍完整）。
-- 一条消息只有一条反馈：重复点赞、改点评都是更新同一条，不会产生重复样本；评价清空且没有任何文字时删除。
+- 一条消息只有一条反馈：重复点赞、改评论都是更新同一条，不会产生重复样本；评价清空且没有任何文字时删除。
 - 类别是可复用的词表（feedback_categories），反馈里存类别 key；改类别名不影响已有反馈，停用的类别不再出现在选单里。
 - derived：由这条反馈派生出的规则 / 记忆 / skill 的引用（如 memory:frontend-check-layout.md），人工或后续归纳写入，
   原始反馈本身不被改写，两者可以互相追溯。本模块不把反馈自动写进任何提示词、记忆或 skill，也不发给模型供应商。
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS feedback (
     comment TEXT NOT NULL DEFAULT '',
     expected TEXT NOT NULL DEFAULT '',
     remark TEXT NOT NULL DEFAULT '',
+    tag TEXT NOT NULL DEFAULT '',
     snapshot TEXT NOT NULL DEFAULT '{}',
     derived TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
@@ -73,6 +74,9 @@ CREATE INDEX IF NOT EXISTS feedback_updated ON feedback(updated_at);
 CREATE INDEX IF NOT EXISTS feedback_session ON feedback(ai, session_id);
 """
 JSON_FIELDS = ("categories", "snapshot", "derived")
+#: 评论的分类标签默认值；用户可以改写成任意标签
+DEFAULT_TAG = "评论"
+TAG_LIMIT = 40
 ID_PATTERN = re.compile(r"[\w-]{1,80}")
 MID_PATTERN = re.compile(r"[\w-]{1,120}(#\d{1,4})?")
 
@@ -173,9 +177,13 @@ class Feedback:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.executescript(SCHEMA)
-            # 纯点评（不分好坏）后加的列，旧库补上
-            if "remark" not in {row[1] for row in db.execute("PRAGMA table_info(feedback)")}:
+            # 评论（不分好坏）和它的分类标签是后加的列，旧库补上
+            columns = {row[1] for row in db.execute("PRAGMA table_info(feedback)")}
+            if "remark" not in columns:
                 db.execute("ALTER TABLE feedback ADD COLUMN remark TEXT NOT NULL DEFAULT ''")
+            if "tag" not in columns:
+                db.execute("ALTER TABLE feedback ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE feedback SET tag = ? WHERE remark != ''", (DEFAULT_TAG,))
             now = time.time()
             db.executemany(
                 "INSERT OR IGNORE INTO feedback_categories (key, label, description, sort, created_at, updated_at)"
@@ -260,9 +268,9 @@ class Feedback:
 
     def save(self, ai: str, session_id: str, message_id: str, rating: str = "", categories: list[str] | None = None,
              comment: str = "", expected: str = "", derived: list[str] | None = None,
-             remark: str = "") -> dict[str, Any] | None:
-        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、点评、期望时删除，返回 None。
-        remark：纯点评，不分好坏的一段话（先只存原文，以后再定怎么归类）。"""
+             remark: str = "", tag: str | None = None) -> dict[str, Any] | None:
+        """新建或更新这条消息的反馈（幂等）；评价清空且没有类别、评论、期望时删除，返回 None。
+        remark：评论，不分好坏的一段话；tag：评论的分类标签，任意文字，不传沿用原来的，都没有就是「评论」。"""
         self._check_identity(ai, session_id, message_id)
         if rating not in RATINGS:
             raise LingnetError("评价只能是 up、down 或空")
@@ -272,6 +280,8 @@ class Feedback:
         keys = list(dict.fromkeys(categories or []))
         empty = not rating and not keys and not comment and not expected and not remark
         existing = self.get_for(ai, session_id, message_id)
+        tag = ((tag if tag is not None else (existing or {}).get("tag")) or "").strip()[:TAG_LIMIT]
+        tag = (tag or DEFAULT_TAG) if remark else ""
         if empty:
             if existing:
                 self.delete(existing["id"])
@@ -288,7 +298,7 @@ class Feedback:
             if unknown:
                 raise LingnetError(f"没有这些类别：{', '.join(unknown)}")
             values = {"rating": rating, "categories": json.dumps(keys, ensure_ascii=False), "comment": comment,
-                      "expected": expected, "remark": remark}
+                      "expected": expected, "remark": remark, "tag": tag}
             if derived is not None:
                 values["derived"] = json.dumps(list(dict.fromkeys(d.strip() for d in derived if d.strip())),
                                                ensure_ascii=False)
@@ -319,10 +329,16 @@ class Feedback:
             if not db.execute("DELETE FROM feedback WHERE id = ?", (feedback_id,)).rowcount:
                 raise LookupError("没有这条反馈")
 
+    def tags(self) -> list[str]:
+        """用过的评论标签，按使用次数从多到少；默认标签总在里面。"""
+        with self._connect() as db:
+            rows = db.execute("SELECT tag FROM feedback WHERE tag != '' GROUP BY tag ORDER BY COUNT(*) DESC, tag").fetchall()
+        return list(dict.fromkeys([*(row[0] for row in rows), DEFAULT_TAG]))
+
     def query(self, ai: str = "", session_id: str = "", category: str = "", rating: str = "", role: str = "",
-              q: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+              q: str = "", tag: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
         where, args = [], []
-        for column, value in (("ai", ai), ("session_id", session_id), ("rating", rating), ("role", role)):
+        for column, value in (("ai", ai), ("session_id", session_id), ("rating", rating), ("role", role), ("tag", tag)):
             if value:
                 where.append(f"{column} = ?")
                 args.append(value)
@@ -330,8 +346,8 @@ class Feedback:
             where.append("EXISTS (SELECT 1 FROM json_each(categories) WHERE value = ?)")
             args.append(category)
         if q:
-            where.append("(comment LIKE ? OR expected LIKE ? OR snapshot LIKE ?)")
-            args += [f"%{q}%"] * 3
+            where.append("(remark LIKE ? OR comment LIKE ? OR expected LIKE ? OR snapshot LIKE ?)")
+            args += [f"%{q}%"] * 4
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self._connect() as db:
             total = db.execute(f"SELECT COUNT(*) FROM feedback{clause}", args).fetchone()[0]

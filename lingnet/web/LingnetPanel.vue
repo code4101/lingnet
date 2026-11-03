@@ -32,7 +32,7 @@ const GROUPS = computed<{ key: Tab; label: string; hint: string }[][]>(() => [
   [
     { key: 'skills', label: '技能', hint: '本机 AI 装的 skill，可开关、查看、编辑' },
     { key: 'memory', label: '记忆', hint: '本机 AI 的记忆和常驻指令' },
-    { key: 'feedback', label: '反馈', hint: '对 AI 消息写的点评' },
+    { key: 'feedback', label: '反馈', hint: '对 AI 消息写的评论' },
   ],
   [
     { key: 'node', label: '设备设置', hint: '本机地址、令牌、AI，以及连上的其他设备' },

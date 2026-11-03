@@ -227,13 +227,13 @@ const meta = computed(() => {
 .assistant :deep(.x-md-renderer) { padding: 0 !important; }
 .assistant :deep(.x-md-core > :first-child) { margin-top: 0; }
 .assistant :deep(.x-md-core > :last-child) { margin-bottom: 0; }
-/* 悬停显示时间和点赞点踩：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在点评的一直显示。 */
+/* 悬停显示时间和点赞点踩：给发送的消息和一轮的最终回复留一行，平时透明；已评价、正在评论的一直显示。 */
 .foot { display: flex; align-items: flex-start; gap: 8px; min-height: 22px; margin-top: 2px; }
 .foot.end { flex-direction: row-reverse; }
 .meta { flex: none; font-size: 11px; line-height: 22px; color: #a8abb2; opacity: 0; transition: opacity .15s; }
 .foot > .feedback { min-width: 0; opacity: 0; transition: opacity .15s; }
 .foot > .feedback.end { flex: 0 1 auto; }
-/* 点开了点评框：鼠标移开也一直显示，不留一块透明的空位 */
+/* 点开了评论框：鼠标移开也一直显示，不留一块透明的空位 */
 .msg:hover .meta, .msg:hover .foot > .feedback, .foot > .feedback.rated, .foot > .feedback.open, .foot:has(> .feedback.open) > .meta { opacity: 1; }
 .result-line { align-self: center; font-size: 12px; color: #909399; }
 .result-line.error { color: #f56c6c; }

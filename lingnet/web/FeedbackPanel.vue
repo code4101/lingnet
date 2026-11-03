@@ -7,11 +7,13 @@ import { useCategories } from './chat/feedback'
 import FeedbackEditor from './chat/FeedbackEditor.vue'
 import { formatStamp } from './chat/time'
 
-/** 人工反馈：在消息下点赞点踩、补类别和点评的记录，按类别、评价、AI 检索，导出 JSONL；类别可改名、停用。 */
+/** 人工反馈：在消息下写的评论（带分类标签）和早先的点赞点踩、类别，按标签、评价、AI 检索，导出 JSONL；类别可改名、停用。 */
 const api = useApi()
 const { categories, reload: reloadCategories } = useCategories()
 
-const filters = ref<FeedbackFilters>({ rating: 'down' })
+const filters = ref<FeedbackFilters>({ rating: '' })
+/** 用过的评论标签，按次数排 */
+const tags = ref<string[]>([])
 const items = ref<FeedbackRecord[]>([])
 const total = ref(0), loading = ref(false)
 const expanded = ref(new Set<string>())
@@ -32,7 +34,10 @@ async function load(more = false) {
 }
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(filters, () => { clearTimeout(timer); timer = setTimeout(() => void load(), 250) }, { deep: true })
-onMounted(() => { void load(); void reloadCategories().catch(() => undefined) })
+onMounted(() => {
+  void load(); void reloadCategories().catch(() => undefined)
+  api.feedbackTags().then(list => { tags.value = list }).catch(() => undefined)
+})
 
 function toggle(id: string) {
   const next = new Set(expanded.value)
@@ -42,7 +47,7 @@ function toggle(id: string) {
 
 function edit(item: FeedbackRecord) {
   editing.value = item.id
-  draft.value = { rating: item.rating, categories: [...item.categories], comment: item.comment, expected: item.expected, remark: item.remark ?? '' }
+  draft.value = { rating: item.rating, categories: [...item.categories], comment: item.comment, expected: item.expected, remark: item.remark ?? '', tag: item.tag }
 }
 async function save(item: FeedbackRecord) {
   saving.value = true
@@ -103,7 +108,7 @@ async function archiveCategory(c: FeedbackCategory) {
 
     <section class="main">
       <div class="filters">
-        <el-select v-model="filters.rating" size="small" class="pick">
+        <el-select v-model="filters.rating" size="small" class="pick" placeholder="全部评价">
           <el-option value="down" label="点踩" /><el-option value="up" label="点赞" /><el-option value="" label="全部评价" />
         </el-select>
         <el-select v-model="filters.ai" size="small" class="pick" placeholder="全部 AI" clearable>
@@ -112,7 +117,10 @@ async function archiveCategory(c: FeedbackCategory) {
         <el-select v-model="filters.role" size="small" class="pick" placeholder="全部消息" clearable>
           <el-option value="assistant" label="AI 回答" /><el-option value="user" label="我的消息" />
         </el-select>
-        <el-input v-model="filters.q" size="small" class="search" placeholder="搜索点评、期望、原文" clearable />
+        <el-select v-model="filters.tag" size="small" class="pick" placeholder="全部标签" clearable>
+          <el-option v-for="t in tags" :key="t" :value="t" :label="t" />
+        </el-select>
+        <el-input v-model="filters.q" size="small" class="search" placeholder="搜索评论、期望、原文" clearable />
         <span class="total">{{ total }} 条</span>
         <el-button size="small" @click="exportAll">导出 JSONL</el-button>
       </div>
@@ -132,7 +140,7 @@ async function archiveCategory(c: FeedbackCategory) {
           <template v-else>
             <p v-if="item.comment" class="comment">{{ item.comment }}</p>
             <p v-if="item.expected" class="expected">应该：{{ item.expected }}</p>
-            <p v-if="item.remark" class="comment">点评：{{ item.remark }}</p>
+            <p v-if="item.remark" class="comment"><span class="rtag">{{ item.tag || '评论' }}</span>{{ item.remark }}</p>
           </template>
           <button class="evidence" :class="{ open: expanded.has(item.id) }" @click="toggle(item.id)">
             <span class="quote">{{ item.snapshot.prompt ? `问：${item.snapshot.prompt}` : item.snapshot.text }}</span>
@@ -172,6 +180,7 @@ async function archiveCategory(c: FeedbackCategory) {
 .card header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 .rating { font-size: 14px; }
 .tag { padding: 0 8px; border-radius: 10px; background: #fef0f0; color: #f56c6c; line-height: 20px; }
+.rtag { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 3px; background: #ecf5ff; color: #409eff; font-size: 11px; line-height: 16px; }
 .source { color: #909399; }
 .ops { margin-left: auto; }
 .comment, .expected { margin: 0; font-size: 13px; line-height: 1.6; color: #303133; white-space: pre-wrap; }

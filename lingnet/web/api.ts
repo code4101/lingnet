@@ -220,12 +220,14 @@ export interface FeedbackSnapshot {
 export interface FeedbackRecord {
   id: string; ai: FeedbackAi; session_id: string; message_id: string; role: 'assistant' | 'user'; rating: Rating
   categories: string[]; comment: string; expected: string; snapshot: FeedbackSnapshot; derived: string[]
-  /** 纯点评：不分好坏的一段话 */
+  /** 评论：不分好坏的一段话 */
   remark: string
+  /** 评论的分类标签，任意文字，默认「评论」 */
+  tag: string
   created_at: number; updated_at: number
 }
-export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string; remark: string }
-export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string }
+export interface FeedbackInput { rating: Rating; categories: string[]; comment: string; expected: string; remark: string; tag?: string }
+export interface FeedbackFilters { ai?: string; session_id?: string; category?: string; rating?: string; role?: string; q?: string; tag?: string }
 
 export function createApi(binding: LingnetHostBinding) {
   const { http } = binding
@@ -319,6 +321,8 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<SkillFile>(`${ADMIN}/skills/${id}/file`, { name, text, mtime })),
 
     feedbackCategories: () => data(http.get<FeedbackCategory[]>(`${ADMIN}/feedback/categories`)),
+    /** 用过的评论标签，按使用次数排 */
+    feedbackTags: () => data(http.get<string[]>(`${ADMIN}/feedback/tags`)),
     addFeedbackCategory: (label: string) => data(http.post<FeedbackCategory>(`${ADMIN}/feedback/categories`, { label })),
     updateFeedbackCategory: (key: string, changes: Partial<Pick<FeedbackCategory, 'label' | 'description' | 'archived'>>) =>
       data(http.put<FeedbackCategory>(`${ADMIN}/feedback/categories/${key}`, changes)),

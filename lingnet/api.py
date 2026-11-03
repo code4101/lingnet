@@ -138,8 +138,10 @@ class FeedbackSave(BaseModel):
     categories: list[str] = Field(default_factory=list, max_length=20)
     comment: str = ""
     expected: str = ""
-    #: 纯点评，不分好坏
+    #: 评论，不分好坏
     remark: str = Field(default="", max_length=20_000)
+    #: 评论的分类标签，任意文字；不传沿用原来的，都没有就是「评论」
+    tag: Optional[str] = Field(default=None, max_length=40)
     #: 派生出的规则 / 记忆 / skill 引用；不传表示不改。
     derived: Optional[list[str]] = None
 
@@ -686,7 +688,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def write_memory(item_id: str, payload: MemoryFile):
         return _call(memories.write, item_id, payload.text, payload.mtime)
 
-    # ---------- 人工反馈：消息的点赞 / 点踩、问题类别、点评与期望做法（只在本机管理接口，不对其他设备开放） ----------
+    # ---------- 人工反馈：消息的点赞 / 点踩、问题类别、评论与期望做法（只在本机管理接口，不对其他设备开放） ----------
 
     feedback = node.feedback
 
@@ -703,8 +705,14 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         return _call(feedback.update_category, key, payload.label, payload.description, payload.archived)
 
     def feedback_filters(ai: str = "", session_id: str = "", category: str = "", rating: str = "", role: str = "",
-                         q: str = "") -> dict[str, str]:
-        return {"ai": ai, "session_id": session_id, "category": category, "rating": rating, "role": role, "q": q}
+                         q: str = "", tag: str = "") -> dict[str, str]:
+        return {"ai": ai, "session_id": session_id, "category": category, "rating": rating, "role": role, "q": q,
+                "tag": tag}
+
+    @router.get("/feedback/tags")
+    def feedback_tags():
+        """用过的评论标签（按次数排），输入标签时给候选。"""
+        return feedback.tags()
 
     @router.get("/feedback")
     def list_feedback(filters: dict = Depends(feedback_filters), limit: int = Query(100, ge=1, le=500),
@@ -721,7 +729,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def save_feedback(payload: FeedbackSave):
         return {"item": _call(feedback.save, payload.ai, payload.session_id, payload.message_id, payload.rating,
                               payload.categories, payload.comment, payload.expected, payload.derived,
-                              payload.remark)}
+                              payload.remark, payload.tag)}
 
     @router.get("/feedback/{feedback_id}")
     def get_feedback(feedback_id: str):
