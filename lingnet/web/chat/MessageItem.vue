@@ -21,7 +21,7 @@ const feedback = useFeedback()
 const mid = computed(() => feedback && (props.item.kind === 'user' || props.item.kind === 'text') ? props.item.mid : undefined)
 
 /** 提问的文字、图片和文件是一条消息：文中 [Image #n] 悬停预览、点一下打开大图（可缩放、下载）；
- *  正文里没有标签对应的图片才在下面显示缩略图，不重复列出。
+ *  正文里没有标签对应的图片才显示缩略图，不重复列出；缩略图和文件卡片排在气泡上方（同 Codex）。
  *  文件显示成卡片，浏览器能直接看的（图片、PDF、文本）点开在新标签预览，其余点开即下载；右侧按钮总是下载原件。 */
 const user = computed(() => {
   const item = props.item
@@ -93,9 +93,24 @@ const meta = computed(() => {
 
 <template>
   <div v-if="user" class="msg user-msg">
-    <Bubble placement="end" shape="corner" max-width="80%" class="user-bubble">
+    <div v-if="looseImages.length || user.files.length" class="attachments">
+      <div v-if="looseImages.length" class="thumbs">
+        <img v-for="{ src, i } in looseImages" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
+      </div>
+      <div v-if="user.files.length" class="files">
+        <div v-for="file in user.files" :key="file.path" class="file-card">
+          <button type="button" class="file-open" :title="previewType(file.name) !== undefined ? '预览' : '下载'" @click="openFile(file)">
+            <span class="file-icon">📄</span>
+            <span class="file-name">{{ file.name }}</span>
+            <span class="file-size">{{ formatSize(file.size) }}</span>
+          </button>
+          <button type="button" class="file-save" title="下载" @click="openFile(file, true)">⤓</button>
+        </div>
+      </div>
+    </div>
+    <Bubble v-if="user.text" placement="end" shape="corner" max-width="80%" class="user-bubble">
       <template #content>
-        <div v-if="user.text" class="user-text">
+        <div class="user-text">
           <template v-for="(piece, n) in pieces" :key="n">
             <el-popover
               v-if="'image' in piece" :disabled="!canHover"
@@ -109,19 +124,6 @@ const meta = computed(() => {
             </el-popover>
             <template v-else>{{ piece.text }}</template>
           </template>
-        </div>
-        <div v-if="looseImages.length" class="thumbs">
-          <img v-for="{ src, i } in looseImages" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
-        </div>
-        <div v-if="user.files.length" class="files">
-          <div v-for="file in user.files" :key="file.path" class="file-card">
-            <button type="button" class="file-open" :title="previewType(file.name) !== undefined ? '预览' : '下载'" @click="openFile(file)">
-              <span class="file-icon">📄</span>
-              <span class="file-name">{{ file.name }}</span>
-              <span class="file-size">{{ formatSize(file.size) }}</span>
-            </button>
-            <button type="button" class="file-save" title="下载" @click="openFile(file, true)">⤓</button>
-          </div>
         </div>
       </template>
     </Bubble>
@@ -160,11 +162,10 @@ const meta = computed(() => {
 }
 .image-tag:hover { background: rgba(64, 158, 255, .2); }
 .peek { display: block; max-width: min(480px, 70vw); max-height: 360px; border-radius: 3px; }
-.thumbs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.user-text + .thumbs, .user-text + .files, .thumbs + .files { margin-top: 8px; }
-.thumb { display: block; max-width: min(240px, 100%); max-height: 160px; border-radius: 6px; cursor: zoom-in; background: #fff; }
-.files { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.file-card { display: flex; align-items: stretch; max-width: 100%; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; overflow: hidden; }
+.attachments { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-bottom: 4px; }
+.thumbs, .files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 80%; }
+.thumb { display: block; width: 64px; height: 64px; object-fit: cover; border: 1px solid #ebeef5; border-radius: 8px; cursor: zoom-in; background: #fff; }
+.file-card { display: flex; align-items: stretch; max-width: 240px; border: 1px solid #ebeef5; border-radius: 8px; background: #fff; overflow: hidden; font-size: 13px; }
 .file-card button { border: 0; background: transparent; font: inherit; color: #303133; cursor: pointer; }
 .file-card button:hover { background: #f0f5ff; color: #409eff; }
 .file-open { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 8px; }

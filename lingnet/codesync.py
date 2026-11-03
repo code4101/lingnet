@@ -72,12 +72,23 @@ class CodeSync:
     def available(self) -> bool:
         return (self.repo / ".git").exists()
 
+    def remote(self, *args: str) -> subprocess.CompletedProcess:
+        """访问 GitHub（fetch / push）：直连不通就改走系统代理再试（mf 直连 GitHub 时好时坏）。"""
+        proc = None
+        for proxy in ["", *system_proxies()]:
+            config = ["-c", f"http.proxy={proxy}"] if proxy else []
+            try:
+                proc = self.platform.run([self.exe("git"), *config, *args], cwd=self.repo, timeout=NETWORK_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                proc = subprocess.CompletedProcess(args, 1, "", f"连接 GitHub 超时（{NETWORK_TIMEOUT} 秒）")
+                continue
+            if proc.returncode == 0 or "rejected" in proc.stderr + proc.stdout:
+                return proc
+        return proc
+
     def fetch(self) -> None:
-        try:
-            self.git("fetch", "--quiet", "origin", BRANCH, timeout=NETWORK_TIMEOUT)
-            self.fetch_error = ""
-        except (SyncError, subprocess.TimeoutExpired) as exc:
-            self.fetch_error = f"连不上 GitHub：{exc}"[:300]
+        proc = self.remote("fetch", "--quiet", "origin", BRANCH)
+        self.fetch_error = "" if proc.returncode == 0 else f"连不上 GitHub：{(proc.stderr or proc.stdout).strip()}"[:300]
         self.fetched_at = time.time()
 
     def counts(self) -> dict[str, Any]:
@@ -144,8 +155,9 @@ class CodeSync:
             notes.append("提交了本机改动")
         for attempt in range(3):  # 推送时 GitHub 又有了新提交就再合一次
             self.step = "拉取 GitHub"
-            self.git("fetch", "--quiet", "origin", BRANCH, timeout=NETWORK_TIMEOUT)
-            self.fetched_at, self.fetch_error = time.time(), ""
+            self.fetch()
+            if self.fetch_error:
+                raise SyncError(self.fetch_error)
             counts = self.counts()
             if counts["behind"]:
                 notes.append(f"合入 GitHub 的 {counts['behind']} 个提交")
@@ -153,8 +165,7 @@ class CodeSync:
             if not self.counts()["ahead"]:
                 break
             self.step = "推送到 GitHub"
-            proc = self.platform.run([self.exe("git"), "push", "--quiet", "origin", f"HEAD:{BRANCH}"], cwd=self.repo,
-                                     timeout=NETWORK_TIMEOUT)
+            proc = self.remote("push", "--quiet", "origin", f"HEAD:{BRANCH}")
             if proc.returncode == 0:
                 notes.append("推送到 GitHub")
                 break
@@ -211,6 +222,13 @@ class CodeSync:
             raise SyncError("本机没有 Claude Code，无法自动解决冲突")
         result = runtime.run(RunRequest(prompt=prompt, system_prompt="", cwd=self.repo, idle_timeout=600))
         return result.text.strip()[:500]
+
+
+def system_proxies() -> list[str]:
+    """系统代理（Windows 注册表 / macOS 网络设置 / 环境变量），去重保序。"""
+    import urllib.request
+    found = urllib.request.getproxies()
+    return list(dict.fromkeys(p for p in (found.get("https"), found.get("http")) if p))
 
 
 def run_when_idle(platform: Platform, command: str, busy: Callable[[], bool], *, poll: float = 5) -> None:
