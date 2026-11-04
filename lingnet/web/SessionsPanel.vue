@@ -541,7 +541,7 @@ onBeforeUnmount(() => {
           <!-- 右键网页组标题：新建、重命名、删除分组 -->
           <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!isWeb(g.key)" @command="(c: string) => headAction(c, g.key)">
           <div
-            class="group-head" :class="{ drop: dragHead === g.key }" @click="toggle(g.key)"
+            class="group-head" :class="{ drop: dragHead === g.key, 'has-current': !g.expanded && (current ? g.items.includes(current) : g.key === 'history' && !!selected.id) }" @click="toggle(g.key)"
             @dblclick="g.key.startsWith('f:') && folderOf(g.key) && startFolderRename(folderOf(g.key)!)"
             @dragover="onHeadDragOver($event, g.key)" @dragleave="dragHead = ''" @drop.prevent="onHeadDrop(g.key)"
           >
@@ -729,6 +729,8 @@ onBeforeUnmount(() => {
 .row { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }
+/* 选中的会话在折叠的组里：组标题标成选中色，知道它在哪 */
+.group-head.has-current { background: #e8f1fd; }
 .row.drop, .group-head.drop { outline: 1px dashed #c0c4cc; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
