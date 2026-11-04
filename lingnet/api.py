@@ -122,24 +122,27 @@ class Message(BaseModel):
     model: Optional[str] = None
 
 
-class OutboxPicture(BaseModel):
-    tag: str = Field(max_length=32)
-    path: str = Field(max_length=4096)
-    name: str = Field(default="", max_length=512)
-
-
 class OutboxAdd(BaseModel):
     #: 页面生成的编号：网络出错重发同一条不会重复入库
     id: Optional[str] = Field(default=None, min_length=8, max_length=64)
-    text: str = Field(min_length=1, max_length=200_000)
-    pictures: list[OutboxPicture] = Field(default_factory=list)
-    #: 引导：不排队，立刻插进 CC 正在跑的这一轮
+    #: terminal：往终端里的 CC 打字；chat：灵网开一轮本机对话
+    channel: Literal["terminal", "chat"]
+    text: str = Field(default="", max_length=200_000)
+    #: 附件（上传目录里的文件）；终端里的图片带 tag（正文里的 [Image #n]）
+    attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    #: 本机对话这一轮的设置：permission_mode、model、effort、cwd、resource
+    options: dict[str, str] = Field(default_factory=dict)
+    #: 引导：不排队，立刻并入正在跑的这一轮（不能追加的 AI 先打断这一轮再发）
     steer: bool = False
 
 
 class OutboxEdit(BaseModel):
     text: Optional[str] = Field(default=None, max_length=200_000)
     steer: Optional[bool] = None
+
+
+class OutboxPause(BaseModel):
+    paused: bool
 
 
 class TerminalInput(BaseModel):
@@ -319,6 +322,10 @@ class ComboTry(BaseModel):
     model: str
     harness: str = ""
     resource: str = ""
+
+
+def _raise(exc: BaseException):
+    raise exc
 
 
 def _call(fn, *args, **kwargs):
@@ -1042,33 +1049,59 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         _call(terminals.send, session_id, payload.parts or ([{"text": payload.text}] if payload.text else []), payload.submit, payload.request_id)
         return {"ok": True}
 
-    # 终端组发件箱：消息先入库，后台一条一条派发（见 outbox.py）
-    outbox = node.outbox
-
-    @router.get("/terminals/{session_id}/outbox")
-    def outbox_list(session_id: str):
-        return outbox.list(session_id)
-
-    @router.post("/terminals/{session_id}/outbox")
-    def outbox_add(session_id: str, payload: OutboxAdd):
-        return _call(outbox.add, session_id, payload.text, [p.model_dump() for p in payload.pictures], payload.steer, payload.id)
-
-    @router.put("/terminals/{session_id}/outbox/{item_id}")
-    def outbox_edit(session_id: str, item_id: str, payload: OutboxEdit):
-        return _call(outbox.edit, session_id, item_id, payload.text, payload.steer)
-
-    @router.post("/terminals/{session_id}/outbox/{item_id}/resend")
-    def outbox_resend(session_id: str, item_id: str):
-        return _call(outbox.resend, session_id, item_id)
-
-    @router.delete("/terminals/{session_id}/outbox/{item_id}")
-    def outbox_remove(session_id: str, item_id: str):
-        _call(outbox.remove, session_id, item_id)
-        return {"ok": True}
-
     @router.post("/terminals/{session_id}/key")
     def terminal_key(session_id: str, payload: TerminalKey):
         _call(terminals.key, session_id, payload.key)
+        return {"ok": True}
+
+    # ---------- 发件箱：所有会话（终端里的、网页上的，不分 AI）发消息都先入库，后台一条一条派发（见 outbox.py） ----------
+
+    outbox = node.outbox
+
+    @router.on_event("startup")
+    async def start_outbox():
+        outbox.start()
+
+    @router.get("/outbox/{ai}/{session_id}")
+    async def outbox_view(ai: str, session_id: str):
+        outbox.start()
+        return await run_in_threadpool(outbox.view, ai, session_id)
+
+    @router.post("/outbox/{ai}/{session_id}")
+    async def outbox_add(ai: str, session_id: str, payload: OutboxAdd):
+        """入库后立刻派发一次：开起了新的一轮就把它带回去（run），页面直接接上；没开起来的留在队列里。"""
+        outbox.start()
+        try:
+            item = await run_in_threadpool(outbox.add, ai, session_id, payload.channel, payload.text, payload.attachments,
+                                           payload.options, payload.steer, payload.id)
+        except ChatError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        except (LookupError, LingnetError) as exc:
+            _call(_raise, exc)
+        run = await outbox.dispatch(ai, session_id)
+        return {"item": item, "run": run.summary() if run else None}
+
+    @router.put("/outbox/{ai}/{session_id}/paused")
+    async def outbox_pause(ai: str, session_id: str, payload: OutboxPause):
+        await run_in_threadpool(outbox.pause, ai, session_id, payload.paused)
+        run = None if payload.paused else await outbox.dispatch(ai, session_id)
+        return {"paused": payload.paused, "run": run.summary() if run else None}
+
+    @router.put("/outbox/{ai}/{session_id}/{item_id}")
+    async def outbox_edit(ai: str, session_id: str, item_id: str, payload: OutboxEdit):
+        item = await run_in_threadpool(_call, outbox.edit, ai, session_id, item_id, payload.text, payload.steer)
+        run = await outbox.dispatch(ai, session_id)
+        return {"item": item, "run": run.summary() if run else None}
+
+    @router.post("/outbox/{ai}/{session_id}/{item_id}/resend")
+    async def outbox_resend(ai: str, session_id: str, item_id: str):
+        item = await run_in_threadpool(_call, outbox.resend, ai, session_id, item_id)
+        run = await outbox.dispatch(ai, session_id)
+        return {"item": item, "run": run.summary() if run else None}
+
+    @router.delete("/outbox/{ai}/{session_id}/{item_id}")
+    def outbox_remove(ai: str, session_id: str, item_id: str):
+        _call(outbox.remove, ai, session_id, item_id)
         return {"ok": True}
 
     @router.get("/chat")
@@ -1216,7 +1249,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.post("/chat/{ai}/runs/{run_id}/interrupt")
     async def chat_interrupt(ai: str, run_id: str):
-        await get_run(ai, run_id).interrupt()
+        """手动停止：这个会话排着的消息暂停，点「继续」才往下发。"""
+        run = get_run(ai, run_id)
+        if run.session_id:
+            await run_in_threadpool(outbox.pause, ai, run.session_id, True)
+        await run.interrupt()
         return {"ok": True}
 
     @router.post("/chat/{ai}/runs/{run_id}/permissions/{request_id}")

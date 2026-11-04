@@ -1,19 +1,27 @@
-"""终端组发件箱：网页发给终端里 CC 的消息先落进灵网库，由后台一条一条派发。
+"""发件箱：灵网统一的消息排队与派发，不分 AI（Claude Code、Codex……）、不分会话在终端里还是网页上。
 
-- 排队的消息一次只发一条：CC 空闲才发，发出后在会话记录里对上、CC 又回到空闲，才发下一条，每条各成一轮。
-- 「引导」：这一条不等，立刻输入进去，由 CC 插进正在跑的这一轮。
-- CC 在等确认（选项框）时一律不发，免得文字落进选项框。
-- 灵网重启、页面刷新都不丢；CC 进程退出时已发未确认的退回排队，会话回到终端（--resume）后重发；
-  同一进程里 /clear 换了会话 id，按 pid 跟到新会话。
-- 输入过程中出错、不知道进没进终端的标「不确定」，不自动重发，由人看过终端后决定。
+页面上回车后消息先落进灵网库，由后台一条一条派发：
+- 排队的一次只发一条：会话空闲才发，每条各成一轮，这一轮跑完再发下一条。
+- 「引导」：这一条不等。能执行中追加的（Claude Code）立刻并入正在跑的这一轮；不能的（Codex）先打断这一轮，
+  停下后第一个发它（不暂停队列）。
+- 手动停止过的会话队列暂停，点「继续」才往下发；发送失败的也暂停在原位，改完或点重发再继续。
+- 灵网重启、页面刷新都不丢；派发只看库里的记录，页面只是显示和编辑它。
+
+送达方式（channel）：
+- terminal：往终端里的 CC 打字。会话记录里对上了才算送达；CC 进程退出时已发未确认的退回排队，
+  会话回到终端（--resume）后重发；同一进程里 /clear 换了会话 id，按 pid 跟到新会话；CC 在等确认（选项框）时不发。
+- chat：灵网自己开一轮本机对话（start_run），开起来即送达，页面接上这一轮的事件流。
+输入过程中出错、不知道进没进终端的标「不确定」，不自动重发，由人看过终端后决定。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import threading
 import time
+import uuid
 from typing import Any
 
 from lingnet.errors import LingnetError, NotDelivered, Uncertain
@@ -22,21 +30,23 @@ from lingnet.terminals import Terminals
 
 log = logging.getLogger(__name__)
 
-#: 后台检查间隔（有新消息会立刻唤醒）
+CHANNELS = ("terminal", "chat")
+#: 后台检查间隔（有新消息、会话停下会立刻唤醒）
 TICK = 1.0
-#: 投递失败（肯定没进终端）后隔这么久自动重试
+#: 终端投递失败（肯定没进终端）后隔这么久自动重试
 RETRY_AFTER = 5.0
 #: 发出后 CC 状态一直没变、会话记录也没出现：判为不确定，不再挡后面的消息
 CONFIRM_TIMEOUT = 60.0
-#: 发出后会话记录里没对上，但 CC 已经跑完一轮回到空闲：这么久后也算送达（如 CC 把它当命令执行了）
+#: 发出后会话记录里没对上，但 CC 已经跑完一轮回到空闲：这么久后也算送达（如被当成命令执行了）
 SETTLE_AFTER = 15.0
 EDITABLE = ("pending", "failed", "uncertain")
+OPTION_KEYS = ("permission_mode", "model", "effort", "cwd", "resource")
 _IMAGE_TAG = re.compile(r"\[Image #\d+\]")
 
 
-def to_parts(text: str, pictures: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """正文按 [Image #n] 拆成依次粘贴的段：文字，以及标签对应的图片路径（CC 会换成自己的图片标签）。"""
-    by_tag = {picture["tag"]: picture["path"] for picture in pictures if picture.get("tag") and picture.get("path")}
+def to_parts(text: str, attachments: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """终端里依次粘贴的段：正文按 [Image #n] 拆开，标签处粘贴对应图片的路径（CC 会换成自己的图片标签）。"""
+    by_tag = {item["tag"]: item["path"] for item in attachments if item.get("tag") and item.get("path")}
     parts: list[dict[str, str]] = []
     for piece in re.split(r"(\[Image #\d+\])", text):
         if piece in by_tag:
@@ -50,120 +60,199 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", "", _IMAGE_TAG.sub("", text))
 
 
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
 class Outbox:
-    def __init__(self, store: Store, terminals: Terminals):
+    def __init__(self, store: Store, terminals: Terminals, chats: dict[str, Any] | None = None):
         self.store = store
         self.terminals = terminals
-        self._wake = threading.Event()
-        self._lock = threading.Lock()
-        self._thread: threading.Thread | None = None
-        #: 会话 → 最近一次派发排队消息的时间；CC 状态在这之后更新成空闲，才算这一条处理完
+        #: 本机对话后端（ai → ChatBackend），节点建好对话后端后再填进来
+        self.chats: dict[str, Any] = chats if chats is not None else {}
+        self._lock = threading.RLock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._wake: asyncio.Event | None = None
+        self._task: asyncio.Task | None = None
+        #: 后台循环和页面触发的即时派发不能同时跑（否则同一条可能开两轮）
+        self._dispatching: asyncio.Lock | None = None
+        #: 终端会话 → 最近一次派发排队消息的时间；CC 状态在这之后更新成空闲，才算这一条处理完
         self._last_sent: dict[str, float] = {}
+        #: 为了「引导」而打断的那一轮（Codex）：它停下不算手动停止，不暂停队列
+        self.forced_runs: set[str] = set()
 
     # ---------- 页面操作 ----------
 
-    def list(self, session_id: str) -> list[dict[str, Any]]:
-        return [self._public(row) for row in self.store.list_outbox(session_id)]
+    def view(self, ai: str, session_id: str) -> dict[str, Any]:
+        return {"items": [self._public(row) for row in self.store.list_outbox(ai, session_id)],
+                "paused": self.store.outbox_paused(ai, session_id)}
 
-    def add(self, session_id: str, text: str, pictures: list[dict[str, Any]], steer: bool = False,
-            client_id: str | None = None) -> dict[str, Any]:
+    def add(self, ai: str, session_id: str, channel: str, text: str, attachments: list[dict[str, Any]],
+            options: dict[str, Any] | None = None, steer: bool = False, client_id: str | None = None) -> dict[str, Any]:
         text = text.strip()
-        if not text:
+        if channel not in CHANNELS:
+            raise LingnetError(f"未知的送达方式：{channel}")
+        if not text and not attachments:
             raise LingnetError("消息是空的")
         if client_id and (row := self.store.get_outbox(client_id)):
             return self._public(row)  # 页面重发同一条：不重复入库
-        pid = next((item["pid"] for item in self.terminals.list() if item["session_id"] == session_id), 0)
-        fields: dict[str, Any] = {"session_id": session_id, "pid": pid, "text": text, "pictures": pictures, "steer": int(steer)}
+        if channel == "chat":
+            if ai not in self.chats:
+                raise LingnetError(f"本机没有 {ai}")
+            attachments = self.chats[ai].check_attachments(attachments)
+        pid = 0
+        if channel == "terminal":
+            pid = next((item["pid"] for item in self.terminals.list() if item["session_id"] == session_id), 0)
+        fields: dict[str, Any] = {"ai": ai, "session_id": session_id, "channel": channel, "pid": pid, "text": text,
+                                  "attachments": attachments, "steer": steer,
+                                  "options": {k: v for k, v in (options or {}).items() if k in OPTION_KEYS and v}}
         if client_id:
             fields["id"] = client_id
         row = self.store.add_outbox(**fields)
-        self._wake.set()
+        self.wake()
         return self._public(row)
 
-    def edit(self, session_id: str, item_id: str, text: str | None = None, steer: bool | None = None) -> dict[str, Any]:
+    def edit(self, ai: str, session_id: str, item_id: str, text: str | None = None, steer: bool | None = None) -> dict[str, Any]:
         with self._lock:
-            row = self._row(session_id, item_id)
+            row = self._row(ai, session_id, item_id)
             if row["state"] not in EDITABLE:
                 raise LingnetError("这条已经发出去了，不能再改")
             fields: dict[str, Any] = {}
             if text is not None and text.strip() and text.strip() != row["text"]:
-                # 改了正文就是另一条提交，换新的请求编号；去掉正文里已删掉的图片
-                fields |= {"text": text.strip(), "request_id": _new_id(), "state": "pending", "error": "",
-                           "pictures": [p for p in row["pictures"] if p.get("tag") in text]}
+                # 改了正文就是另一条提交，换新的请求编号；终端里正文已删掉的图片标签不再粘贴
+                keep = [a for a in row["attachments"] if row["channel"] != "terminal" or a.get("tag") in text]
+                fields |= {"text": text.strip(), "attachments": keep, "request_id": _new_id(), "state": "pending", "error": ""}
             if steer is not None:
-                fields["steer"] = int(steer)
+                fields["steer"] = steer
                 if row["state"] == "failed":
                     fields |= {"state": "pending", "error": ""}
             if fields:
                 self.store.update_outbox(item_id, **fields)
-        self._wake.set()
-        return self._public(self._row(session_id, item_id))
+            if steer:
+                self.store.pause_outbox(ai, session_id, False)
+        self.wake()
+        return self._public(self._row(ai, session_id, item_id))
 
-    def resend(self, session_id: str, item_id: str) -> dict[str, Any]:
-        """「不确定」的那条：人看过终端确定没发出去，换新编号重新排队。"""
+    def resend(self, ai: str, session_id: str, item_id: str) -> dict[str, Any]:
+        """未能发送 / 不确定的那条：重新排队（不确定的要人先确认没发出去），换新编号。"""
         with self._lock:
-            row = self._row(session_id, item_id)
+            row = self._row(ai, session_id, item_id)
             if row["state"] not in ("uncertain", "failed"):
                 raise LingnetError("这条不需要重发")
             self.store.update_outbox(item_id, state="pending", request_id=_new_id(), error="")
-        self._wake.set()
-        return self._public(self._row(session_id, item_id))
+            self.store.pause_outbox(ai, session_id, False)
+        self.wake()
+        return self._public(self._row(ai, session_id, item_id))
 
-    def remove(self, session_id: str, item_id: str) -> None:
+    def remove(self, ai: str, session_id: str, item_id: str) -> None:
         with self._lock:
-            self._row(session_id, item_id)
+            self._row(ai, session_id, item_id)
             self.store.remove_outbox(item_id)
 
-    def _row(self, session_id: str, item_id: str) -> dict[str, Any]:
+    def pause(self, ai: str, session_id: str, paused: bool) -> None:
+        """手动停止时暂停（有排队的才暂停）；「继续」时恢复。"""
+        if paused and not any(row["state"] in EDITABLE for row in self.store.list_outbox(ai, session_id)):
+            return
+        self.store.pause_outbox(ai, session_id, paused)
+        self.wake()
+
+    def _row(self, ai: str, session_id: str, item_id: str) -> dict[str, Any]:
         row = self.store.get_outbox(item_id)
-        if row is None or row["session_id"] != session_id:
+        if row is None or row["ai"] != ai or row["session_id"] != session_id:
             raise LookupError("这条消息不存在")
         return row
 
     @staticmethod
     def _public(row: dict[str, Any]) -> dict[str, Any]:
-        keys = ("id", "session_id", "text", "pictures", "steer", "state", "error", "created_at", "sent_at")
+        keys = ("id", "ai", "session_id", "channel", "text", "attachments", "steer", "state", "error", "created_at", "sent_at")
         return {key: row[key] for key in keys}
 
     # ---------- 后台派发 ----------
 
+    def wake(self) -> None:
+        if self._loop and self._wake:
+            self._loop.call_soon_threadsafe(self._wake.set)
+
     def start(self) -> None:
-        """宿主启动时调用：上次输入到一半的标不确定，然后后台循环派发。"""
+        """在宿主的事件循环里调用（应用启动时）：上次输入到一半的标不确定，然后开始派发。"""
+        if self._task is not None:
+            return
         for row in self.store.list_outbox():
             if row["state"] == "sending":
                 self.store.update_outbox(row["id"], state="uncertain", error="灵网重启时这条正在输入，不确定进没进终端")
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, name="lingnet-outbox", daemon=True)
-            self._thread.start()
+        self._loop = asyncio.get_running_loop()
+        self._wake = asyncio.Event()
+        self._dispatching = asyncio.Lock()
+        self._task = asyncio.create_task(self._run())
 
-    def _loop(self) -> None:
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            self._task = None
+
+    async def _run(self) -> None:
+        assert self._wake is not None
         while True:
-            self._wake.wait(TICK)
+            try:
+                await asyncio.wait_for(self._wake.wait(), TICK)
+            except asyncio.TimeoutError:
+                pass
             self._wake.clear()
             try:
-                self.tick()
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
             except Exception:  # noqa: BLE001  一次出错不能让发件箱停摆
                 log.exception("发件箱派发出错")
 
-    def tick(self) -> None:
-        rows = self.store.list_outbox()
+    async def dispatch(self, ai: str, session_id: str) -> Any:
+        """页面刚加了一条：立刻派发这个会话（不等下一次循环）；开起了新的一轮本机对话就返回它，页面直接接上。"""
+        rows = self.store.list_outbox(ai, session_id)
         if not rows:
-            return
+            return None
+        async with self._guard():
+            if rows[0]["channel"] == "terminal":
+                await asyncio.to_thread(self._terminal_tick, {("terminal", ai, session_id): rows})
+                return None
+            return await self._chat_session(ai, session_id, rows)
+
+    def _guard(self) -> asyncio.Lock:
+        if self._dispatching is None:
+            self._dispatching = asyncio.Lock()
+        return self._dispatching
+
+    async def tick(self) -> None:
+        async with self._guard():
+            await self._tick()
+
+    async def _tick(self) -> None:
+        rows = self.store.list_outbox()
+        groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for row in rows:
+            groups.setdefault((row["channel"], row["ai"], row["session_id"]), []).append(row)
+        terminal = {key: items for key, items in groups.items() if key[0] == "terminal"}
+        if terminal:
+            await asyncio.to_thread(self._terminal_tick, terminal)
+        for (channel, ai, sid), items in groups.items():
+            if channel == "chat":
+                await self._chat_session(ai, sid, items)
+
+    # ---------- 终端 ----------
+
+    def _terminal_tick(self, groups: dict[tuple[str, str, str], list[dict[str, Any]]]) -> None:
         live = {item["session_id"]: item for item in self.terminals.list()}
         by_pid = {item["pid"]: item for item in live.values()}
-        sessions: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            sid = row["session_id"]
+        for (_, ai, sid), rows in groups.items():
             # 同一进程里 /clear 换了会话 id：跟到新会话
-            if sid not in live and (moved := by_pid.get(row["pid"])) and moved["session_id"] != sid:
-                self.store.move_outbox(sid, moved["session_id"])
-                row["session_id"] = sid = moved["session_id"]
-            sessions.setdefault(sid, []).append(row)
-        for sid, items in sessions.items():
+            pid = next((row["pid"] for row in rows if row["pid"]), 0)
+            if sid not in live and (moved := by_pid.get(pid)) and moved["session_id"] != sid:
+                self.store.move_outbox(ai, sid, moved["session_id"])
+                sid = moved["session_id"]
+                rows = self.store.list_outbox(ai, sid)
             with self._lock:
-                self._session(sid, items, live.get(sid))
+                self._terminal_session(ai, sid, rows, live.get(sid))
 
-    def _session(self, sid: str, rows: list[dict[str, Any]], item: dict[str, Any] | None) -> None:
+    def _terminal_session(self, ai: str, sid: str, rows: list[dict[str, Any]], item: dict[str, Any] | None) -> None:
         now = time.time()
         status = (item or {}).get("status") or ""
         status_at = float((item or {}).get("updated_at") or 0) / 1000
@@ -184,17 +273,19 @@ class Outbox:
                 blocking = True
         if item is None or not item.get("control") or status == "waiting":
             return
-        waiting = [row for row in rows if row["state"] in ("pending", "failed")
-                   and (row["state"] == "pending" or now - row["updated_at"] > RETRY_AFTER)]
+        ready = [row for row in rows if row["state"] == "pending"
+                 or (row["state"] == "failed" and now - row["updated_at"] > RETRY_AFTER)]
         # 引导的先发，不管 CC 忙不忙
-        for row in [row for row in waiting if row["steer"]]:
-            self._deliver(sid, row)
-        last = self._last_sent.get(sid, 0)
-        # 刚发的那条 CC 还没把状态改成忙：等它跑完再发下一条（状态一直不变的斜杠命令等一会儿也放行）
-        if blocking or status != "idle" or (status_at < last and now - last < SETTLE_AFTER):
+        for row in [row for row in ready if row["steer"]]:
+            self._deliver_terminal(sid, row)
+        if blocking or status != "idle" or self.store.outbox_paused(ai, sid):
             return
-        queued = next((row for row in waiting if not row["steer"]), None)
-        if queued and self._deliver(sid, queued):
+        # 刚发的那条 CC 还没把状态改成忙：等它跑完再发下一条（状态一直不变的斜杠命令等一会儿也放行）
+        last = self._last_sent.get(sid, 0)
+        if status_at < last and now - last < SETTLE_AFTER:
+            return
+        queued = next((row for row in ready if not row["steer"]), None)
+        if queued and self._deliver_terminal(sid, queued):
             self._last_sent[sid] = time.time()
 
     def _confirmed(self, sid: str, row: dict[str, Any]) -> bool:
@@ -206,14 +297,14 @@ class Outbox:
         head = plain(row["text"])[:40]
         return any(entry.get("kind") == "user" and head in plain(entry.get("text") or "") for entry in found)
 
-    def _deliver(self, sid: str, row: dict[str, Any]) -> bool:
+    def _deliver_terminal(self, sid: str, row: dict[str, Any]) -> bool:
         try:
             offset = self.terminals.transcript(sid).stat().st_size
         except (LookupError, OSError):
             offset = 0
         self.store.update_outbox(row["id"], state="sending", record_offset=offset, error="")
         try:
-            self.terminals.send(sid, to_parts(row["text"], row["pictures"]), True, row["request_id"])
+            self.terminals.send(sid, to_parts(row["text"], row["attachments"]), True, row["request_id"])
         except Uncertain as exc:
             self.store.update_outbox(row["id"], state="uncertain", error=str(exc))
             return False
@@ -226,7 +317,52 @@ class Outbox:
         self.store.update_outbox(row["id"], state="sent", sent_at=time.time())
         return True
 
+    # ---------- 本机对话 ----------
 
-def _new_id() -> str:
-    import uuid
-    return uuid.uuid4().hex
+    async def _chat_session(self, ai: str, sid: str, rows: list[dict[str, Any]]) -> Any:
+        """返回这次开起的一轮（没开新的一轮为 None）。"""
+        chat = self.chats.get(ai)
+        if chat is None:
+            return None
+        runs = [run for run in chat.runs.values() if run.session_id == sid and not run.done]
+        busy = next((run for run in runs if run.busy), None)
+        pending = sorted([row for row in rows if row["state"] == "pending"], key=lambda row: not row["steer"])
+        if busy:
+            for row in [row for row in pending if row["steer"]]:
+                if busy.steerable:
+                    await self._steer(chat, busy, row)
+                elif busy.id not in self.forced_runs:
+                    # 不能执行中追加（Codex）：打断这一轮，停下后第一个发这条，不暂停队列
+                    self.forced_runs.add(busy.id)
+                    await busy.interrupt()
+            return None
+        if not pending or self.store.outbox_paused(ai, sid) or any(row["state"] == "failed" for row in rows):
+            return None
+        row = pending[0]
+        options = row["options"]
+        self.store.update_outbox(row["id"], state="sending")
+        try:
+            run = chat.start_run(row["text"], sid, options.get("permission_mode"), row["attachments"],
+                                 options.get("model", ""), options.get("effort", ""), options.get("cwd", ""),
+                                 options.get("resource", ""))
+        except Exception as exc:  # noqa: BLE001  没开起来：留在原位标未能发送，队列停在这里
+            self.store.update_outbox(row["id"], state="failed", error=str(exc) or type(exc).__name__)
+            return None
+        # 这一轮由发件箱开起：先告诉页面发的是哪条（页面据此显示这条消息，再接上事件流）
+        run.emit({"type": "queued_prompt", "text": row["text"], "attachments": row["attachments"], "outbox_id": row["id"]})
+        self.store.remove_outbox(row["id"])
+        return run
+
+    async def _steer(self, chat: Any, run: Any, row: dict[str, Any]) -> None:
+        self.store.update_outbox(row["id"], state="sending")
+        try:
+            merged = await chat.steer_run(run.id, row["text"], row["attachments"])
+        except Exception as exc:  # noqa: BLE001
+            self.store.update_outbox(row["id"], state="failed", error=str(exc) or type(exc).__name__)
+            return
+        if not merged:
+            # 这一轮正在收尾：不再引导，排到下一轮第一个
+            self.store.update_outbox(row["id"], state="pending", steer=False, error="")
+            return
+        run.emit({"type": "steered", "text": row["text"], "attachments": row["attachments"], "outbox_id": row["id"]})
+        self.store.remove_outbox(row["id"])

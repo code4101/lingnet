@@ -102,6 +102,7 @@ class Node:
         # 本机对话（Claude Code、Codex……）与「会话」分组汇总
         from lingnet.chat import create_chats
         self.chats = create_chats(self)
+        self.outbox.chats = self.chats
         self.sessions = Sessions(self.terminals, self.chats, self.store)
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)

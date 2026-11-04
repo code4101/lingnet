@@ -18,14 +18,18 @@ CREATE TABLE IF NOT EXISTS terminal_requests (
     status TEXT NOT NULL,
     result TEXT NOT NULL DEFAULT 'null'
 );
--- 终端组发件箱：网页上发给终端里 CC 的消息先落在这里，后台按顺序一条一条派发（CC 空闲才发下一条，「引导」的立刻插进当前这一轮），
--- 会话记录里出现了才删；灵网重启、页面刷新、CC 退出后恢复都不丢。pid 用来跟上同一进程里 /clear 换出的新会话 id。
-CREATE TABLE IF NOT EXISTS terminal_outbox (
+-- 发件箱：发给任一会话（终端里的 CC、网页上的 CC / Codex……）的消息先落在这里，后台按顺序一条一条派发：
+-- 会话空闲才发下一条，每条各成一轮；「引导」的立刻并入正在跑的这一轮。灵网重启、页面刷新都不丢。
+-- channel：terminal 往终端里打字（pid 跟上同一进程里 /clear 换出的新会话 id），chat 由灵网开一轮本机对话。
+CREATE TABLE IF NOT EXISTS outbox (
     id TEXT PRIMARY KEY,
+    ai TEXT NOT NULL,
     session_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
     pid INTEGER NOT NULL DEFAULT 0,
     text TEXT NOT NULL,
-    pictures TEXT NOT NULL DEFAULT '[]',
+    attachments TEXT NOT NULL DEFAULT '[]',
+    options TEXT NOT NULL DEFAULT '{}',
     steer INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
     request_id TEXT NOT NULL,
@@ -34,6 +38,12 @@ CREATE TABLE IF NOT EXISTS terminal_outbox (
     created_at REAL NOT NULL,
     sent_at REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL
+);
+-- 手动停止过的会话：队列暂停，点「继续」才往下发
+CREATE TABLE IF NOT EXISTS outbox_paused (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    PRIMARY KEY (ai, session_id)
 );
 -- 「会话」网页组：网页上新建或在历史里追问过、还没关闭的本机对话会话；position 是用户拖动的顺序。
 CREATE TABLE IF NOT EXISTS web_sessions (
@@ -140,11 +150,22 @@ def _encode(fields: dict[str, Any]) -> dict[str, Any]:
     return {k: json.dumps(v, ensure_ascii=False) if k in JSON_FIELDS else v for k, v in fields.items()}
 
 
+def _encode_outbox(fields: dict[str, Any]) -> dict[str, Any]:
+    out = dict(fields)
+    for key in ("attachments", "options"):
+        if key in out:
+            out[key] = json.dumps(out[key], ensure_ascii=False)
+    if "steer" in out:
+        out["steer"] = int(bool(out["steer"]))
+    return out
+
+
 def _outbox_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     item = dict(row)
-    item["pictures"] = json.loads(item["pictures"] or "[]")
+    item["attachments"] = json.loads(item["attachments"] or "[]")
+    item["options"] = json.loads(item["options"] or "{}")
     item["steer"] = bool(item["steer"])
     return item
 
@@ -346,46 +367,54 @@ class Store:
             conn.execute('UPDATE terminal_requests SET status=?, result=? WHERE request_id=?',
                          (status, json.dumps(result, ensure_ascii=False), request_id))
 
-    # ---------- 终端组发件箱 ----------
+    # ---------- 发件箱 ----------
 
     def add_outbox(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
         row = {"id": uuid.uuid4().hex, "request_id": uuid.uuid4().hex, "state": "pending", "created_at": now,
                "updated_at": now, **fields}
-        row["pictures"] = json.dumps(row.get("pictures") or [], ensure_ascii=False)
+        row = _encode_outbox(row)
         with self._connect() as db:
-            db.execute(f"INSERT OR IGNORE INTO terminal_outbox ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+            db.execute(f"INSERT OR IGNORE INTO outbox ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                        tuple(row.values()))
         return self.get_outbox(row["id"])  # type: ignore[return-value]
 
     def get_outbox(self, item_id: str) -> dict[str, Any] | None:
         with self._connect() as db:
-            row = db.execute("SELECT * FROM terminal_outbox WHERE id=?", (item_id,)).fetchone()
-        return _outbox_row(row)
+            return _outbox_row(db.execute("SELECT * FROM outbox WHERE id=?", (item_id,)).fetchone())
 
-    def list_outbox(self, session_id: str | None = None) -> list[dict[str, Any]]:
-        sql, params = "SELECT * FROM terminal_outbox", ()
-        if session_id is not None:
-            sql, params = sql + " WHERE session_id=?", (session_id,)
+    def list_outbox(self, ai: str | None = None, session_id: str | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM outbox", ()
+        if ai is not None:
+            sql, params = sql + " WHERE ai=? AND session_id=?", (ai, session_id)
         with self._connect() as db:
             rows = db.execute(sql + " ORDER BY created_at, rowid", params).fetchall()
         return [_outbox_row(row) for row in rows]  # type: ignore[misc]
 
     def update_outbox(self, item_id: str, **fields: Any) -> None:
-        if "pictures" in fields:
-            fields["pictures"] = json.dumps(fields["pictures"], ensure_ascii=False)
-        fields["updated_at"] = time.time()
+        fields = _encode_outbox({**fields, "updated_at": time.time()})
         with self._connect() as db:
-            db.execute(f"UPDATE terminal_outbox SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?",
-                       (*fields.values(), item_id))
+            db.execute(f"UPDATE outbox SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), item_id))
 
-    def move_outbox(self, old: str, new: str) -> None:
+    def move_outbox(self, ai: str, old: str, new: str) -> None:
         with self._connect() as db:
-            db.execute("UPDATE terminal_outbox SET session_id=? WHERE session_id=?", (new, old))
+            db.execute("UPDATE outbox SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
+            db.execute("UPDATE OR IGNORE outbox_paused SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
 
     def remove_outbox(self, item_id: str) -> None:
         with self._connect() as db:
-            db.execute("DELETE FROM terminal_outbox WHERE id=?", (item_id,))
+            db.execute("DELETE FROM outbox WHERE id=?", (item_id,))
+
+    def outbox_paused(self, ai: str, session_id: str) -> bool:
+        with self._connect() as db:
+            return bool(db.execute("SELECT 1 FROM outbox_paused WHERE ai=? AND session_id=?", (ai, session_id)).fetchone())
+
+    def pause_outbox(self, ai: str, session_id: str, paused: bool) -> None:
+        with self._connect() as db:
+            if paused:
+                db.execute("INSERT OR IGNORE INTO outbox_paused(ai, session_id) VALUES (?, ?)", (ai, session_id))
+            else:
+                db.execute("DELETE FROM outbox_paused WHERE ai=? AND session_id=?", (ai, session_id))
 
     def create_session(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
