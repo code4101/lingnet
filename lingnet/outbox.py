@@ -4,6 +4,7 @@
 - 排队的一次只发一条：会话空闲才发，每条各成一轮，这一轮跑完再发下一条。
 - 「引导」：这一条不等。能执行中追加的（Claude Code）立刻并入正在跑的这一轮；不能的（Codex）先打断这一轮，
   停下后第一个发它（不暂停队列）。
+- 一轮因 API 报错停下时不算跑完：队列原样等着，续流的「继续」（或手动发的）正常跑完一轮才往下发。
 - 手动停止过的会话队列暂停，点「继续」才往下发；发送失败的也暂停在原位，改完或点重发再继续。
 - 灵网重启、页面刷新都不丢；派发只看库里的记录，页面只是显示和编辑它。
 
@@ -279,6 +280,9 @@ class Outbox:
         for row in [row for row in ready if row["steer"]]:
             self._deliver_terminal(sid, row)
         if blocking or status != "idle" or self.store.outbox_paused(ai, sid):
+            return
+        # 这一轮因 API 报错停下（CC 也显示空闲）：等续流「继续」或手动接着跑完，正常结束了才往下发
+        if self.terminals.turn_failed(sid):
             return
         # 刚发的那条 CC 还没把状态改成忙：等它跑完再发下一条（状态一直不变的斜杠命令等一会儿也放行）
         last = self._last_sent.get(sid, 0)

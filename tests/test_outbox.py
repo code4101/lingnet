@@ -17,6 +17,10 @@ class FakeTerminals:
         self.sent: list[tuple[str, list]] = []
         self.records: list[dict] = []
         self.fail = None
+        self.failed_turn = False
+
+    def turn_failed(self, sid):
+        return self.failed_turn
 
     def list(self):
         return [dict(item) for item in self.sessions.values()]
@@ -96,6 +100,42 @@ def test_terminal_sends_one_at_a_time(box):
     run(box.tick())
     assert states(box, "claude-code", "s1") == [("第二条", "sent")]
     assert len(box.terminals.sent) == 2
+
+
+def test_terminal_queue_waits_after_api_error(box):
+    """一轮因 API 报错停下时 CC 也显示空闲：队列不发，等续流「继续」正常跑完一轮再发。"""
+    box.add("claude-code", "s1", "terminal", "第一条", [])
+    box.add("claude-code", "s1", "terminal", "第二条", [])
+    run(box.tick())
+    box.terminals.records = [{"kind": "user", "text": "第一条"}]
+    box.terminals.failed_turn = True
+    box.terminals.finish("s1")
+    run(box.tick())
+    assert len(box.terminals.sent) == 1 and states(box, "claude-code", "s1") == [("第二条", "pending")]
+    box.terminals.failed_turn = False  # 「继续」那一轮正常结束
+    run(box.tick())
+    assert [parts[0]["text"] for _, parts in box.terminals.sent] == ["第一条", "第二条"]
+
+
+def test_turn_failed_reads_last_main_message(tmp_path):
+    import json
+    from lingnet.terminals import Terminals
+
+    path = tmp_path / "projects" / "p" / "s1.jsonl"
+    path.parent.mkdir(parents=True)
+    def write(*records):
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    terms = Terminals(claude_dir=tmp_path, platform="test")
+    user = {"type": "user", "message": {"content": "做事"}}
+    error = {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [{"type": "text", "text": "API Error: 499"}]}}
+    reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "好了"}]}}
+    write(user, error, {"type": "system", "subtype": "x"}, {"type": "user", "isMeta": True, "message": {"content": "提醒"}})
+    assert terms.turn_failed("s1")
+    write(user, error, {"type": "user", "message": {"content": "继续"}})
+    assert not terms.turn_failed("s1")  # 「继续」已发出，这一轮还在跑
+    write(user, error, {"type": "user", "message": {"content": "继续"}}, reply)
+    assert not terms.turn_failed("s1")
+    assert not terms.turn_failed("没有")
 
 
 def test_terminal_steer_goes_in_while_busy_and_waits_on_confirm_box(box):

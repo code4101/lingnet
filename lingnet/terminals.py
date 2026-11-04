@@ -27,6 +27,8 @@ PAGE_ITEMS = 120
 CHUNK = 1 << 20
 #: 终端画面只回最后这么多行
 SCREEN_LINES = 80
+#: 判断最近一轮是否报错时只读记录末尾这么多字节
+TAIL_BYTES = 512 << 10
 ESC = "\x1b"
 KEYS = {
     "enter": "\r", "esc": ESC, "tab": "\t", "shift-tab": f"{ESC}[Z", "up": f"{ESC}[A", "down": f"{ESC}[B",
@@ -213,6 +215,29 @@ class Terminals:
                 raise LookupError("还没有这个会话的记录")
             self._paths[session_id] = path
         return path
+
+    def turn_failed(self, session_id: str) -> bool:
+        """最近一轮是不是因 API 报错停下的：最后一条主线消息是 CC 合成的报错（isApiErrorMessage）。
+        之后有人（续流的「继续」或手动）再发一条并正常跑完，才算恢复。"""
+        try:
+            path = self.transcript(session_id)
+            size = path.stat().st_size
+            with path.open("rb") as file:
+                file.seek(max(0, size - TAIL_BYTES))
+                lines = file.read().splitlines()
+        except (LookupError, OSError):
+            return False
+        for line in reversed(lines):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"):
+                continue
+            if record.get("isSidechain") or record.get("isMeta"):
+                continue
+            return record["type"] == "assistant" and bool(record.get("isApiErrorMessage"))
+        return False
 
     def _submit_once(self, request_id: str, payload: Any, operation: Callable[[], Any]) -> Any:
         if self.store is None:
