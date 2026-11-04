@@ -100,7 +100,8 @@ const rows = computed(() => {
   for (const f of view.value?.families ?? []) {
     if (!groups.some(g => g.family === f)) groups.push({ family: f, items: [] })
   }
-  return ordered('rows', groups.sort((a, b) => a.family.localeCompare(b.family)), g => FAMILY + g.family)
+  const rank = (f: string) => { const i = familyOrder.value.indexOf(f); return i < 0 ? 1e9 : i }
+  return ordered('rows', groups.sort((a, b) => rank(a.family) - rank(b.family) || a.family.localeCompare(b.family)), g => FAMILY + g.family)
     .map(g => ({ ...g, items: ordered('rows', g.items, m => m) }))
 })
 /** 可加的：没显示的家族（整族一行），以及要单配的具体模型。 */
@@ -207,28 +208,15 @@ async function copyCommand(model: string, h: Harness) {
   } catch { ElMessage.error('复制失败') }
 }
 
-// ---------- 资源：供应商 → 供应（一把 Key 一个供应），列是模型家族 ----------
-
-// 列顺序：搭配表里的家族在前（同它的行序），其余按提供它的供应数从多到少
-const resourceFamilies = computed(() => {
-  const weight = new Map<string, number>()
-  for (const r of resources.value) for (const f of new Set(r.models.map(familyOf))) weight.set(f, (weight.get(f) ?? 0) + 1)
-  const pinned = rows.value.map(g => g.family).filter(f => weight.has(f))
-  const rest = [...weight.keys()].filter(f => !pinned.includes(f)).sort((x, y) => weight.get(y)! - weight.get(x)! || x.localeCompare(y))
-  const shown = ordered('families', [...pinned, ...rest], f => f).filter(f => view.value?.families.includes(f))
-  return resources.value.some(r => modelsIn(r.models, OTHER).length) ? [...shown, OTHER] : shown
-})
-
-// ---------- 显示哪些家族：勾选清单，搭配表的家族行和供应表的家族列都按它 ----------
+// ---------- 模型家族：一张清单拖动排优先级、勾选显示哪些；搭配表的家族行、供应表每行的家族都按它 ----------
 const familyCount = computed(() => {
   const count = new Map<string, number>()
   for (const m of view.value?.models ?? []) count.set(familyOf(m), (count.get(familyOf(m)) ?? 0) + 1)
   return count
 })
-/** 清单顺序：显示中的在前，其余按模型数从多到少 */
-const familyChoices = computed(() => [...view.value?.all_families ?? []].sort((x, y) =>
-  Number(view.value?.families.includes(y)) - Number(view.value?.families.includes(x))
-  || (familyCount.value.get(y) ?? 0) - (familyCount.value.get(x) ?? 0) || x.localeCompare(y)))
+/** 没拖过的按模型数从多到少 */
+const familyOrder = computed(() => ordered('families', [...view.value?.all_families ?? []].sort((x, y) =>
+  (familyCount.value.get(y) ?? 0) - (familyCount.value.get(x) ?? 0) || x.localeCompare(y)), f => f))
 /** 配过的家族行（或单配模型）照显示，不能在清单里取消 */
 const configuredFamily = (f: string) => Object.keys(view.value?.routes ?? {}).some(k => isFamily(k) ? k.slice(1) === f : familyOf(k) === f)
 async function toggleFamily(f: string, on: boolean) {
@@ -289,11 +277,18 @@ function toggleProvider(id: string) {
   next.has(id) ? next.delete(id) : next.add(id)
   collapsed.value = next
 }
-/** 供应表里没勾选显示的家族，合成一列「其他」 */
+/** 供应这一行有哪些家族：按优先级排，没勾选显示的合成「其他」 */
 const OTHER = '其他'
-const modelsIn = (models: string[], family: string) => family === OTHER
-  ? models.filter(m => !view.value?.families.includes(familyOf(m)))
-  : models.filter(m => familyOf(m) === family)
+function familiesOf(models: string[]) {
+  const shown = view.value?.families ?? []
+  const by = new Map<string, string[]>()
+  for (const m of models) {
+    const f = shown.includes(familyOf(m)) ? familyOf(m) : OTHER
+    by.set(f, [...by.get(f) ?? [], m])
+  }
+  const rank = (f: string) => f === OTHER ? 1e9 : familyOrder.value.indexOf(f)
+  return [...by.entries()].sort(([a], [b]) => rank(a) - rank(b)).map(([family, items]) => ({ family, items }))
+}
 // ---------- 应用：本机各个用 AI 的地方，逐级 harness → 家族 → 模型 → 供应，没改的级取默认 ----------
 const APP_LEVELS = ['harness', 'family', 'model', 'resource'] as const
 type AppLevel = typeof APP_LEVELS[number]
@@ -313,7 +308,7 @@ async function setApp(app: ComboApp, level: AppLevel, value: string) {
   try { await api.setComboApp(app.id, chosen); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 // 组里多个供应时去掉重复的供应商名前缀
-const resColumns = computed(() => 2 + resourceFamilies.value.length)
+const resColumns = 3
 function shortLabel(label: string, provider: string) {
   const rest = label.replace(new RegExp(`^${provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[·:/-]?\\s*`, 'i'), '')
   return rest || label
@@ -358,13 +353,18 @@ function shortLabel(label: string, provider: string) {
         <h3>搭配</h3>
         <span class="muted">格子里是按顺序用的供应，留空即不提供</span>
         <el-popover trigger="click" placement="bottom-start" width="auto" :show-arrow="false">
-          <template #reference><button class="add-btn">显示家族 {{ view?.families.length ?? 0 }}/{{ view?.all_families.length ?? 0 }}</button></template>
+          <template #reference><button class="add-btn">模型家族 {{ view?.families.length ?? 0 }}/{{ view?.all_families.length ?? 0 }}</button></template>
+          <!-- 拖动排优先级，勾选的才单独显示 -->
           <div class="fam-list">
-            <el-checkbox v-for="f in familyChoices" :key="f" :model-value="view?.families.includes(f)"
-                         :disabled="configuredFamily(f)" :title="configuredFamily(f) ? '已配置，去掉这个家族的行后才能隐藏' : ''"
-                         @change="(on: unknown) => toggleFamily(f, !!on)">
-              {{ f }} <span class="muted">{{ familyCount.get(f) || '' }}</span>
-            </el-checkbox>
+            <div v-for="f in familyOrder" :key="f" class="fam-opt drag" :class="{ over: overId === f }" draggable="true"
+                 @dragstart="dragStart($event, 'families', f)" @dragover.prevent="dragOver('families', f)" @drop="dropAt('families', f, familyOrder)">
+              <span class="grip">⋮⋮</span>
+              <el-checkbox :model-value="view?.families.includes(f)"
+                           :disabled="configuredFamily(f)" :title="configuredFamily(f) ? '已配置，去掉这个家族的行后才能隐藏' : ''"
+                           @change="(on: unknown) => toggleFamily(f, !!on)">
+                {{ f }} <span class="muted">{{ familyCount.get(f) || '' }}</span>
+              </el-checkbox>
+            </div>
           </div>
         </el-popover>
       </header>
@@ -464,10 +464,6 @@ function shortLabel(label: string, provider: string) {
         <span class="muted">{{ view?.source ? `在 ${view.source} 统一保存，各设备改了即同步` : '本机管理' }}</span>
       </header>
       <div class="res" :style="{ gridTemplateColumns: `repeat(${resColumns}, max-content)` }">
-        <div class="res-head first">供应</div>
-        <div class="res-head">Key</div>
-        <div v-for="f in resourceFamilies" :key="f" class="res-head num drag" :class="{ over: overId === f }" draggable="true"
-             @dragstart="dragStart($event, 'families', f)" @dragover.prevent="dragOver('families', f)" @drop="dropAt('families', f, resourceFamilies)">{{ f }}</div>
         <template v-for="p in resourceTree" :key="p.id">
           <div v-if="p.items.length > 1" class="res-provider drag" :class="{ over: overId === p.id }" :style="{ gridColumn: `span ${resColumns}` }"
                draggable="true" @dragstart="dragStart($event, 'providers', p.id)" @dragover.prevent="dragOver('providers', p.id)"
@@ -487,19 +483,21 @@ function shortLabel(label: string, provider: string) {
               </div>
               <div v-if="r.kind === 'account'" class="res-key" />
               <div v-else class="res-key muted" title="双击复制 Key" @dblclick="copyKey(r)">•••</div>
-              <div v-for="f in resourceFamilies" :key="f" class="res-cell" :title="modelsIn(r.models, f).join('\n')">
-                {{ modelsIn(r.models, f).length || '' }}
+              <div class="res-fams">
+                <span v-for="g in familiesOf(r.models)" :key="g.family" class="fam-tag" :class="{ other: g.family === OTHER }" :title="g.items.join('\n')">
+                  {{ g.family }} <span class="muted">{{ g.items.length }}</span>
+                </span>
               </div>
             </template>
           </template>
         </template>
         <div v-if="view?.editable" class="res-add" :style="{ gridColumn: `span ${resColumns}` }">
-          <button class="add-btn" @click="editChannel()">+ 供应</button>
+          <button class="add-btn" @click="editChannel()">+ 新增</button>
         </div>
       </div>
     </section>
 
-    <el-dialog :model-value="!!editing" :title="editing?.id ? `改供应 · ${editing.label}` : '新供应'" width="min(520px, 92vw)" @close="editing = undefined">
+    <el-dialog :model-value="!!editing" :title="editing?.id ? editing.label : '新供应'" width="min(520px, 92vw)" @close="editing = undefined">
       <el-form v-if="editing" label-width="72px" size="small" class="ch-form">
         <el-form-item label="名称"><el-input v-model="form.label" /></el-form-item>
         <el-form-item label="地址"><el-input v-model="form.base_url" placeholder="https://…/v1" /></el-form-item>
@@ -556,8 +554,11 @@ function shortLabel(label: string, provider: string) {
 .res-add { padding-top: 8px; }
 .ch-form :deep(.el-select) { width: 160px; }
 .ch-del { float: left; }
-.res-key, .res-cell { padding: 4px 0; }
-.res-cell { text-align: right; cursor: default; }
+.res-key { padding: 4px 0; }
+.res-fams { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; }
+.fam-tag { white-space: nowrap; cursor: default; }
+.fam-tag.other { color: #909399; }
+.fam-opt { display: flex; align-items: center; gap: 6px; }
 .card { box-sizing: border-box; background: #fff; border: 1px solid #ebeef5; border-radius: 10px; padding: 14px 18px; }
 .card header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .card h3 { margin: 0; font-size: 15px; }
