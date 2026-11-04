@@ -515,8 +515,9 @@ onBeforeUnmount(() => {
               v-model="folderDraft" class="rename" maxlength="60"
               @click.stop @keydown="onFolderKey($event, folderOf(g.key)!)" @blur="saveFolder(folderOf(g.key)!)"
             >
-            <template v-else>{{ g.label }}</template><span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
-            <!-- 历史按 AI 各一个标签：显示条目数，点击开关这个来源 -->
+            <span v-else class="head-label">{{ g.label }}</span><span v-if="g.key !== 'history'" class="count">{{ g.items.length }}</span>
+            <!-- 历史按 AI 各一个标签：显示条目数，点击开关这个来源；放不下时这一段横向滚动，组名和展开箭头不动 -->
+            <span v-if="g.key === 'history'" class="chips">
             <button
               v-for="b in (g.key === 'history' ? backends : [])" :key="b.id" class="chip"
               :class="[`ai-${b.id}`, { on: historyAis.includes(b.id) }]" :title="b.label" @click.stop="toggleAi(b.id)"
@@ -525,6 +526,7 @@ onBeforeUnmount(() => {
               v-if="g.key === 'history' && conversations.length" class="chip ai-device" :class="{ on: historyAis.includes(DEVICE) }"
               :title="deviceUnread ? `和其他设备互发的消息与文件，${deviceUnread} 条未读` : '和其他设备互发的消息与文件（不经 AI）'" @click.stop="toggleAi(DEVICE)"
             >工程 {{ conversations.length }}<i v-if="deviceUnread" class="unread" /></button>
+            </span>
             <!-- 新会话只属于网页组：标题右边按 AI 各一个 -->
             <span v-if="isWeb(g.key)" class="adds">
               <button
@@ -656,7 +658,9 @@ onBeforeUnmount(() => {
 .group.history .group-body { flex: 1 1 0; }
 .group-head { box-sizing: border-box; display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 8px; border: 0; border-top: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .group-head:hover { color: #606266; }
+.head-label, .count { flex: none; white-space: nowrap; }
 .count { color: #c0c4cc; }
+.chips { flex: 1 1 auto; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
 .chevron { flex: none; width: 12px; margin-left: auto; text-align: center; }
 .adds + .chevron { margin-left: 4px; }
 .adds { margin-left: auto; display: flex; gap: 2px; }
@@ -666,7 +670,7 @@ onBeforeUnmount(() => {
 .add.on { font-weight: 600; background: color-mix(in srgb, var(--ai, #409eff) 10%, transparent); }
 .add:disabled { color: #dcdfe6; cursor: default; background: none; }
 .filter { display: flex; align-items: center; gap: 4px; margin: 2px 4px 4px 0; }
-.chip { flex: none; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 25%, #fff); border-radius: 4px; background: #fff; color: color-mix(in srgb, var(--ai, #909399) 45%, #fff); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer; }
+.chip { flex: none; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 25%, #fff); border-radius: 4px; background: #fff; color: color-mix(in srgb, var(--ai, #909399) 45%, #fff); font: inherit; font-size: 10px; line-height: 15px; white-space: nowrap; cursor: pointer; }
 .chip.on { border-color: var(--ai, #409eff); color: var(--ai, #409eff); background: color-mix(in srgb, var(--ai, #409eff) 8%, #fff); }
 .search { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; font-size: 12px; outline: none; }
 .search:focus { border-color: #409eff; }
