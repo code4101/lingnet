@@ -66,6 +66,13 @@ CREATE TABLE IF NOT EXISTS session_names (
     name TEXT NOT NULL,
     PRIMARY KEY (ai, session_id)
 );
+-- 会话最后在页面上看过的时间（毫秒）：之后才跑完的回复在会话栏标蓝点「待阅读」；各浏览器共用。
+CREATE TABLE IF NOT EXISTS session_reads (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    read_at INTEGER NOT NULL,
+    PRIMARY KEY (ai, session_id)
+);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     peer_node_id TEXT NOT NULL DEFAULT '',
@@ -343,6 +350,15 @@ class Store:
 
     def session_names(self) -> dict[tuple[str, str], str]:
         return {(row['ai'], row['session_id']): row['name'] for row in self._all('SELECT ai, session_id, name FROM session_names')}
+
+    def session_reads(self) -> dict[tuple[str, str], int]:
+        return {(row['ai'], row['session_id']): row['read_at'] for row in self._all('SELECT ai, session_id, read_at FROM session_reads')}
+
+    def mark_read(self, ai: str, session_id: str, read_at: int, only_new: bool = False) -> None:
+        """记下看过的时间；only_new：只在没有记录时写（第一次见到的会话以此为起点，之前跑完的不算待阅读）。"""
+        with self._connect() as conn:
+            conn.execute('INSERT INTO session_reads(ai, session_id, read_at) VALUES (?, ?, ?) ON CONFLICT(ai, session_id) DO '
+                         + ('NOTHING' if only_new else 'UPDATE SET read_at=max(read_at, excluded.read_at)'), (ai, session_id, read_at))
 
     def rename_session(self, ai: str, session_id: str, name: str) -> None:
         with self._connect() as conn:
