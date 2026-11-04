@@ -101,12 +101,14 @@ const shownOf = (model: string, h: Harness) => cellOf(model, h).length ? cellOf(
 /** 这个 harness 配了供应的模型，可选作默认。 */
 const servedBy = (h: Harness) => view.value?.served[h.id] ?? []
 const optionsOf = (model: string, h: Harness): ComboOption[] => view.value?.options[model]?.[h.id] ?? []
-/** 编辑框里的顺序：已选的按格子顺序在前，其余候选在后。 */
+/** 编辑框里的顺序：已选的按格子顺序在前，其余按下面供应表从上到下。 */
 const editorRows = (model: string, h: Harness) => {
   const chosen = cellOf(model, h)
   const opts = optionsOf(model, h)
+  const supply = resourceTree.value.flatMap(p => p.items.map(r => r.id))
+  const rank = (id: string) => { const i = supply.indexOf(id); return i < 0 ? supply.length : i }
   return [...chosen.map(id => opts.find(o => o.resource === id) ?? { resource: id, status: 'missing' as const }),
-    ...opts.filter(o => !chosen.includes(o.resource))]
+    ...opts.filter(o => !chosen.includes(o.resource)).sort((a, b) => rank(a.resource) - rank(b.resource))]
 }
 const isAccount = (id: string) => id.startsWith('account:')
 function channelLabel(id: string, _h: Harness) {
