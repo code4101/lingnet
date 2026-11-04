@@ -5,6 +5,11 @@
 - Codex 有 task_started / task_complete（中断为 turn_aborted），开始到结束整段，没结束的接到最新一条记录。
 没有轮次标记的（CC 中断的轮次、正在跑的这一轮）按记录时间兜底：相邻两条相隔不超过 GAP 连成一段，轮次结束时换成准确的整段。
 
+另外两种统计口径（会话栏设置「统计」里选）：
+- model 模型输出：每次请求模型，从发出（提问、工具结果写回）到这次回复的最后一块写出，含等接口的时间、不含跑工具；
+  CC 看 user / assistant 记录，Codex 看 response_item 里的 reasoning、message、*_call 与 *_output。
+- tool 工具运行：从发出工具调用到结果写回（含等你确认权限）；并行的几个工具从第一个发出到最后一个写回。
+
 开销：每个文件最多每分钟检查一次（时间轴不需要更细）；检查时只读上次之后新写入的部分、只扫时间戳不解析整行 JSON，
 历史部分算过就缓存着，不重算。
 """
@@ -23,8 +28,16 @@ GAP = 3 * 60 * 1000
 REFRESH = 60
 #: 每个会话最多保留这么多段（太老的合并掉）
 MAX_SPANS = 400
+#: 模型、工具两种口径一轮里有很多段，多留一些
+MAX_DETAIL = 1500
+KINDS = ("turn", "model", "tool")
 _STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
 _DURATION = re.compile(rb'"durationMs"\s*:\s*(\d+)')
+#: 一行里前两个 "type"：CC 的 user / system 行第一个是记录类型，assistant 行第一个是 message；Codex 第一个是 response_item 等，第二个是 payload 的类型
+_TYPE = re.compile(rb'"type"\s*:\s*"([a-z_]+)"')
+_CODEX_MODEL = (b"reasoning", b"message", b"function_call", b"custom_tool_call", b"local_shell_call", b"web_search_call")
+_CODEX_CALLS = (b"function_call", b"custom_tool_call", b"local_shell_call")
+_CODEX_OUTPUTS = (b"function_call_output", b"custom_tool_call_output", b"local_shell_call_output")
 
 
 class _State:
@@ -34,8 +47,17 @@ class _State:
         self.spans: list[list[int]] = []
         self.turn_from = 0  # Codex 正在进行的一轮从何时开始，0 = 不在轮内
         self.pending: list[int] | None = None  # 还没等到轮次结束标记的这一段（按记录时间兜底）
+        self.model: list[list[int]] = []
+        self.tool: list[list[int]] = []
+        self.model_from = 0  # 这次请求模型从何时发出，0 = 不知道（没在等模型）
+        self.tool_from = 0  # 这批工具调用从何时发出，0 = 没有在跑的
+        self.returned = False  # 这批工具已有结果写回：模型再出声就是下一批了
 
-    def view(self) -> list[list[int]]:
+    def view(self, kind: str = "turn") -> list[list[int]]:
+        if kind == "model":
+            return [list(span) for span in self.model]
+        if kind == "tool":
+            return [list(span) for span in self.tool]
         return [list(span) for span in self.spans] + ([list(self.pending)] if self.pending else [])
 
 
@@ -44,13 +66,13 @@ class Activity:
         self._files: dict[Path, _State] = {}
         self._lock = threading.Lock()
 
-    def spans(self, path: Path) -> list[list[int]]:
-        """[[开始毫秒, 结束毫秒], ...]，按时间先后；读不到返回空。"""
+    def spans(self, path: Path, kind: str = "turn") -> list[list[int]]:
+        """[[开始毫秒, 结束毫秒], ...]，按时间先后；读不到返回空。kind：turn 回复、model 模型输出、tool 工具运行。"""
         with self._lock:
             state = self._files.get(path)
             now = time.monotonic()
             if state is not None and now - state.checked_at < REFRESH:
-                return state.view()
+                return state.view(kind)
             try:
                 size = path.stat().st_size
             except OSError:
@@ -68,10 +90,11 @@ class Activity:
                     if match and (ts := iso_ms(match.group(1).decode("ascii", "ignore"))):
                         _scan(state, line, ts)
                 state.offset += end
-                if len(state.spans) > MAX_SPANS:
-                    head = state.spans[: len(state.spans) - MAX_SPANS + 1]
-                    state.spans[: len(head)] = [[head[0][0], head[-1][1]]]
-            return state.view()
+                for spans, limit in ((state.spans, MAX_SPANS), (state.model, MAX_DETAIL), (state.tool, MAX_DETAIL)):
+                    if len(spans) > limit:
+                        head = spans[: len(spans) - limit + 1]
+                        spans[: len(head)] = [[head[0][0], head[-1][1]]]
+            return state.view(kind)
 
     def forget(self, keep: set[Path]) -> None:
         with self._lock:
@@ -80,6 +103,7 @@ class Activity:
 
 
 def _scan(state: _State, line: bytes, ts: int) -> None:
+    _scan_detail(state, line, ts)
     if b'"turn_duration"' in line and (match := _DURATION.search(line)):
         state.pending = None  # 这一轮的兜底段换成准确的整段
         _add(state.spans, ts - int(match.group(1)), ts)
@@ -96,6 +120,60 @@ def _scan(state: _State, line: bytes, ts: int) -> None:
     else:
         _close(state)
         state.pending = [ts, ts]
+
+
+def _scan_detail(state: _State, line: bytes, ts: int) -> None:
+    """模型输出、工具运行两种口径。"""
+    types = [m.group(1) for m in _TYPE.finditer(line, 0, 4096)][:2]
+    if not types:
+        return
+    record = types[0]
+    if record == b"response_item" and len(types) > 1:  # Codex
+        kind = types[1]
+        if kind in _CODEX_OUTPUTS:
+            _tool_done(state, ts)
+        elif kind == b"message" and b'"role":"user"' in line[:4096].replace(b" ", b""):
+            state.model_from, state.tool_from, state.returned = ts, 0, False
+        elif kind in _CODEX_MODEL:
+            _model_out(state, ts, kind in _CODEX_CALLS)
+        return
+    if record == b"event_msg" and len(types) > 1:
+        if types[1] == b"task_started":
+            state.model_from, state.tool_from, state.returned = ts, 0, False
+        elif types[1] in (b"task_complete", b"turn_aborted"):
+            state.model_from = state.tool_from = 0
+        return
+    if b'"isSidechain":true' in line or b'"isMeta":true' in line:
+        return
+    head = line[:1024]
+    # CC 的 assistant 行把 message 写在记录类型前面：第一个 type 是 message，角色在它旁边
+    if record == b"assistant" or (record == b"message" and b'"role":"assistant"' in head):
+        # 一次回复的各块（思考、正文、工具调用）各写一条，同一次请求连成一段
+        _model_out(state, ts, b'"type":"tool_use"' in head)
+    elif record == b"user":
+        if b'"tool_result"' in line:
+            _tool_done(state, ts)
+        else:  # 提问（含运行中插进来的）：开始等模型
+            state.model_from, state.tool_from, state.returned = ts, 0, False
+    elif record == b"system" and b'"turn_duration"' in line:
+        state.model_from = state.tool_from = 0
+
+
+def _model_out(state: _State, ts: int, calls_tool: bool) -> None:
+    if state.returned:
+        state.tool_from, state.returned = 0, False
+    if state.model_from:
+        _add(state.model, state.model_from, ts)
+    if calls_tool and not state.tool_from:
+        state.tool_from = ts
+
+
+def _tool_done(state: _State, ts: int) -> None:
+    """一个工具结果写回：工具段到这里，模型从这里开始接着想。"""
+    if state.tool_from:
+        _add(state.tool, state.tool_from, ts)
+        state.returned = True
+    state.model_from = ts
 
 
 def _close(state: _State) -> None:

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type WebFolder } from './api'
+import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type SpanKind, type WebFolder } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
@@ -129,7 +129,7 @@ function merge(old: Session[], next: Session[]): Session[] {
 
 async function refresh() {
   try {
-    const view = await api.sessions()
+    const view = await api.sessions(spanKind.value)
     terminalLabel.value = view.terminal_label
     folders.value = view.folders ?? []
     live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
@@ -397,7 +397,8 @@ function spinStyle(s: Session) {
   if (rate <= 0) return { animationPlayState: 'paused' }
   return { animationDuration: `${Math.min(4, Math.max(0.3, 10 / rate)).toFixed(2)}s` }
 }
-/** 生命周期：每组从组里最早的记录到现在共用一条轴，每个会话的每次回复从提问到停下画一段细线、颜色随 AI，空闲处不画。
+/** 生命周期：每组从组里最早的记录到现在共用一条轴，每个会话在工作的时段画细线、颜色随 AI，空闲处不画；
+ *  画哪种时间由「统计」决定（默认每次回复从提问到停下一段）。
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
 const axisNow = ref(Date.now())
 let axisTimer = 0
@@ -408,6 +409,19 @@ const axisHours = ref(Number(readStorage(AXIS_RANGE_KEY)) || 0)
 function setAxisHours(hours: number) {
   axisHours.value = hours
   writeStorage(AXIS_RANGE_KEY, String(hours))
+}
+/** 统计口径：回复（提问到这一轮结束，默认）、模型输出（只算模型在生成）、工具运行（只算命令、工具在跑）；按浏览器记住。 */
+const SPAN_KIND_KEY = 'lingnet:sessions:span-kind'
+const SPAN_KINDS: { value: SpanKind; label: string; tip: string }[] = [
+  { value: 'turn', label: '回复', tip: '每次回复从提问到这一轮结束画一段' },
+  { value: 'model', label: '模型输出', tip: '只画模型在生成的时段（含等接口），跑工具的时间不算' },
+  { value: 'tool', label: '工具运行', tip: '只画命令、工具在跑的时段（含等你确认权限），模型生成的时间不算' },
+]
+const spanKind = ref<SpanKind>(SPAN_KINDS.some(k => k.value === readStorage(SPAN_KIND_KEY)) ? readStorage(SPAN_KIND_KEY) as SpanKind : 'turn')
+function setSpanKind(kind: SpanKind) {
+  spanKind.value = kind
+  writeStorage(SPAN_KIND_KEY, kind)
+  void refresh()
 }
 type Axis = { from: number; span: number }
 function axisOf(items: Session[]): Axis | null {
@@ -422,7 +436,8 @@ const pct = (x: number) => `${Math.round(x * 10000) / 100}%`
 function segments(s: Session, axis: Axis) {
   const spans = (s.spans ?? []).map(([a = 0, b = 0]) => [a, b] as [number, number])
   const last = spans[spans.length - 1]
-  if (last && running(s)) last[1] = axisNow.value
+  // 正在跑的会话，回复口径的最后一段接到现在（模型、工具口径分不清此刻在哪一段，不接）
+  if (last && running(s) && spanKind.value === 'turn') last[1] = axisNow.value
   return spans.filter(([, b]) => b >= axis.from).map(([a, b]) => {
     a = Math.max(a, axis.from)
     return { left: pct((a - axis.from) / axis.span), width: `max(2px, calc(${pct((b - a) / axis.span)} - 1px))` }
@@ -600,6 +615,12 @@ onBeforeUnmount(() => {
         <span class="setting-label" title="每组的生命周期从多久以前画起：取组里最早创建的会话，但最多回看到这里；不限 = 从最早创建的会话画起">生命周期</span>
         <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
           <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div class="setting">
+        <span class="setting-label" title="生命周期每段画的是什么时间">统计</span>
+        <el-radio-group :model-value="spanKind" size="small" @update:model-value="(v) => setSpanKind(v as SpanKind)">
+          <el-radio-button v-for="k in SPAN_KINDS" :key="k.value" :value="k.value" :title="k.tip">{{ k.label }}</el-radio-button>
         </el-radio-group>
       </div>
       <template v-if="chatSettings">

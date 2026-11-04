@@ -58,3 +58,47 @@ def test_each_reply_is_its_own_span(tmp_path):
     ]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert [(b - a) // 60_000 for a, b in Activity().spans(path)] == [5, 2, 0]
+
+
+def _secs(spans):
+    return [((a // 1000) % 3600, (b // 1000) % 3600) for a, b in spans]
+
+
+def test_model_and_tool_spans_from_claude_code(tmp_path):
+    """CC：提问到回复各块写出算模型输出，tool_use 到 tool_result 算工具运行；并行工具从第一个发出到最后一个写回。"""
+    t = lambda s: f"2026-11-03T01:00:{s:02d}Z"
+    def assistant(s, *blocks):  # 真实记录里 assistant 行把 message 写在记录类型前面
+        return {"parentUuid": "x", "isSidechain": False, "message": {"type": "message", "role": "assistant",
+                "content": [{"type": b} for b in blocks]}, "type": "assistant", "timestamp": t(s)}
+    def user(s, content):
+        return {"parentUuid": "x", "isSidechain": False, "type": "user", "message": {"role": "user", "content": content}, "timestamp": t(s)}
+    rows = [
+        user(0, "干活"),
+        assistant(5, "thinking"), assistant(6, "text"), assistant(7, "tool_use"), assistant(8, "tool_use"),
+        user(10, [{"type": "tool_result"}]), user(12, [{"type": "tool_result"}]),
+        assistant(20, "tool_use"), user(30, [{"type": "tool_result"}]),
+        assistant(40, "text"),
+        {"type": "system", "subtype": "turn_duration", "durationMs": 41_000, "timestamp": t(41)},
+    ]
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))  # 同真实记录，紧凑写法
+    tracker = Activity()
+    assert _secs(tracker.spans(path, "model")) == [(0, 8), (12, 20), (30, 40)]
+    assert _secs(tracker.spans(path, "tool")) == [(7, 12), (20, 30)]
+    assert _secs(tracker.spans(path, "turn")) == [(0, 41)]
+
+
+def test_model_and_tool_spans_from_codex(tmp_path):
+    t = lambda s: f"2026-11-03T01:00:{s:02d}Z"
+    item = lambda s, kind, **extra: {"timestamp": t(s), "type": "response_item", "payload": {"type": kind, **extra}}
+    rows = [
+        {"timestamp": t(0), "type": "event_msg", "payload": {"type": "task_started"}},
+        item(4, "reasoning"), item(5, "function_call", name="exec"), item(9, "function_call_output"),
+        item(15, "message", role="assistant"),
+        {"timestamp": t(16), "type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tracker = Activity()
+    assert _secs(tracker.spans(path, "model")) == [(0, 5), (9, 15)]
+    assert _secs(tracker.spans(path, "tool")) == [(5, 9)]

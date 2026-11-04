@@ -103,7 +103,7 @@ class Sessions:
     def add_web(self, ai: str, session_id: str) -> None:
         self.store.add_web_session(ai, session_id)
 
-    def overview(self) -> dict[str, Any]:
+    def overview(self, span_kind: str = "turn") -> dict[str, Any]:
         names = self.store.session_names()
         terminal, others = self._live()
         terminal_ids = {item["session_id"] for item in terminal}
@@ -142,7 +142,7 @@ class Sessions:
         paths = set()
         for item in [*web, *terminal_items, *auto]:
             path = self._transcript(item["ai"], item["id"])
-            item["spans"] = self.activity.spans(path) if path else []
+            item["spans"] = self.activity.spans(path, span_kind) if path else []
             if path:
                 paths.add(path)
         self.activity.forget(paths)

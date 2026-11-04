@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from lingnet import btw
+from lingnet.activity import KINDS
 from lingnet.keywire import Sessions, seal
 from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
@@ -964,8 +965,9 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     sessions = node.sessions
 
     @router.get("/sessions")
-    def list_sessions():
-        return sessions.overview()
+    def list_sessions(spans: str = "turn"):
+        """spans：生命周期统计口径，turn 回复、model 模型输出、tool 工具运行。"""
+        return sessions.overview(spans if spans in KINDS else "turn")
 
     @router.get("/sessions/history")
     def session_history(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=200), q: str = "",
