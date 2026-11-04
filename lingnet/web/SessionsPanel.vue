@@ -400,14 +400,15 @@ const title = (s: Session) => s.name || s.id.slice(0, 8)
 const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
 /** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间：今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
-/** 运行中的转圈：把圆周看成 n+2 份长，等间距摆开 n 段长度为 1 份的弧（n 个代理），留白的 2 份平分成 n 道间隔。
- *  1 个是 1/3 圈；2 个是两段 1/4、间隔各 1/4；4 个是四段 1/6、间隔各 1/12。留白比 n+1 多一份，圈小也数得清。
+/** 运行中的转圈：固定留白半圈，另外半圈按代理数 n 等分成 n 段弧，弧和间隔一样长、等间距摆开。
+ *  1 个是半圈；2 个是两段 1/4、间隔各 1/4；4 个是四段 1/8、间隔各 1/8。
  *  转速按这些代理的平均吐 token 速度，约 10 个 token 转一圈（最快 0.3 秒、最慢 4 秒一圈）。 */
 const SPIN_R = 4.25
 const SPIN_C = 2 * Math.PI * SPIN_R
 function spinDash(s: Session) {
   const n = Math.max(1, s.agents ?? 1)
-  return `${(SPIN_C / (n + 2)).toFixed(2)} ${(2 * SPIN_C / (n * (n + 2))).toFixed(2)}`
+  const seg = (SPIN_C / (2 * n)).toFixed(2)
+  return `${seg} ${seg}`
 }
 function spinStyle(s: Session) {
   const rate = s.tokens_per_sec ?? 0
