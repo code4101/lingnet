@@ -426,16 +426,6 @@ def test_retry_settings_come_from_node_config(client, lingnet, flaky):
     assert [(r["attempt"], r["max"]) for r in retries] == [(1, 2), (2, 2), (2, 2)] and retries[-1]["gave_up"]
 
 
-def test_suggestions_can_be_turned_off(client, lingnet, flaky):
-    lingnet.node.save_config({"chat_suggestions": False})
-    flaky.script = ["ok"]
-    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
-    seen = list(events(client, run["run_id"]))
-    assert seen[-1]["type"] == "done"
-    lingnet.node.save_config({"chat_suggestions": "x"})
-    assert lingnet.node.config()["chat_suggestions"] is True
-
-
 def test_renew_starts_new_session_with_old_settings(client, lingnet, flaky, monkeypatch, tmp_path):
     """「换新」：新会话读交接文件，照搬旧会话的模型、思考强度、权限模式、工作目录，顶替位置、分组和名字。"""
     claude_dir = tmp_path / "claude"

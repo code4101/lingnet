@@ -78,7 +78,6 @@ class NodeUpdate(BaseModel):
     share_files: Optional[bool] = None
     remote_control: Optional[bool] = None
     chat_retry_max: Optional[int] = None
-    chat_suggestions: Optional[bool] = None
 
 
 class DeleteRequest(BaseModel):

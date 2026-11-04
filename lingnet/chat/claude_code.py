@@ -261,7 +261,7 @@ class ClaudeRun(Run):
             mcp_servers=self.backend.node.mcp_servers(self.backend.node.new_trace()),
             # 回显 AI 读入的每条用户输入，用来判断运行中追加的消息是否已被接住（见 execute）。
             # prompt-suggestions：每轮结束后给一句「猜你下一句」，页面显示在输入框里。
-            extra_args={"replay-user-messages": None, **({"prompt-suggestions": None} if self._setting("chat_suggestions", True) else {})},
+            extra_args={"replay-user-messages": None, "prompt-suggestions": None},
         )
 
     def handle(self, message: Any) -> None:
@@ -442,8 +442,6 @@ class ClaudeRun(Run):
                         # 等的那一轮已出结果、期间没有新追加的，就不必再等。
                         if not self._steers or self._steers == steers_at_close:
                             self._accepting = False  # 之后再发的消息由页面等这轮结束后作为新一轮发出
-                            if not self._setting("chat_suggestions", True):
-                                break  # 没开「猜你下一句」，不用再等
                             suggesting = True  # 再等一会儿「猜你下一句」，等不到就结束
                             self.settle()  # 页面这时就当这一轮结束了，不用陪着等
                             continue

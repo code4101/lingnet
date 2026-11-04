@@ -341,15 +341,15 @@ async function saveFolder(folder: WebFolder) {
 }
 const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key))
 /** 会话栏的设置：侧栏底部（手机在顶部）的「设置」按钮打开，侧栏空白处右键也行。行和网页组标题有自己的右键菜单，不抢。
- *  生命周期范围按浏览器记住；续流和「猜你下一句」是本机节点配置，各浏览器共用。 */
+ *  生命周期范围按浏览器记住；自动继续是本机节点配置，各浏览器共用。 */
 const settingsOpen = ref(false)
-type ChatSettings = Pick<NodeConfig, 'chat_retry_max' | 'chat_suggestions'>
+type ChatSettings = Pick<NodeConfig, 'chat_retry_max'>
 const chatSettings = ref<ChatSettings | null>(null)
 async function openSettings() {
   settingsOpen.value = true
   try {
     const { config } = await api.getNode()
-    chatSettings.value = { chat_retry_max: config.chat_retry_max, chat_suggestions: config.chat_suggestions }
+    chatSettings.value = { chat_retry_max: config.chat_retry_max }
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 async function saveChatSetting<K extends keyof ChatSettings>(key: K, value: ChatSettings[K]) {
@@ -608,10 +608,6 @@ onBeforeUnmount(() => {
           <el-input-number :model-value="chatSettings.chat_retry_max" :min="0" :max="20" size="small" controls-position="right"
                            @change="(v: number | undefined) => saveChatSetting('chat_retry_max', v ?? 0)" />
           <span class="unit">次</span>
-        </div>
-        <div class="setting">
-          <span class="setting-label" title="每轮结束后 AI 预测你的下一句，显示在输入框里，Tab 采用">猜你下一句</span>
-          <el-switch :model-value="chatSettings.chat_suggestions" size="small" @change="(v: string | number | boolean) => saveChatSetting('chat_suggestions', !!v)" />
         </div>
       </template>
     </el-dialog>

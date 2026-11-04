@@ -44,8 +44,6 @@ NODE_DEFAULTS: dict[str, Any] = {
     "remote_control": False,
     # Claude Code 会话（网页，及 iTerm2 终端里的续流钩子 auto-continue.sh）中途 API 报错：同一会话自动「继续」几次，用完后写交接文件、新开会话接替（不限次数）
     "chat_retry_max": 5,
-    # 每轮结束后给「猜你下一句」
-    "chat_suggestions": True,
 }
 EDITABLE_PEER_FIELDS = ("name", "url", "token", "notes")
 
