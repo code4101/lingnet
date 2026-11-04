@@ -156,17 +156,18 @@ def test_shown_families_switch(combos):
 def test_apps_follow_combos_and_overrides(combos):
     combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account:claude-code"]})
     combos.set_default("claude-code", "claude-opus-5-5")
-    cc = combos.app("session-cc")
+    cc = combos.app("codesync")
     assert (cc["harness"], cc["family"], cc["model"], cc["resource"]) == (
         "claude-code", "Claude", "claude-opus-5-5", "custom-hahamodel-claude")
     assert cc["options"]["resource"] == ["custom-hahamodel-claude", "account:claude-code"] and not cc["chosen"]
-    combos.set_app("session-cc", {"resource": "account:claude-code"})
-    assert combos.app("session-cc")["resource"] == "account:claude-code"
-    command, env, rid, model = combos.launch_app("session-cc", ["-p", "hi"])
+    combos.set_app("codesync", {"resource": "account:claude-code"})
+    assert combos.app("codesync")["resource"] == "account:claude-code"
+    command, env, rid, model = combos.launch_app("codesync", ["-p", "hi"])
     assert rid == "account:claude-code" and model == "claude-opus-5-5" and "--model" in command
-    combos.set_app("session-cc", {})
-    assert combos.app("session-cc")["chosen"] == {}
-    assert combos.app("session-cx")["error"]  # Codex 没配供应
+    combos.set_app("codesync", {})
+    assert combos.app("codesync")["chosen"] == {}
+    # 灵网会话 cc / cx 由会话输入框自己选，不在「应用」里
+    assert not {a["id"] for a in combos.apps()} & {"session-cc", "session-cx"}
 
 
 def test_session_channel_keeps_daily_config(combos):
@@ -177,7 +178,12 @@ def test_session_channel_keeps_daily_config(combos):
     assert channel["model"] == "claude-opus-5-5" and channel["resource"] == "custom-hahamodel-claude"
     settings = json.loads(combos.claude_settings(channel).read_text())
     assert settings == {"env": {"ANTHROPIC_BASE_URL": channel["base_url"], "ANTHROPIC_AUTH_TOKEN": "sk-secret-custom-hahamodel-claude"}}
-    assert combos.app("session-cc")["default_model"] == "claude-opus-5-5"
+    # 没有自己的默认模型时取搭配表的「默认模型」
+    combos.app_defaults.pop("session-cc")
+    combos.set_default("claude-code", "claude-opus-5-5")
+    assert combos.session_channel("session-cc")["model"] == "claude-opus-5-5"
+    assert combos.auto_resources("session-cc", ["", "claude-opus-5-5", "m"]) == {
+        "": "custom-hahamodel-claude", "claude-opus-5-5": "custom-hahamodel-claude", "m": ""}
 
 
 def test_session_options_tree_and_explicit_resource(combos):

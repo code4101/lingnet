@@ -48,12 +48,13 @@ HARNESSES: dict[str, dict[str, Any]] = {
 #: 留空的级取默认：模型默认是应用自己的默认（如会话 cc 用本机 Claude Code 配置的模型，见 Combos.app_defaults），
 #: 家族默认是那个模型的家族；应用没有默认模型才参考搭配表的默认模型。供应默认取搭配表那一格排第一的。
 APPS: list[dict[str, Any]] = [
-    {"id": "session-cc", "label": "灵网会话 cc", "harness": "claude-code", "harnesses": ["claude-code"]},
-    {"id": "session-cx", "label": "灵网会话 cx", "harness": "codex", "harnesses": ["codex"]},
     # 别的设备发来的请求：harness 跟设备设置里的 AI 走（Combos.app_harness），这里只定家族、模型、供应
     {"id": "peer", "label": "别的设备的请求", "harness": "claude-code", "harnesses": ["claude-code", "codex"]},
     {"id": "codesync", "label": "代码同步解冲突", "harness": "claude-code", "harnesses": ["claude-code"]},
 ]
+
+#: 灵网会话 cc / cx 不在「应用」里配：会话输入框自己选供应和模型，没选供应时取搭配表那格排第一的
+SESSION_APPS = {"session-cc": "claude-code", "session-cx": "codex"}
 
 #: 没勾选过显示哪些家族时，默认显示这几个。
 COMMON_FAMILIES = ["Claude", "GPT", "DeepSeek", "Qwen"]
@@ -763,27 +764,32 @@ class Combos:
 
     def session_channel(self, app_id: str, model: str = "", harness: str = "",
                         resource: str = "") -> dict[str, Any] | None:
-        """会话这类沿用日常配置目录的应用：只换渠道。model 是会话里选的（空即应用的模型）；
-        选的就是应用的模型用应用的供应，否则用搭配表里这个模型那格排第一的。account 为真表示走 harness 自带登录。
-        搭配表里根本没配到（取不到供应）时返回 None，由调用方照 harness 自己的配置跑。"""
-        try:
-            row = self.app(app_id)
-        except Exception:  # noqa: BLE001 — 资源宿主连不上等，照 harness 自己的配置跑
-            return None
-        hid = harness or row["harness"]
-        if resource:  # 会话里显式选了供应：账号可以不指定模型（用账号自己配的默认模型）
+        """沿用日常配置目录的会话（灵网会话 cc / cx、旁问）只换渠道。resource 是会话里显式选的供应
+        （账号可以不指定模型，用账号自己配的）；没选就用搭配表里这个模型那格排第一的。
+        model 为空取这个 harness 自己的默认模型，再不行取搭配表的「默认模型」。account 为真表示走 harness 自带登录。
+        取不到供应时返回 None，由调用方照 harness 自己的配置跑。"""
+        hid = harness or SESSION_APPS.get(app_id, "")
+        if not hid:
+            try:
+                row = self.app(app_id)
+            except Exception:  # noqa: BLE001 — 资源宿主连不上等，照 harness 自己的配置跑
+                return None
+            hid = row["harness"]
+            if not resource and not model:
+                model, resource = row["model"], row["resource"]
+        if resource:
             return self._channel(hid, model, resource)
-        if hid == row["harness"]:
-            model = model or row["model"]
-        rid = self._auto_resource(row, model, hid)
+        model = model or self._session_model(app_id, hid)
+        rid = self._first_resource(model, hid)
         return self._channel(hid, model, rid) if rid else None
 
-    def _auto_resource(self, row: dict[str, Any], model: str, hid: str) -> str:
-        """没显式选供应时用哪个：是应用的模型就用应用的供应，否则用搭配表里这格排第一的；取不到为空。"""
-        if not model or (not row["resource"] and model == row["model"]):
+    def _session_model(self, app_id: str, hid: str) -> str:
+        own = self.app_defaults.get(app_id, lambda: "")()
+        return own or self._data()["defaults"].get(hid, "")
+
+    def _first_resource(self, model: str, hid: str) -> str:
+        if not model:
             return ""
-        if hid == row["harness"] and model == row["model"]:
-            return row["resource"]
         try:
             return self.pick(model, hid)[2]
         except LookupError:
@@ -791,11 +797,8 @@ class Combos:
 
     def auto_resources(self, app_id: str, models: list[str]) -> dict[str, str]:
         """会话输入框显示用：这些模型没显式选供应时各会走哪个供应（空串即 harness 自己的配置）。"""
-        try:
-            row = self.app(app_id)
-        except Exception:  # noqa: BLE001
-            return {}
-        return {m: self._auto_resource(row, m or row["model"], row["harness"]) for m in models}
+        hid = SESSION_APPS.get(app_id, "")
+        return {m: self._first_resource(m or self._session_model(app_id, hid), hid) for m in models} if hid else {}
 
     def _channel(self, hid: str, model: str, rid: str) -> dict[str, Any]:
         if is_account(rid):
