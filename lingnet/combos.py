@@ -745,16 +745,27 @@ class Combos:
             return self._channel(hid, model, resource)
         if hid == row["harness"]:
             model = model or row["model"]
+        rid = self._auto_resource(row, model, hid)
+        return self._channel(hid, model, rid) if rid else None
+
+    def _auto_resource(self, row: dict[str, Any], model: str, hid: str) -> str:
+        """没显式选供应时用哪个：是应用的模型就用应用的供应，否则用搭配表里这格排第一的；取不到为空。"""
         if not model or (not row["resource"] and model == row["model"]):
-            return None
+            return ""
         if hid == row["harness"] and model == row["model"]:
-            rid = row["resource"]
-        else:  # 会话里另选了模型，或这次请求换了 harness：用搭配表那格排第一的
-            try:
-                _, _, rid = self.pick(model, hid)
-            except LookupError:
-                return None
-        return self._channel(hid, model, rid)
+            return row["resource"]
+        try:
+            return self.pick(model, hid)[2]
+        except LookupError:
+            return ""
+
+    def auto_resources(self, app_id: str, models: list[str]) -> dict[str, str]:
+        """会话输入框显示用：这些模型没显式选供应时各会走哪个供应（空串即 harness 自己的配置）。"""
+        try:
+            row = self.app(app_id)
+        except Exception:  # noqa: BLE001
+            return {}
+        return {m: self._auto_resource(row, m or row["model"], row["harness"]) for m in models}
 
     def _channel(self, hid: str, model: str, rid: str) -> dict[str, Any]:
         if is_account(rid):

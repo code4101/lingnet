@@ -461,7 +461,8 @@ export function createApi(binding: LingnetHostBinding) {
       model = '', effort = '', cwd = '', resource = '') =>
       data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`,
         { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd, resource })),
-    chatChannels: (ai: string) => data(http.get<SessionChannel[]>(`${ADMIN}/chat/${ai}/channels`)),
+    /** auto：没显式选供应时各模型会走哪个供应（空串为 AI 自己的配置） */
+    chatChannels: (ai: string) => data(http.get<{ channels: SessionChannel[]; auto: Record<string, string> }>(`${ADMIN}/chat/${ai}/channels`)),
     uploadFiles: (files: File[]) => {
       const form = new FormData()
       for (const file of files) form.append('files', file, file.name || 'pasted.png')

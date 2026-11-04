@@ -1118,7 +1118,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         for row in rows:
             if row["account"]:
                 row["families"] = [{"family": f, "models": ms} for f, ms in families.items()]
-        return rows
+        # 没显式选供应时各模型会走哪个供应，按钮上照样显示「供应 · 模型」
+        app = {"claude-code": "session-cc", "codex": "session-cx"}.get(ai, "")
+        models = sorted({"", *own, *(m for r in rows for f in r["families"] for m in f["models"])})
+        auto = await run_in_threadpool(node.combos.auto_resources, app, models) if app else {}
+        return {"channels": rows, "auto": auto}
 
     @router.post("/chat/{ai}/runs")
     async def chat_start(ai: str, payload: ChatRunRequest):
