@@ -85,8 +85,12 @@ class Outbox:
     # ---------- 页面操作 ----------
 
     def view(self, ai: str, session_id: str) -> dict[str, Any]:
-        return {"items": [self._public(row) for row in self.store.list_outbox(ai, session_id)],
-                "paused": self.store.outbox_paused(ai, session_id)}
+        """failed_turn：终端会话这一轮因 API 报错停下，排队的要等续流接着跑完才发。"""
+        rows = self.store.list_outbox(ai, session_id)
+        failed = any(row["channel"] == "terminal" and row["state"] == "pending" for row in rows) \
+            and self.terminals.turn_failed(session_id)
+        return {"items": [self._public(row) for row in rows],
+                "paused": self.store.outbox_paused(ai, session_id), "failed_turn": failed}
 
     def add(self, ai: str, session_id: str, channel: str, text: str, attachments: list[dict[str, Any]],
             options: dict[str, Any] | None = None, steer: bool = False, client_id: str | None = None) -> dict[str, Any]:

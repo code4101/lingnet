@@ -112,6 +112,7 @@ def test_terminal_queue_waits_after_api_error(box):
     box.terminals.finish("s1")
     run(box.tick())
     assert len(box.terminals.sent) == 1 and states(box, "claude-code", "s1") == [("第二条", "pending")]
+    assert box.view("claude-code", "s1")["failed_turn"]
     box.terminals.failed_turn = False  # 「继续」那一轮正常结束
     run(box.tick())
     assert [parts[0]["text"] for _, parts in box.terminals.sent] == ["第一条", "第二条"]

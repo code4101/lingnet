@@ -895,7 +895,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           </div>
           <div class="queue-list">
             <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
-              <span class="queued-mark">↳</span>
+              <span class="queued-state" :class="item.state" :title="item.error">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : '排队中' }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
@@ -908,8 +908,6 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
               <span v-if="item.attachments.length" class="queued-files">
                 <span v-for="p in item.attachments" :key="p.path" class="queued-file" :title="p.name">{{ p.name }}</span>
               </span>
-              <span v-if="item.state === 'sending'" class="queued-state">正在发送…</span>
-              <span v-else-if="item.state === 'failed'" class="queued-state failed" :title="item.error">未能发送</span>
               <span class="queued-tools">
                 <button
                   class="queued-icon" :title="item.state === 'failed' ? '就地修改，改完点重新发送' : '编辑：取回输入框修改，再发重新排队'"
@@ -1066,13 +1064,12 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .queued.failed .queued-text { cursor: text; }
 .queued-edit { flex: 1; min-width: 0; resize: vertical; font: inherit; line-height: 1.5; padding: 3px 6px; border: 1px solid #409eff; border-radius: 4px; outline: none; }
 .queued:hover { background: #fafbfc; }
-.queued-mark { flex: none; color: #c0c4cc; }
 .queued-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-files { flex: none; display: flex; align-items: center; gap: 3px; max-width: 40%; overflow: hidden; }
 .queued-files img { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; border: 1px solid #ebeef5; }
 .queued-file { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; }
-.queued-state { flex: none; color: #909399; font-size: 12px; }
-.queued-state.failed { color: #f56c6c; }
+.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
+.queued-state.failed { background: #fde2e2; color: #f56c6c; }
 .queued.sending .queued-text { color: #a8abb2; }
 .queued-tools { flex: none; display: flex; margin-left: auto; gap: 2px; opacity: 0; transition: opacity .12s; }
 .queued:hover .queued-tools, .queued:focus-within .queued-tools { opacity: 1; }

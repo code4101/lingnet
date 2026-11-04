@@ -204,22 +204,24 @@ watch(waiting, value => { if (value) void pullScreen() })
 /** 终端组发件箱：回车后消息先存进灵网库，由灵网后台一条一条交给 CC——CC 空闲才发下一条，每条各成一轮；
  *  「引导」的那条不等，立刻插进正在跑的这一轮。刷新页面、灵网重启都不丢；会话记录里出现了才从这里消失。 */
 const outbox = ref<OutboxItem[]>([])
+const failedTurn = ref(false)
 let outboxSeq = 0
 async function pullOutbox() {
   const session = current.value
   const ticket = ++outboxSeq
   try {
     const view = await api.outbox('claude-code', session.id)
-    if (ticket === outboxSeq && session.id === current.value.id) outbox.value = view.items
+    if (ticket === outboxSeq && session.id === current.value.id) { outbox.value = view.items; failedTurn.value = !!view.failed_turn }
   } catch { /* 下次轮询再取 */ }
 }
-watch(() => current.value.id, () => { outbox.value = []; void pullOutbox() })
+watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; void pullOutbox() })
 
 function outboxState(item: OutboxItem): string {
   if (item.state === 'pending') {
     if (!current.value.control) return '等会话回到终端'
     if (waiting.value) return '等确认完再发'
-    return item.steer ? '正在引导…' : '排队中'
+    if (item.steer) return '正在引导…'
+    return failedTurn.value ? '报错停下，等继续' : '排队中'
   }
   return { sending: '正在发送…', sent: '已发出', failed: '未能发送，自动重试', uncertain: '不确定发没发出' }[item.state]
 }
@@ -437,7 +439,7 @@ onBeforeUnmount(() => {
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
         <div v-for="item in outbox" :key="item.id" class="queued" :class="item.state">
-          <span class="queued-mark">{{ item.steer ? '⤴' : '↳' }}</span>
+          <span class="queued-state" :class="{ held: failedTurn && item.state === 'pending' && !item.steer }" :title="item.error || (failedTurn && item.state === 'pending' ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : '')">{{ outboxState(item) }}</span>
           <textarea
             v-if="editingItem === item.id" v-model="itemDraft" class="queued-edit" rows="3"
             @keydown="onItemKey($event, item)" @blur="saveItem(item)"
@@ -446,7 +448,6 @@ onBeforeUnmount(() => {
             v-else class="queued-text" :class="{ editable: editable(item) }"
             :title="editable(item) ? '点击修改' : item.text" @click="editItem(item)"
           >{{ item.text }}</span>
-          <span class="queued-state" :title="item.error">{{ outboxState(item) }}</span>
           <span v-if="editable(item)" class="queued-tools">
             <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
             <button v-if="item.state === 'uncertain'" title="确定没发出去，重新发送" @click="resendItem(item)">重发</button>
@@ -493,14 +494,14 @@ onBeforeUnmount(() => {
 .choice-option:hover { border-color: #409eff; color: #409eff; }
 .choice-option.selected { border-color: #409eff; }
 .queue { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
-.queued { display: flex; align-items: flex-start; gap: 6px; padding: 3px 8px; border-radius: 6px; background: #f5f7fa; font-size: 13px; color: #606266; }
-.queued-mark { flex: none; color: #c0c4cc; }
+.queued { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: #f5f7fa; font-size: 13px; color: #606266; }
 .queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-text.editable { cursor: text; }
 .queued-edit { flex: 1; min-width: 0; font: inherit; border: 1px solid #409eff; border-radius: 4px; padding: 2px 6px; outline: none; resize: vertical; }
-.queued-state { flex: none; color: #909399; font-size: 12px; }
+.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #e9ecf1; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
+.queued-state.held { background: #fdf6ec; color: #e6a23c; }
 .queued.failed, .queued.uncertain { background: #fef0f0; }
-.queued.failed .queued-state, .queued.uncertain .queued-state { color: #f56c6c; }
+.queued.failed .queued-state, .queued.uncertain .queued-state { background: #fde2e2; color: #f56c6c; }
 .queued-tools { flex: none; display: flex; gap: 2px; }
 .queued-tools button { border: 0; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; padding: 0 4px; }
 .queued-tools button:hover { color: #409eff; }
