@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { errorMessage, formatTime, useApi, type ComboApp, type ComboOption, type ComboResource, type CombosView, type Harness } from './api'
@@ -219,6 +219,26 @@ const familyOrder = computed(() => ordered('families', [...view.value?.all_famil
   (familyCount.value.get(y) ?? 0) - (familyCount.value.get(x) ?? 0) || x.localeCompare(y)), f => f))
 /** 配过的家族行（或单配模型）照显示，不能在清单里取消 */
 const configuredFamily = (f: string) => Object.keys(view.value?.routes ?? {}).some(k => isFamily(k) ? k.slice(1) === f : familyOf(k) === f)
+/** 家族清单一处弹出：搭配表头的按钮、供应行的「其他」都点开它 */
+const famAnchor = ref<HTMLElement>()
+const famOpen = ref(false)
+function openFamilies(event: MouseEvent) {
+  const el = event.currentTarget as HTMLElement
+  famOpen.value = !(famOpen.value && famAnchor.value === el)
+  famAnchor.value = el
+}
+function closeFamilies(event: PointerEvent) {
+  const t = event.target as Element | null
+  if (famOpen.value && !t?.closest('.fam-pop') && !famAnchor.value?.contains(t)) famOpen.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', closeFamilies))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', closeFamilies))
+/** 「其他」里各家族和模型数 */
+function otherTitle(items: string[]) {
+  const by = new Map<string, number>()
+  for (const m of items) by.set(familyOf(m), (by.get(familyOf(m)) ?? 0) + 1)
+  return [...by.entries()].sort(([, a], [, b]) => b - a).map(([f, n]) => `${f} ${n}`).join('\n') + '\n\n点开勾选要单独显示的家族、拖动排顺序'
+}
 async function toggleFamily(f: string, on: boolean) {
   const shown = view.value?.shown_families ?? []
   try {
@@ -308,7 +328,7 @@ async function setApp(app: ComboApp, level: AppLevel, value: string) {
   try { await api.setComboApp(app.id, chosen); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 // 组里多个供应时去掉重复的供应商名前缀
-const resColumns = 3
+const resColumns = 4
 function shortLabel(label: string, provider: string) {
   const rest = label.replace(new RegExp(`^${provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[·:/-]?\\s*`, 'i'), '')
   return rest || label
@@ -352,21 +372,7 @@ function shortLabel(label: string, provider: string) {
       <header>
         <h3>搭配</h3>
         <span class="muted">格子里是按顺序用的供应，留空即不提供</span>
-        <el-popover trigger="click" placement="bottom-start" width="auto" :show-arrow="false">
-          <template #reference><button class="add-btn">模型家族 {{ view?.families.length ?? 0 }}/{{ view?.all_families.length ?? 0 }}</button></template>
-          <!-- 拖动排优先级，勾选的才单独显示 -->
-          <div class="fam-list">
-            <div v-for="f in familyOrder" :key="f" class="fam-opt drag" :class="{ over: overId === f }" draggable="true"
-                 @dragstart="dragStart($event, 'families', f)" @dragover.prevent="dragOver('families', f)" @drop="dropAt('families', f, familyOrder)">
-              <span class="grip">⋮⋮</span>
-              <el-checkbox :model-value="view?.families.includes(f)"
-                           :disabled="configuredFamily(f)" :title="configuredFamily(f) ? '已配置，去掉这个家族的行后才能隐藏' : ''"
-                           @change="(on: unknown) => toggleFamily(f, !!on)">
-                {{ f }} <span class="muted">{{ familyCount.get(f) || '' }}</span>
-              </el-checkbox>
-            </div>
-          </div>
-        </el-popover>
+        <button class="add-btn" @click="openFamilies">模型家族 {{ view?.families.length ?? 0 }}/{{ view?.all_families.length ?? 0 }}</button>
       </header>
       <div class="matrix" :style="{ gridTemplateColumns: `max-content repeat(${harnesses.length}, minmax(130px, max-content))` }">
         <div class="corner" />
@@ -483,8 +489,13 @@ function shortLabel(label: string, provider: string) {
               </div>
               <div v-if="r.kind === 'account'" class="res-key" />
               <div v-else class="res-key muted" title="双击复制 Key" @dblclick="copyKey(r)">•••</div>
+              <div class="res-bal" :class="{ low: r.balance?.low }" :title="r.balance ? `${formatTime(r.balance.observed_at)} 采集` : ''">
+                <a v-if="r.balance?.url" :href="r.balance.url" target="_blank" rel="noopener noreferrer">{{ r.balance.text }}</a>
+                <template v-else>{{ r.balance?.text }}</template>
+              </div>
               <div class="res-fams">
-                <span v-for="g in familiesOf(r.models)" :key="g.family" class="fam-tag" :class="{ other: g.family === OTHER }" :title="g.items.join('\n')">
+                <span v-for="g in familiesOf(r.models)" :key="g.family" class="fam-tag" :class="{ other: g.family === OTHER }"
+                      :title="g.family === OTHER ? otherTitle(g.items) : g.items.join('\n')" @click="g.family === OTHER && openFamilies($event)">
                   {{ g.family }} <span class="muted">{{ g.items.length }}</span>
                 </span>
               </div>
@@ -496,6 +507,22 @@ function shortLabel(label: string, provider: string) {
         </div>
       </div>
     </section>
+
+    <el-popover :visible="famOpen" virtual-triggering :virtual-ref="famAnchor" placement="bottom-start" width="auto"
+                :show-arrow="false" popper-class="fam-pop">
+          <!-- 拖动排优先级，勾选的才单独显示 -->
+          <div class="fam-list">
+            <div v-for="f in familyOrder" :key="f" class="fam-opt drag" :class="{ over: overId === f }" draggable="true"
+                 @dragstart="dragStart($event, 'families', f)" @dragover.prevent="dragOver('families', f)" @drop="dropAt('families', f, familyOrder)">
+              <span class="grip">⋮⋮</span>
+              <el-checkbox :model-value="view?.families.includes(f)"
+                           :disabled="configuredFamily(f)" :title="configuredFamily(f) ? '已配置，去掉这个家族的行后才能隐藏' : ''"
+                           @change="(on: unknown) => toggleFamily(f, !!on)">
+                {{ f }} <span class="muted">{{ familyCount.get(f) || '' }}</span>
+              </el-checkbox>
+            </div>
+          </div>
+    </el-popover>
 
     <el-dialog :model-value="!!editing" :title="editing?.id ? editing.label : '新供应'" width="min(520px, 92vw)" @close="editing = undefined">
       <el-form v-if="editing" label-width="72px" size="small" class="ch-form">
@@ -555,9 +582,14 @@ function shortLabel(label: string, provider: string) {
 .ch-form :deep(.el-select) { width: 160px; }
 .ch-del { float: left; }
 .res-key { padding: 4px 0; }
+.res-bal { padding: 4px 0; white-space: nowrap; color: #606266; font-variant-numeric: tabular-nums; }
+.res-bal a { color: inherit; text-decoration: none; }
+.res-bal a:hover { color: #409eff; }
+.res-bal.low { color: #e6a23c; }
 .res-fams { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; }
 .fam-tag { white-space: nowrap; cursor: default; }
-.fam-tag.other { color: #909399; }
+.fam-tag.other { color: #909399; cursor: pointer; }
+.fam-tag.other:hover { color: #409eff; }
 .fam-opt { display: flex; align-items: center; gap: 6px; }
 .card { box-sizing: border-box; background: #fff; border: 1px solid #ebeef5; border-radius: 10px; padding: 14px 18px; }
 .card header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }

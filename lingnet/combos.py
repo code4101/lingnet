@@ -267,7 +267,9 @@ class Combos:
                          "provider_label": plabel, "protocols": [p for p in PROTOCOL_LABELS if p in endpoints],
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
                          "key_hint": item.get("key_hint") or "", "base_url": item.get("base_url") or "",
-                         "kind": item.get("kind") or "openai_compatible"})
+                         "kind": item.get("kind") or "openai_compatible",
+                         # 资源宿主定时采的余额（每天至少一次），没有就不显示：{text, observed_at(秒), url?, low?}
+                         "balance": item.get("balance") or None})
         return self._place_accounts(rows, self._account_rows(rows)), error
 
     def _place_accounts(self, rows: list[dict[str, Any]], accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:

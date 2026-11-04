@@ -265,6 +265,8 @@ export interface Harness {
 export interface ComboResource {
   id: string; label: string; provider: string; provider_label: string; protocols: string[]
   models: string[]; default_model: string; key_hint: string; base_url: string; kind: string
+  /** 资源宿主定时采的余额；text 如「¥18.52」「本周剩 62%」，low 为快用完 */
+  balance?: { text: string; observed_at: number; url?: string; low?: boolean } | null
   /** kind 为 account：harness 自带的官方账号，没有 Key，只能放进这个 harness 那列 */
   harness?: string; patterns?: string[]
 }
