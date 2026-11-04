@@ -162,8 +162,8 @@ export interface PermissionAnswer { allow: boolean; message?: string; interrupt?
 // ---------- 会话（网页 / 终端 / 自动 / 历史 四组互斥） ----------
 
 /** device：「工程」条目，即和一台设备互发的消息与文件 */
-/** 生命周期统计口径：回复（提问到这一轮结束）、模型输出、工具运行 */
-export type SpanKind = 'turn' | 'model' | 'tool'
+/** 生命周期统计口径：回复（提问到这一轮结束）、模型输出 */
+export type SpanKind = 'turn' | 'model'
 export type SessionAi = 'claude-code' | 'codex' | 'device'
 export interface BtwAnswer {
   answer: string; duration_ms: number
@@ -378,7 +378,7 @@ export function createApi(binding: LingnetHostBinding) {
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     },
 
-    /** spans：生命周期统计口径，turn 回复、model 模型输出、tool 工具运行 */
+    /** spans：生命周期统计口径，turn 回复、model 模型输出 */
     sessions: (spans: SpanKind = 'turn') => data(http.get<SessionsView>(`${ADMIN}/sessions`, { params: { spans } })),
     /** 历史组：按时间倒序分页，q 按名称/工作目录/id 过滤。 */
     sessionHistory: (offset = 0, limit = 30, q = '', ais: string[] = []) =>

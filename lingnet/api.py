@@ -974,7 +974,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.get("/sessions")
     def list_sessions(spans: str = "turn"):
-        """spans：生命周期统计口径，turn 回复、model 模型输出、tool 工具运行。"""
+        """spans：生命周期统计口径，turn 回复、model 模型输出。"""
         return sessions.overview(spans if spans in KINDS else "turn")
 
     @router.get("/sessions/history")

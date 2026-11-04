@@ -428,12 +428,11 @@ function setAxisHours(hours: number) {
   axisHours.value = hours
   writeStorage(AXIS_RANGE_KEY, String(hours))
 }
-/** 统计口径：回复（提问到这一轮结束，默认）、模型输出（只算模型在生成）、工具运行（只算命令、工具在跑）；按浏览器记住。 */
+/** 统计口径：回复（提问到这一轮结束，默认）、模型输出（只算模型在生成）；按浏览器记住。 */
 const SPAN_KIND_KEY = 'lingnet:sessions:span-kind'
 const SPAN_KINDS: { value: SpanKind; label: string; tip: string }[] = [
   { value: 'turn', label: '回复', tip: '每次回复从提问到这一轮结束画一段' },
   { value: 'model', label: '模型输出', tip: '只画模型在生成的时段（含等接口），跑工具的时间不算' },
-  { value: 'tool', label: '工具运行', tip: '只画命令、工具在跑的时段（含等你确认权限），模型生成的时间不算' },
 ]
 const spanKind = ref<SpanKind>(SPAN_KINDS.some(k => k.value === readStorage(SPAN_KIND_KEY)) ? readStorage(SPAN_KIND_KEY) as SpanKind : 'turn')
 function setSpanKind(kind: SpanKind) {
