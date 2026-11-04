@@ -232,7 +232,9 @@ async function send(): Promise<void> {
   draft.value = ''
   images.value = []
   pending.value = [...pending.value, item]
-  if (item.state === 'sending') await deliver(item)
+  // 改状态要改响应式的那份，界面才跟着变
+  const live = pending.value[pending.value.length - 1]!
+  if (live.state === 'sending') await deliver(live)
 }
 
 /** 发一条排队的消息；重试沿用同一个请求编号，后端去重，不会重复进终端。 */
