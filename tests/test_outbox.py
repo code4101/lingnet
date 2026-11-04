@@ -229,6 +229,16 @@ def test_chat_queue_runs_in_order_and_survives_restart(box, tmp_path):
     assert len(chat.runs) == 2
 
 
+def test_chat_queue_holds_before_restart(box):
+    """灵网要重启：排队的本机对话消息不开新的一轮（重启会把它杀掉），放开后照常发。"""
+    box.hold()
+    box.add("codex", "c1", "chat", "一", [])
+    assert run(box.dispatch("codex", "c1")) is None
+    assert box.view("codex", "c1")["holding"] and states(box, "codex", "c1") == [("一", "pending")]
+    box.hold_until = 0
+    assert run(box.dispatch("codex", "c1")).prompt == "一"
+
+
 def test_chat_queue_waits_for_handoff_and_moves(box, tmp_path):
     """网页对话续流接替：新会话还没拿到 id 时旧会话的队列不另开一轮；接替完成后转到新会话。"""
     from lingnet.sessions import Sessions

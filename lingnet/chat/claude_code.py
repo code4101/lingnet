@@ -166,6 +166,19 @@ def _insert_by_time(items: list[dict[str, Any]], extra: list[dict[str, Any]]) ->
     return result + pending
 
 
+#: 一轮被打断（停止、宿主重启）后再发消息，CC 给那一轮补一条 model 为 <synthetic> 的占位回复「No response requested.」
+INTERRUPTED_ITEM = {"kind": "result", "text": "已中断，没有回复", "error": True}
+
+
+def _placeholder(model: Any, content: Any) -> bool:
+    """CC 补的占位回复（API 报错等同样是 <synthetic>，照常显示）。"""
+    if model != "<synthetic>":
+        return False
+    blocks = content if isinstance(content, list) else [content]
+    texts = [b.get("text") if isinstance(b, dict) else getattr(b, "text", b) for b in blocks]
+    return [str(t or "").strip() for t in texts] == ["No response requested."]
+
+
 def _input_echo(message: Any) -> bool:
     """replay-user-messages 回显的用户输入（不是工具结果）。"""
     if not isinstance(message, UserMessage) or message.parent_tool_use_id:
@@ -302,6 +315,8 @@ class ClaudeRun(Run):
                 return
             content = message.content if isinstance(message.content, list) else [TextBlock(text=message.content)]
             items = [item for item in map(_block_item, content) if item and _visible(item)]
+            if isinstance(message, AssistantMessage) and _placeholder(getattr(message, "model", None), message.content):
+                items = [dict(INTERRUPTED_ITEM)]
             if isinstance(message, UserMessage):
                 items = [item for item in items if item["kind"] == "tool_result"]
             if items:
@@ -600,6 +615,9 @@ class ClaudeChat(ChatBackend):
                 continue
             ts = stamps.get(message.uuid)
             content = (message.message or {}).get("content")
+            if message.type == "assistant" and _placeholder((message.message or {}).get("model"), content):
+                items.append({**INTERRUPTED_ITEM, **({"ts": ts} if ts else {})})
+                continue
             blocks = content if isinstance(content, list) else [content]
             for index, block in enumerate(blocks):
                 item = _dict_block_item(message.type, block)

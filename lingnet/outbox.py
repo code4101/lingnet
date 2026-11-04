@@ -67,6 +67,10 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
+#: 请求重启后最多压住多久（mf 的更新命令要先构建、发布前端再重启宿主）
+HOLD_FOR_RESTART = 20 * 60
+
+
 class Outbox:
     def __init__(self, store: Store, terminals: Terminals, chats: dict[str, Any] | None = None):
         self.store = store
@@ -74,6 +78,8 @@ class Outbox:
         #: 本机对话后端（ai → ChatBackend），节点建好对话后端后再填进来
         self.chats: dict[str, Any] = chats if chats is not None else {}
         self._lock = threading.RLock()
+        #: 更新等着重启时先不开新的本机对话轮次（重启会把它杀掉，CC 下次只补一句 No response requested.），到点自动放开
+        self.hold_until = 0.0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
@@ -92,7 +98,7 @@ class Outbox:
         failed = any(row["channel"] == "terminal" and row["state"] == "pending" for row in rows) \
             and self.terminals.turn_failed(session_id)
         return {"items": [self._public(row) for row in rows],
-                "paused": self.store.outbox_paused(ai, session_id), "failed_turn": failed}
+                "paused": self.store.outbox_paused(ai, session_id), "failed_turn": failed, "holding": self.holding()}
 
     def add(self, ai: str, session_id: str, channel: str, text: str, attachments: list[dict[str, Any]],
             options: dict[str, Any] | None = None, steer: bool = False, client_id: str | None = None) -> dict[str, Any]:
@@ -333,6 +339,13 @@ class Outbox:
 
     # ---------- 本机对话 ----------
 
+    def hold(self, seconds: float = HOLD_FOR_RESTART) -> None:
+        """灵网要重启：排队的本机对话消息先留在队列里，重启后再发；重启没发生时到点自动放开。"""
+        self.hold_until = time.time() + seconds
+
+    def holding(self) -> bool:
+        return time.time() < self.hold_until
+
     async def _chat_session(self, ai: str, sid: str, rows: list[dict[str, Any]]) -> Any:
         """返回这次开起的一轮（没开新的一轮为 None）。"""
         chat = self.chats.get(ai)
@@ -342,6 +355,8 @@ class Outbox:
         runs = [run for run in chat.runs.values() if not run.done
                 and (run.session_id == sid or getattr(run, "replaces", None) == sid)]
         busy = next((run for run in runs if run.busy), None)
+        if not busy and self.holding():
+            return None
         pending = sorted([row for row in rows if row["state"] == "pending"], key=lambda row: not row["steer"])
         if busy:
             for row in [row for row in pending if row["steer"]]:

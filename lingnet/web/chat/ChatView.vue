@@ -522,6 +522,7 @@ function onDrop(event: DragEvent) {
  *  不能的（Codex）先打断这一轮再发这条；输入框里 ⌘/Ctrl+回车 同样是引导。还没有会话 id 的新会话，第一条直接开一轮。 */
 const queued = ref<OutboxItem[]>([])
 const queuePaused = ref(false)
+const queueHolding = ref(false)
 let outboxTicket = 0
 async function pullOutbox() {
   const id = sessionId.value
@@ -532,6 +533,7 @@ async function pullOutbox() {
     if (ticket !== outboxTicket || sessionId.value !== id) return
     queued.value = view.items
     queuePaused.value = view.paused
+    queueHolding.value = !!view.holding
     // 发件箱在后台开起了下一轮：接上它（从头读事件，第一条就是发的那条消息）
     if (!run.value && !starting.value) {
       const active = (await api.listRuns(ai)).find(r => r.session_id === id && !r.done)
@@ -896,7 +898,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           </div>
           <div class="queue-list">
             <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
-              <span class="queued-state" :class="item.state" :title="item.error">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : '排队中' }}</span>
+              <span class="queued-state" :class="[item.state, { held: queueHolding && item.state === 'pending' }]" :title="item.error || (queueHolding && item.state === 'pending' ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
@@ -1073,6 +1075,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .queued-file { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; }
 .queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
 .queued-state.failed { background: #fde2e2; color: #f56c6c; }
+.queued-state.held { background: #fdf6ec; color: #e6a23c; }
 .queued.sending .queued-text { color: #a8abb2; }
 .queued-tools { flex: none; display: flex; margin-left: auto; gap: 2px; opacity: 0; transition: opacity .12s; }
 .queued:hover .queued-tools, .queued:focus-within .queued-tools { opacity: 1; }

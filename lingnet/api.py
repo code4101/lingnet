@@ -587,6 +587,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         """空闲后重启（等在跑的轮次与本机对话结束），由进程托管（launchd 等）拉起新进程、加载新代码。"""
         if service is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "嵌入模式随宿主重启")
+        node.outbox.hold()
         service["request_restart"]()
         return service_view()
 
@@ -594,12 +595,14 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     def code_updated() -> str:
         if service is not None:
+            node.outbox.hold()
             service["request_restart"]()
             return "空闲后重启生效"
         # 嵌入模式：设备设置里配了「代码更新后执行」（如 mf 上重启 CodeYun 并发布公网前端）就空闲后执行。
         command = str(node.config_store.local_setting("after_code_update") or "").strip()
         if not command:
             return "宿主重启后生效"
+        node.outbox.hold()
         run_when_idle(node.platform, command, lambda: bool(node.running_turns()) or any(
             not run.done for chat in chats.values() for run in chat.runs.values()))
         return "空闲后执行更新命令（重启宿主、发布）"
@@ -1228,6 +1231,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         try:
             if not payload.prompt.strip() and not payload.attachments:
                 raise ChatError("消息不能为空")
+            if node.outbox.holding():
+                raise ChatError("灵网正在更新，重启后（几分钟内）再发")
             run = backend(ai).start_run(payload.prompt, payload.session_id, payload.permission_mode,
                                         [a.model_dump() for a in payload.attachments], payload.model, payload.effort,
                                         payload.cwd, payload.resource)
