@@ -3,7 +3,8 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 
 /** 提问概览轴（同 VS Code 滚动条上的标记）：消息区右边贴着滚动条一条竖轴，整段对话按比例折算到轴上，
  *  每条提问在它的位置画一段、长短按气泡高度折算；当前读到的那条加深。悬停看提问和回复开头，点一下跳过去。
- *  和 StickyPrompt 一样按 .user-bubble 认提问，放在消息区（scroller）里，高度为 0、钉在可见区域，不占版面。 */
+ *  和 StickyPrompt 一样按 .user-bubble 认提问，放在消息区（scroller）里，高度为 0、钉在可见区域，不占版面。
+ *  触屏没有悬停：点一段直接跳过去，同时把这条提问的预览亮一会儿；热区加宽好点中。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
 type Mark = { el: HTMLElement; prompt: string; top: number; height: number }
@@ -71,6 +72,14 @@ function enter(i: number) {
   hover.value = i
   peek.value = { top: m ? m.top + m.height / 2 : 0, reply: props.scroller && m ? replyOf(m.el, props.scroller) : '' }
 }
+let peekTimer = 0
+/** 触屏点击：先亮预览再跳，预览 1.5 秒后收起 */
+function tap(i: number, event: PointerEvent) {
+  if (event.pointerType === 'mouse') return
+  enter(i)
+  clearTimeout(peekTimer)
+  peekTimer = window.setTimeout(() => { if (hover.value === i) hover.value = -1 }, 1500)
+}
 function jump(i: number) {
   const el = props.scroller
   const target = marks.value[i]?.el
@@ -99,6 +108,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   resize?.disconnect()
   cancelAnimationFrame(frame)
+  clearTimeout(peekTimer)
 })
 </script>
 
@@ -107,7 +117,7 @@ onBeforeUnmount(() => {
     <div v-if="marks.length > 1" class="rail" :style="box" @mouseleave="hover = -1">
       <button
         v-for="(m, i) in marks" :key="i" type="button" class="mark" :class="{ on: i === current, hot: i === hover }"
-        :style="hit(m)" :aria-label="m.prompt" @mouseenter="enter(i)" @focus="enter(i)" @click="jump(i)"
+        :style="hit(m)" :aria-label="m.prompt" @mouseenter="enter(i)" @focus="enter(i)" @pointerup="tap(i, $event)" @click="jump(i)"
       ><i :style="{ height: `${m.height}px` }" /></button>
       <div v-if="marks[hover]" class="peek" :style="{ top: `${peek.top}px` }">
         <div class="q">{{ marks[hover]!.prompt }}</div>
@@ -129,6 +139,11 @@ onBeforeUnmount(() => {
 .peek { position: absolute; right: 16px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
 .q { color: #303133; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .a { margin-top: 4px; color: #909399; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
-/* 靠悬停预览，触屏不显示 */
-@media (hover: none) { .prompt-rail { display: none; } }
+/* 触屏：热区加宽到 16px（段本身仍 6px 贴右缘），预览放到轴左边不挡手指 */
+@media (hover: none) {
+  .rail { width: 16px; }
+  .mark { width: 16px; justify-content: flex-end; }
+  .mark i { width: 6px; }
+  .peek { right: 22px; width: min(300px, 70vw); }
+}
 </style>
