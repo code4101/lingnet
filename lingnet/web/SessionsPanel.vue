@@ -341,7 +341,7 @@ async function saveFolder(folder: WebFolder) {
 }
 const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key))
 /** 会话栏的设置：侧栏底部（手机在顶部）的「设置」按钮打开，侧栏空白处右键也行。行和网页组标题有自己的右键菜单，不抢。
- *  时间轴范围按浏览器记住；续流和「猜你下一句」是本机节点配置，各浏览器共用。 */
+ *  生命周期范围按浏览器记住；续流和「猜你下一句」是本机节点配置，各浏览器共用。 */
 const settingsOpen = ref(false)
 type ChatSettings = Pick<NodeConfig, 'chat_retry_max' | 'chat_handoff_max' | 'chat_suggestions'>
 const chatSettings = ref<ChatSettings | null>(null)
@@ -397,11 +397,11 @@ function spinStyle(s: Session) {
   if (rate <= 0) return { animationPlayState: 'paused' }
   return { animationDuration: `${Math.min(4, Math.max(0.3, 10 / rate)).toFixed(2)}s` }
 }
-/** 时间轴：每组从组里最早的记录到现在画一条轴（不画底色），每个会话在工作的时段画实线、颜色随 AI。
+/** 生命周期：每组从组里最早的记录到现在共用一条轴，每个会话的每次回复从提问到停下画一段细线、颜色随 AI，空闲处不画。
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
 const axisNow = ref(Date.now())
 let axisTimer = 0
-/** 时间轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；在「设置」里改，按浏览器记住。 */
+/** 轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；在「设置」里改，按浏览器记住。 */
 const AXIS_RANGE_KEY = 'lingnet:sessions:axis-hours'
 const AXIS_RANGES = [{ hours: 0, label: '不限' }, { hours: 168, label: '最近 7 天' }, { hours: 24, label: '最近 24 小时' }, { hours: 6, label: '最近 6 小时' }]
 const axisHours = ref(Number(readStorage(AXIS_RANGE_KEY)) || 0)
@@ -417,13 +417,15 @@ function axisOf(items: Session[]): Axis | null {
   const from = Math.max(Math.min(...starts), limit)
   return axisNow.value > from ? { from, span: axisNow.value - from } : null
 }
+const pct = (x: number) => `${Math.round(x * 10000) / 100}%`
+/** 每段至少 1px，相邻两段之间留 1px 缝，挨得近的回复也分得开 */
 function segments(s: Session, axis: Axis) {
   const spans = (s.spans ?? []).map(([a = 0, b = 0]) => [a, b] as [number, number])
   const last = spans[spans.length - 1]
   if (last && running(s)) last[1] = axisNow.value
   return spans.filter(([, b]) => b >= axis.from).map(([a, b]) => {
     a = Math.max(a, axis.from)
-    return { left: `${((a - axis.from) / axis.span) * 100}%`, width: `max(1px, ${((b - a) / axis.span) * 100}%)` }
+    return { left: pct((a - axis.from) / axis.span), width: `max(1px, calc(${pct((b - a) / axis.span)} - 1px))` }
   })
 }
 
@@ -593,7 +595,7 @@ onBeforeUnmount(() => {
     </aside>
     <el-dialog v-model="settingsOpen" title="会话栏设置" width="min(360px, 92vw)" append-to-body>
       <div class="setting">
-        <span class="setting-label" title="时间轴从多久以前画起；不限 = 从组里最早的记录画起">时间轴范围</span>
+        <span class="setting-label" title="生命周期轴从多久以前画起；不限 = 从组里最早的记录画起">生命周期范围</span>
         <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
           <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
         </el-radio-group>
@@ -684,8 +686,8 @@ onBeforeUnmount(() => {
 .side-settings { flex: none; align-self: flex-start; margin: 0 0 8px 8px; padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
 .side-settings:hover { background: #f0f2f5; color: #606266; }
 :global(.sessions-context-menu) { width: max-content; }
-.timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 2px; pointer-events: none; }
-.timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .55; border-radius: 1px; }
+.timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 1.5px; pointer-events: none; }
+.timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .45; border-radius: 1px; }
 .row { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }

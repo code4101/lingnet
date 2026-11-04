@@ -45,3 +45,16 @@ def test_turn_covers_silent_tool_runs(tmp_path):
     ]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert [(b - a) // 60_000 for a, b in Activity().spans(path)] == [10, 20, 0]
+
+
+def test_each_reply_is_its_own_span(tmp_path):
+    path = tmp_path / "s.jsonl"
+    rows = [  # CC 两轮只隔 1 分钟，也各自成段
+        {"type": "user", "timestamp": "2026-11-03T01:00:00Z"},
+        {"type": "system", "subtype": "turn_duration", "durationMs": 300_000, "timestamp": "2026-11-03T01:05:00Z"},
+        {"type": "user", "timestamp": "2026-11-03T01:06:00Z"},
+        {"type": "system", "subtype": "turn_duration", "durationMs": 120_000, "timestamp": "2026-11-03T01:08:00Z"},
+        {"type": "user", "timestamp": "2026-11-03T01:09:00Z"},  # 正在跑的这一轮
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [(b - a) // 60_000 for a, b in Activity().spans(path)] == [5, 2, 0]
