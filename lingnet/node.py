@@ -141,8 +141,6 @@ class Node:
             return normalize_url(value) if str(value).strip() else ""
         if key == "chat_retry_max":
             return max(0, min(int(value), 20))
-        if key == "chat_handoff_max":
-            return max(0, min(int(value), 10))
         if key == "chat_suggestions":
             return bool(value)
         if key == "timeout_seconds":  # 连续无输出多久判卡死，不是总时长

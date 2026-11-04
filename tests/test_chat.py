@@ -344,7 +344,6 @@ def test_api_error_retries_with_continue(client, lingnet, flaky):
 
 
 def test_api_error_gives_up_after_max(client, lingnet, flaky, monkeypatch):
-    lingnet.node.save_config({"chat_handoff_max": 0})
     flaky.script = ["error"] * 6
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
     retries = [e for e in events(client, run["run_id"]) if e["type"] == "retry"]
@@ -353,7 +352,6 @@ def test_api_error_gives_up_after_max(client, lingnet, flaky, monkeypatch):
 
 
 def test_synthetic_api_errors_do_not_reset_retry_count_or_repeat_in_stream(client, lingnet, flaky, monkeypatch):
-    lingnet.node.save_config({"chat_handoff_max": 0})
     flaky.script = ["synthetic-generic"] * 6
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
     seen = list(events(client, run["run_id"]))
@@ -420,8 +418,8 @@ def test_rename_feedback_tag_api(client, lingnet, monkeypatch):
 
 
 def test_retry_settings_come_from_node_config(client, lingnet, flaky):
-    # 会话栏「设置」里改的重试次数生效；不接替时用完即停
-    lingnet.node.save_config({"chat_retry_max": 2, "chat_handoff_max": 0})
+    # 会话栏「设置」里改的重试次数生效；找不到会话记录、接替不了时用完即停
+    lingnet.node.save_config({"chat_retry_max": 2})
     flaky.script = ["error"] * 3
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
     retries = [e for e in events(client, run["run_id"]) if e["type"] == "retry"]
@@ -489,3 +487,18 @@ def test_run_uses_picked_resource(client, lingnet, flaky, monkeypatch):
                                                           "model": "deepseek-v4-pro", "resource": "opencode-go"}).json()
     list(events(client, run["run_id"]))
     assert calls == [("session-cc", "deepseek-v4-pro", "", "opencode-go")]
+
+
+def test_handoff_is_unlimited(client, lingnet, flaky, monkeypatch, tmp_path):
+    """接替上来的会话又连续失败：再接替一次，不因次数停下。"""
+    claude_dir = tmp_path / "claude"
+    monkeypatch.setattr(lingnet.node.terminals, "claude_dir", claude_dir)
+    (claude_dir / "projects" / "p").mkdir(parents=True)
+    for sid in ("s1", "s7", "s13"):
+        (claude_dir / "projects" / "p" / f"{sid}.jsonl").write_text(
+            json.dumps({"type": "user", "message": {"content": "干活"}}), encoding="utf-8")
+    flaky.script = ["error"] * 18 + ["ok"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions"}).json()
+    seen = list(events(client, run["run_id"]))
+    handoffs = [e["from_session"] for e in seen if e["type"] == "retry" and e.get("handoff")]
+    assert handoffs == ["s1", "s7", "s13"] and not any(e.get("gave_up") for e in seen) and seen[-1]["type"] == "done"

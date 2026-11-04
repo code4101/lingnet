@@ -42,9 +42,8 @@ NODE_DEFAULTS: dict[str, Any] = {
     "share_files": True,
     # 允许持有本机令牌的设备删除本机文件（移进回收站，可恢复）、运行命令。权限高，默认关闭，在配置页打开。
     "remote_control": False,
-    # Claude Code 会话（网页，及 iTerm2 终端里的续流钩子 auto-continue.sh）中途 API 报错：同一会话自动「继续」几次，用完后写交接文件、新开会话接替几代（0 = 不接替）
+    # Claude Code 会话（网页，及 iTerm2 终端里的续流钩子 auto-continue.sh）中途 API 报错：同一会话自动「继续」几次，用完后写交接文件、新开会话接替（不限次数）
     "chat_retry_max": 5,
-    "chat_handoff_max": 2,
     # 每轮结束后给「猜你下一句」
     "chat_suggestions": True,
 }

@@ -25,7 +25,7 @@ export interface NodeConfig {
   runtime: string; model: string; permission_mode: string; cwd: string; timeout_seconds: number; notify: boolean
   inbox_dir: string; share_files: boolean; remote_control: boolean
   /** 网页会话中途 API 报错：同一会话自动「继续」几次、用完后新开会话接替几代；每轮后给「猜你下一句」 */
-  chat_retry_max: number; chat_handoff_max: number; chat_suggestions: boolean
+  chat_retry_max: number; chat_suggestions: boolean
 }
 /** “复制本机配置”得到的 JSON：对方导入后即可联系本机。含令牌，只发给自己的设备。 */
 export interface NodeExport { lingnet: number; node_id: string; name: string; host: string; url: string; token: string }

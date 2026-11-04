@@ -343,13 +343,13 @@ const folderOf = (key: Key) => folders.value.find(f => f.id === folderOfKey(key)
 /** 会话栏的设置：侧栏底部（手机在顶部）的「设置」按钮打开，侧栏空白处右键也行。行和网页组标题有自己的右键菜单，不抢。
  *  生命周期范围按浏览器记住；续流和「猜你下一句」是本机节点配置，各浏览器共用。 */
 const settingsOpen = ref(false)
-type ChatSettings = Pick<NodeConfig, 'chat_retry_max' | 'chat_handoff_max' | 'chat_suggestions'>
+type ChatSettings = Pick<NodeConfig, 'chat_retry_max' | 'chat_suggestions'>
 const chatSettings = ref<ChatSettings | null>(null)
 async function openSettings() {
   settingsOpen.value = true
   try {
     const { config } = await api.getNode()
-    chatSettings.value = { chat_retry_max: config.chat_retry_max, chat_handoff_max: config.chat_handoff_max, chat_suggestions: config.chat_suggestions }
+    chatSettings.value = { chat_retry_max: config.chat_retry_max, chat_suggestions: config.chat_suggestions }
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 async function saveChatSetting<K extends keyof ChatSettings>(key: K, value: ChatSettings[K]) {
@@ -602,15 +602,9 @@ onBeforeUnmount(() => {
       </div>
       <template v-if="chatSettings">
         <div class="setting">
-          <span class="setting-label" title="Claude Code 会话（网页和 iTerm2 终端里的都算）中途 API 报错时，等一分钟在同一会话自动发「继续」，最多连续几次">自动继续</span>
+          <span class="setting-label" title="Claude Code 会话（网页和 iTerm2 终端里的都算）中途 API 报错时，在同一会话自动发「继续」，最多连续几次；用完仍失败就写交接文件、新开会话接着做，接替不限次数">自动继续</span>
           <el-input-number :model-value="chatSettings.chat_retry_max" :min="0" :max="20" size="small" controls-position="right"
                            @change="(v: number | undefined) => saveChatSetting('chat_retry_max', v ?? 0)" />
-          <span class="unit">次</span>
-        </div>
-        <div class="setting">
-          <span class="setting-label" title="自动继续用完仍失败：写交接文件、新开会话接着做，最多连环换几代（接替的会话正常跑完一轮就从头算）；0 = 不接替，直接停下。网页和 iTerm2 终端会话共用">新会话接替</span>
-          <el-input-number :model-value="chatSettings.chat_handoff_max" :min="0" :max="10" size="small" controls-position="right"
-                           @change="(v: number | undefined) => saveChatSetting('chat_handoff_max', v ?? 0)" />
           <span class="unit">次</span>
         </div>
         <div class="setting">

@@ -40,8 +40,7 @@ SUGGEST_GRACE = 8
 RETRY_MAX = 5
 RETRY_DELAYS = (15, 30, 60, 60, 60)
 RETRY_PROMPT = "继续"
-#: 重试用完仍失败，就写交接文件、新开会话接替（见 chat/handoff.py）；一轮里最多连环接替这么多代
-HANDOFF_MAX = 2
+#: 重试用完仍失败，就写交接文件、新开会话接替（见 chat/handoff.py），接替不限次数
 _TRANSIENT = re.compile(
     r"API Error:?\s*(408|409|429|499|5\d\d)\b|overloaded|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up"
     r"|Connection (error|closed|reset)|Request timed out|timed? ?out|fetch failed|network error|terminated|stream (closed|ended)",
@@ -330,11 +329,15 @@ class ClaudeRun(Run):
                 failures = 0
             retry_max = self._setting("chat_retry_max", RETRY_MAX)
             if failures >= retry_max:
-                if self.handoffs >= self._setting("chat_handoff_max", HANDOFF_MAX) or not self.session_id:
+                # 接替不限次数；只有接替本身做不了（还没有会话 id、找不到会话记录）才停下
+                try:
+                    prompt = self._handoff(failures) if self.session_id else None
+                except ChatError:
+                    prompt = None
+                if prompt is None:
                     self.emit({"type": "retry", "attempt": failures, "max": retry_max, "gave_up": True,
                                "handoffs": self.handoffs, "reason": error})
                     return
-                prompt = self._handoff(failures)
                 self.emit({"type": "retry", "attempt": failures, "max": retry_max, "handoff": True,
                            "from_session": self.replaces, "reason": error})
                 failures = 0
