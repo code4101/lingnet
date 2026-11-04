@@ -267,7 +267,22 @@ class Combos:
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
                          "key_hint": item.get("key_hint") or "", "base_url": item.get("base_url") or "",
                          "kind": item.get("kind") or "openai_compatible"})
-        return [*rows, *self._account_rows(rows)], error
+        return self._place_accounts(rows, self._account_rows(rows)), error
+
+    def _place_accounts(self, rows: list[dict[str, Any]], accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """账号行插到拖动时记下的位置（紧跟在哪个供应后面，空串为最前）；没记过或那个供应已不在就排最后。"""
+        after = self._data().get("layout", {}).get("account_after") or {}
+        out = list(rows)
+        tail = []
+        for account in accounts:
+            anchor = after.get(account["id"])
+            if anchor == "":
+                out.insert(0, account)
+            elif anchor and any(r["id"] == anchor for r in out):
+                out.insert(next(i for i, r in enumerate(out) if r["id"] == anchor) + 1, account)
+            else:
+                tail.append(account)
+        return [*out, *tail]
 
     def _account_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """本机登录了的 harness 自带账号：供应表里的一行，没有 Key、不经资源宿主；
@@ -560,10 +575,25 @@ class Combos:
     LAYOUTS = ("rows", "harnesses", "families")
 
     def reorder_channels(self, ids: list[str]) -> None:
-        """供应的顺序以资源宿主为准（CodeYun「AI 配置」页左栏）：拖动后写回宿主，本机不另存。"""
+        """供应的顺序以资源宿主为准（CodeYun「AI 配置」页左栏）：拖动后写回宿主；自带账号的位置记在本机。"""
+        # 自带账号是本机登录的，不在资源宿主里：位置记在本机，按「紧跟在哪个供应后面」存
+        after, previous = {}, ""
+        for rid in ids:
+            if rid.startswith(ACCOUNT_PREFIX):
+                after[rid] = previous
+            else:
+                previous = rid
+        if after:
+            with self._lock:
+                data = self._data()
+                data.setdefault("layout", {})["account_after"] = after
+                self._save(data)
+        resources = [i for i in ids if not i.startswith(ACCOUNT_PREFIX)]
         if not self._reorder:
+            if after:
+                return
             raise LingnetError("资源宿主不支持调整顺序")
-        self._reorder([i for i in ids if not i.startswith(ACCOUNT_PREFIX)])
+        self._reorder(resources)
 
     def set_layout(self, name: str, order: list[str]) -> None:
         """页面上拖出来的本机行列顺序：rows 家族行、harnesses 列、families 供应表的家族列。供应的顺序见 reorder_channels。"""

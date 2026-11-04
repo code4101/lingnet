@@ -56,6 +56,11 @@ async function reorderChannels(name: string, next: string[]) {
   const tree = resourceTree.value
   const groups = name === 'providers' ? next.map(id => tree.find(p => p.id === id)!) : tree
   const ids = groups.flatMap(p => name === 'channels' && p.items.some(r => next.includes(r.id)) ? next : p.items.map(r => r.id))
+  // 先在页面上排好（写回资源宿主要几秒，等它回来才动看着像拖不动），再写回、取回
+  if (view.value) {
+    const rank = new Map(ids.map((id, i) => [id, i]))
+    view.value.resources = [...view.value.resources].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9))
+  }
   try { await api.reorderChannels(ids) } catch (error) { ElMessage.error(errorMessage(error)) }
   await load()
 }

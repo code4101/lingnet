@@ -191,3 +191,17 @@ def test_session_options_tree_and_explicit_resource(combos):
     assert channel["account"] and channel["model"] == ""
     channel = combos.session_channel("session-cc", "claude-opus-5-5", "", "custom-hahamodel-claude")
     assert channel["resource"] == "custom-hahamodel-claude" and channel["base_url"]
+
+
+def test_account_row_position_kept_locally(combos):
+    # 自带账号不在资源宿主里：拖动后的位置记在本机，资源顺序照常写回宿主
+    sent = []
+    combos._reorder = sent.append
+    ids = [r["id"] for r in combos.resources()[0]]
+    accounts = [i for i in ids if i.startswith("account:")]
+    others = [i for i in ids if not i.startswith("account:")]
+    combos.reorder_channels([accounts[0], *others, *accounts[1:]])
+    assert sent == [others]
+    assert combos.resources()[0][0]["id"] == accounts[0]
+    combos.reorder_channels([others[0], accounts[0], *others[1:], *accounts[1:]])
+    assert [r["id"] for r in combos.resources()[0]][:2] == [others[0], accounts[0]]
