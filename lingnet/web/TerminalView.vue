@@ -244,19 +244,19 @@ async function send(steer = false): Promise<void> {
   }
 }
 
-async function outboxAction(item: OutboxItem, action: () => Promise<unknown>) {
+async function outboxAction(action: () => Promise<unknown>) {
   try { await action() } catch (error) { ElMessage.error(errorMessage(error)) }
   await pullOutbox()
 }
-const steerItem = (item: OutboxItem) => outboxAction(item, () => api.editOutbox(item.ai, item.session_id, item.id, { steer: true }))
-const removeItem = (item: OutboxItem) => outboxAction(item, () => api.removeOutbox(item.ai, item.session_id, item.id))
+const steerItem = (item: OutboxItem) => outboxAction(() => api.editOutbox(item.ai, item.session_id, item.id, { steer: true }))
+const removeItem = (item: OutboxItem) => outboxAction(() => api.removeOutbox(item.ai, item.session_id, item.id))
 async function resendItem(item: OutboxItem) {
   try {
     await ElMessageBox.confirm('这条输入到一半出了错，不确定有没有进终端。先看一眼终端：确定没有发出去，再点「重发」。', '可能已经发过', {
       confirmButtonText: '重发', cancelButtonText: '不发了', type: 'warning',
     })
   } catch { return }
-  await outboxAction(item, () => api.resendOutbox(item.ai, item.session_id, item.id))
+  await outboxAction(() => api.resendOutbox(item.ai, item.session_id, item.id))
 }
 
 /** 就地修改还没发出去的消息。 */
@@ -273,7 +273,7 @@ async function saveItem(item: OutboxItem) {
   editingItem.value = ''
   const text = itemDraft.value.trim()
   if (!text || text === item.text) return
-  await outboxAction(item, () => api.editOutbox(item.ai, item.session_id, item.id, { text }))
+  await outboxAction(() => api.editOutbox(item.ai, item.session_id, item.id, { text }))
 }
 function onItemKey(event: KeyboardEvent, item: OutboxItem) {
   if (event.isComposing || event.keyCode === 229) return
