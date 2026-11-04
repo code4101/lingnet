@@ -31,3 +31,19 @@ def test_session_cwd_from_transcript(tmp_path):
     (folder / "sid.jsonl").write_text('{"type":"summary"}\n{"type":"user","cwd":"/Users/x/proj"}\n', encoding="utf-8")
     assert btw.session_cwd("sid", tmp_path) == "/Users/x/proj"
     assert btw.session_cwd("missing", tmp_path) == ""
+
+
+def test_command_uses_stream_json_input():
+    cmd = btw.command("claude", "abc")
+    assert cmd[cmd.index("--input-format") + 1] == "stream-json"
+    assert cmd[cmd.index("--output-format") + 1] == "stream-json" and "--verbose" in cmd
+
+
+def test_user_message_puts_images_before_text():
+    import json
+    msg = json.loads(btw.user_message("这是什么", [{"media_type": "image/png", "data": "QUJD"}]))
+    content = msg["message"]["content"]
+    assert msg["type"] == "user" and content[0]["source"] == {"type": "base64", "media_type": "image/png", "data": "QUJD"}
+    assert content[1]["type"] == "text" and content[1]["text"].endswith("这是什么")
+    with pytest.raises(btw.BtwError, match="不支持"):
+        btw.user_message("x", [{"media_type": "image/bmp", "data": ""}])
