@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type SpanKind, type WebFolder } from './api'
@@ -77,6 +77,14 @@ const historyShown = computed(() => {
 const all = computed(() => [...live.value.web, ...live.value.terminal, ...live.value.auto, ...historyList.value, ...deviceItems.value])
 const current = computed(() => selected.value.id
   ? all.value.find(s => s.ai === selected.value.ai && s.id === selected.value.id) ?? null : null)
+/** 正在看的会话（页面在前台）有待阅读的回复：标成已读，蓝点去掉。 */
+function markSeen() {
+  const s = current.value
+  if (!s?.unseen || document.visibilityState !== 'visible') return
+  s.unseen = false
+  api.readSession(s.ai, s.id).catch(() => { /* 下次刷新再标 */ })
+}
+watch(current, markSeen)
 const currentInfo = computed(() => backends.value.find(b => b.id === (current.value?.ai || selected.value.ai || newAi.value))
   ?? backends.value[0])
 /** 右侧用哪种视图：终端、自动组镜像进程；其余（网页、历史、新会话、还没刷新到列表里的）都走本机对话。 */
@@ -135,6 +143,7 @@ async function refresh() {
     live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
       auto: merge(live.value.auto, view.auto) }
     historyCounts.value = view.history_counts ?? {}
+    markSeen()
     conversations.value = await api.conversations().catch(() => conversations.value)
     // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。
     if (selected.value.id && !current.value && historyList.value.length) void loadHistory(true)
@@ -490,6 +499,7 @@ onMounted(async () => {
   syncNarrow()
   media.addEventListener('change', syncNarrow)
   window.addEventListener('hashchange', onHash)
+  document.addEventListener('visibilitychange', markSeen)
   try { backends.value = await api.chatBackends() } catch (error) { ElMessage.error(errorMessage(error)) }
   if (!backends.value.some(b => b.id === newAi.value)) newAi.value = backends.value[0]?.id || ''
   await refresh()
@@ -509,6 +519,7 @@ onBeforeUnmount(() => {
   media?.removeEventListener('change', syncNarrow)
   resize?.disconnect()
   window.removeEventListener('hashchange', onHash)
+  document.removeEventListener('visibilitychange', markSeen)
 })
 </script>
 
@@ -587,6 +598,7 @@ onBeforeUnmount(() => {
                   <svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg>
                   <span v-else-if="s.status === 'waiting'" class="ask" />
                   <span v-else-if="s.unread" class="badge">{{ s.unread }}</span>
+                  <span v-else-if="s.unseen" class="unseen" :title="`跑完了还没看（${shortStamp(s.updated_at)}）`" />
                   <template v-else>{{ shortStamp(s.updated_at) }}</template>
                 </span>
                 <span v-if="g.axis && s.spans?.length" class="timeline">
@@ -715,6 +727,7 @@ onBeforeUnmount(() => {
 .ai-codex { --ai: #4a7fd1; }
 .ai-device { --ai: #529b2e; }
 .unread { display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 3px; border-radius: 50%; background: #f56c6c; vertical-align: middle; }
+.unseen { width: 7px; height: 7px; margin-right: 2px; border-radius: 50%; background: #409eff; }
 .badge { min-width: 14px; padding: 0 4px; border-radius: 7px; background: #f56c6c; color: #fff; font-size: 10px; line-height: 14px; text-align: center; }
 .state.closed { opacity: .55; }
 .spin { width: 11px; height: 11px; animation: spin 4s linear infinite; }

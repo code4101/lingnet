@@ -102,3 +102,15 @@ def test_model_and_tool_spans_from_codex(tmp_path):
     tracker = Activity()
     assert _secs(tracker.spans(path, "model")) == [(0, 5), (9, 15)]
     assert _secs(tracker.spans(path, "tool")) == [(5, 9)]
+
+
+def test_session_reads_baseline_and_mark(tmp_path):
+    """已读记录：第一次见到只记起点、不覆盖；看过后只往后推。"""
+    from lingnet.store import Store
+    store = Store(tmp_path / "l.db")
+    store.mark_session_read("claude-code", "s1", 100, only_new=True)
+    store.mark_session_read("claude-code", "s1", 200, only_new=True)
+    assert store.session_reads() == {("claude-code", "s1"): 100}
+    store.mark_session_read("claude-code", "s1", 300)
+    store.mark_session_read("claude-code", "s1", 250)
+    assert store.session_reads()[("claude-code", "s1")] == 300

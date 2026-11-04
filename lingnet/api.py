@@ -1030,7 +1030,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.post("/sessions/{ai}/{session_id}/read")
     def read_session(ai: str, session_id: str):
         """页面上看过这个会话：之前跑完的回复不再标待阅读。"""
-        sessions.store.mark_read(ai, session_id, int(time.time() * 1000))
+        sessions.store.mark_session_read(ai, session_id, int(time.time() * 1000))
         return {"ok": True}
 
     @router.post("/sessions/{ai}/{session_id}/rename")

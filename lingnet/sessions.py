@@ -139,10 +139,20 @@ class Sessions:
         terminal_items = [live_item(item, "terminal") for item in terminal]
         self.rates.forget({(item["ai"], item["id"]) for item in [*web, *auto, *terminal_items]})
         # 每组下面的时间轴：各会话在工作的时段
+        # unseen：停下后最后一次回复在你上次看过它之后才结束，会话栏标蓝点「待阅读」
         paths = set()
+        reads = self.store.session_reads()
+        now = int(time.time() * 1000)
         for item in [*web, *terminal_items, *auto]:
             path = self._transcript(item["ai"], item["id"])
             item["spans"] = self.activity.spans(path, span_kind) if path else []
+            # 模型最后一次输出的时间（回复口径正在跑的那段按记录时间兜底，停下后写的元数据也会把它往后推）
+            said = self.activity.spans(path, "model") if path else []
+            read_at = reads.get((item["ai"], item["id"]))
+            if read_at is None:  # 第一次见到：以现在为起点
+                self.store.mark_session_read(item["ai"], item["id"], now, only_new=True)
+                read_at = now
+            item["unseen"] = bool(said) and item["status"] in ("idle", "closed") and said[-1][1] > read_at
             if path:
                 paths.add(path)
         self.activity.forget(paths)

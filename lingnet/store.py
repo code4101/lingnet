@@ -354,7 +354,7 @@ class Store:
     def session_reads(self) -> dict[tuple[str, str], int]:
         return {(row['ai'], row['session_id']): row['read_at'] for row in self._all('SELECT ai, session_id, read_at FROM session_reads')}
 
-    def mark_read(self, ai: str, session_id: str, read_at: int, only_new: bool = False) -> None:
+    def mark_session_read(self, ai: str, session_id: str, read_at: int, only_new: bool = False) -> None:
         """记下看过的时间；only_new：只在没有记录时写（第一次见到的会话以此为起点，之前跑完的不算待阅读）。"""
         with self._connect() as conn:
             conn.execute('INSERT INTO session_reads(ai, session_id, read_at) VALUES (?, ?, ?) ON CONFLICT(ai, session_id) DO '

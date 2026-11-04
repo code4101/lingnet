@@ -185,6 +185,8 @@ export interface Session {
   agents?: number; tokens_per_sec?: number
   /** 「工程」条目（设备间消息与文件）的未读数 */
   unread?: number
+  /** 停下后最后一次回复在你上次看过它之后才结束：会话栏标蓝点「待阅读」 */
+  unseen?: boolean
   /** 在工作的时段 [[开始毫秒, 结束毫秒], ...]（网页、终端、自动组；后端每分钟更新） */
   spans?: number[][]
   /** 终端、自动组的 CC 进程 */
@@ -381,6 +383,8 @@ export function createApi(binding: LingnetHostBinding) {
     renewSession: (ai: string, id: string) =>
       data(http.post<{ terminal?: boolean; run_id?: string; session_id?: string | null }>(`${ADMIN}/sessions/${ai}/${id}/renew`, undefined, { timeout: 90_000 })),
     closeSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/close`)),
+    /** 页面上看过这个会话：之前跑完的回复不再标待阅读 */
+    readSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/read`)),
     renameSession: (ai: string, id: string, name: string) =>
       data(http.post<{ name: string }>(`${ADMIN}/sessions/${ai}/${id}/rename`, { name })),
     /** 旁问（/btw）：带这个 CC 会话的上下文问题外话，不打断、不写进原会话；要读长上下文，给足时间。 */
