@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useApi, type OutboxAttachment } from '../api'
 import { localImageUrl } from './localFiles'
 
-/** 排队消息的正文：[Image #n] 对上附件里同标签的图片时，和已发出的消息一样标成蓝色、悬停预览（图片悬停时才取）。 */
+/** 排队消息的正文：[Image #n] 对上附件里同标签的图片时，和已发出的消息一样标成蓝色、悬停预览（触屏点一下，图片这时才取）。 */
 const props = defineProps<{ text: string; attachments: OutboxAttachment[] }>()
 const api = useApi()
 const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
@@ -26,7 +26,7 @@ function load(path: string) {
 <template>
   <template v-for="(piece, n) in pieces" :key="n">
     <el-popover
-      v-if="'path' in piece" :disabled="!canHover" trigger="hover" placement="top" width="auto"
+      v-if="'path' in piece" :trigger="canHover ? 'hover' : 'click'" placement="top" width="auto"
       :show-after="150" :persistent="false" :popper-style="{ padding: '3px' }" @before-enter="load(piece.path)"
     >
       <template #reference><span class="image-tag" @mouseenter="load(piece.path)">{{ piece.label }}</span></template>

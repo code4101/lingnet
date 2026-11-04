@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useApi, type OutboxAttachment } from '../api'
 import { localImageUrl } from './localFiles'
 
-/** 排队消息的一个附件小标签；是图片的悬停预览（悬停时才取）。 */
+/** 排队消息的一个附件小标签；是图片的悬停预览（触屏点一下；这时才取图）。 */
 const props = defineProps<{ attachment: OutboxAttachment }>()
 const api = useApi()
 const canHover = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: hover)').matches
@@ -16,7 +16,7 @@ function load() {
 
 <template>
   <el-popover
-    v-if="isImage" :disabled="!canHover" trigger="hover" placement="top" width="auto"
+    v-if="isImage" :trigger="canHover ? 'hover' : 'click'" placement="top" width="auto"
     :show-after="150" :persistent="false" :popper-style="{ padding: '3px' }" @before-enter="load"
   >
     <template #reference><span class="queued-file" @mouseenter="load">{{ attachment.name }}</span></template>
