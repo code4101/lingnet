@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
         <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" popper-class="sessions-picker" fit-input-width filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
           <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
             <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
-              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><span v-else-if="s.unread" class="badge">{{ s.unread }}</span><template v-else>{{ shortStamp(s.updated_at) }}</template></span></span>
+              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><span v-else-if="s.unread" class="badge">{{ s.unread }}</span><template v-else><span v-if="s.unseen" class="unseen" />{{ shortStamp(s.updated_at) }}</template></span></span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -760,7 +760,7 @@ onBeforeUnmount(() => {
 .new-ai { flex: none; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 35%, #fff); border-radius: 4px; background: #fff; color: var(--ai, #606266); font: inherit; font-size: 13px; cursor: pointer; }
 .new-ai.on { background: color-mix(in srgb, var(--ai, #409eff) 10%, #fff); font-weight: 600; }
 .new-ai:disabled { color: #dcdfe6; border-color: #ebeef5; cursor: default; }
-/* 手机下拉：弹层与选择框同宽，长名省略，右侧状态列和电脑侧栏一致（时间 / 转圈 / 等审批 / 未读）。 */
+/* 手机下拉：弹层与选择框同宽，长名省略，右侧状态列和电脑侧栏一致（时间 / 转圈 / 等审批 / 未读 / 待阅读蓝点）。 */
 .option { display: flex; align-items: center; gap: 6px; width: 100%; }
 @keyframes pulse { 50% { opacity: .35 } }
 @keyframes spin { to { transform: rotate(360deg) } }
