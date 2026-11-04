@@ -7,13 +7,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Path as Path_, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -35,6 +37,23 @@ from lingnet.runtime import RUNTIMES, RuntimeError_, create_runtime
 SELF = "self"
 #: 长等待上限：code4101 等网关约一分钟断开单个请求。
 MAX_WAIT_SECONDS = 45
+
+# 会话条目列表只给预览：公网带宽窄，长工具输出和内嵌图片占大头，展开或显示时再单独取。
+_PREVIEW_CHARS = 500
+_INLINE_IMAGE_MAX = 4096
+_DATA_URI = re.compile(r"^data:([\w/+.-]+);base64,(.*)$", re.S)
+
+
+def _lite_item(item: dict, index: int) -> dict:
+    """工具结果超过 _PREVIEW_CHARS 字只留开头，标 truncated（全文字数）；内嵌大图去掉 src。都带 index 供单取。"""
+    kind = item.get("kind")
+    content = item.get("content")
+    if kind == "tool_result" and isinstance(content, str) and len(content) > _PREVIEW_CHARS:
+        return {**item, "content": content[:_PREVIEW_CHARS], "truncated": len(content), "index": index}
+    src = item.get("src")
+    if kind == "image" and isinstance(src, str) and len(src) > _INLINE_IMAGE_MAX and _DATA_URI.match(src[:200]):
+        return {**item, "src": "", "index": index}
+    return item
 
 
 class Requester(BaseModel):
@@ -1187,7 +1206,31 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         # 不把工具结果和它的工具调用拆到两页。
         while start > 0 and items[start].get("kind") == "tool_result":
             start -= 1
-        return {"items": items[start:end], "start": start, "total": len(items)}
+        return {"items": [_lite_item(item, i) for i, item in enumerate(items[start:end], start)],
+                "start": start, "total": len(items)}
+
+    def _session_item(ai: str, session_id: str, index: int) -> dict:
+        try:
+            items = backend(ai).session_items(session_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "会话不存在") from exc
+        if index >= len(items):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "条目不存在")
+        return items[index]
+
+    @router.get("/chat/{ai}/sessions/{session_id}/items/{index}")
+    def chat_item(ai: str, session_id: str, index: int = Path_(ge=0)):
+        """单条完整条目：列表里截短的工具结果，展开时再取全文。"""
+        return _session_item(ai, session_id, index)
+
+    @router.get("/chat/{ai}/sessions/{session_id}/items/{index}/image")
+    def chat_item_image(ai: str, session_id: str, index: int = Path_(ge=0)):
+        """会话记录里内嵌的图片（data URI）解成原图字节，比 base64 小，浏览器可缓存。"""
+        match = _DATA_URI.match(_session_item(ai, session_id, index).get("src") or "")
+        if not match:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "不是内嵌图片")
+        return Response(base64.b64decode(match.group(2)), media_type=match.group(1),
+                        headers={"Cache-Control": "private, max-age=86400"})
 
     @router.get("/chat/{ai}/sessions/{session_id}/goal")
     def chat_goal(ai: str, session_id: str):

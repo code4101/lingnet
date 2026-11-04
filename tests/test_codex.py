@@ -137,6 +137,26 @@ def test_sessions_and_messages_paginate(client, tmp_path, monkeypatch):
     assert client.get(f"{URL}/sessions/missing/messages", headers=ADMIN).status_code == 404
 
 
+def test_messages_send_previews_and_items_on_demand(client, monkeypatch):
+    """公网带宽窄：长工具输出只给开头、内嵌大图去掉 src，都按 index 单取全文和原图字节。"""
+    import base64
+    png = b"\x89PNG" + b"x" * 6000
+    items = [{"kind": "tool", "id": "t1", "name": "Bash", "input": {}},
+             {"kind": "tool_result", "tool_use_id": "t1", "content": "a" * 5000, "is_error": False},
+             {"kind": "image", "src": "data:image/png;base64," + base64.b64encode(png).decode()},
+             {"kind": "tool_result", "tool_use_id": "t2", "content": "short", "is_error": False}]
+    monkeypatch.setattr(CodexChat, "session_items", lambda self, sid: items)
+    page = client.get(f"{URL}/sessions/s1/messages", headers=ADMIN).json()["items"]
+    assert len(page[1]["content"]) == 500 and page[1]["truncated"] == 5000 and page[1]["index"] == 1
+    assert page[2]["src"] == "" and page[2]["index"] == 2
+    assert page[3] == items[3]
+    assert client.get(f"{URL}/sessions/s1/items/1", headers=ADMIN).json()["content"] == "a" * 5000
+    image = client.get(f"{URL}/sessions/s1/items/2/image", headers=ADMIN)
+    assert image.content == png and image.headers["content-type"] == "image/png"
+    assert client.get(f"{URL}/sessions/s1/items/1/image", headers=ADMIN).status_code == 404
+    assert client.get(f"{URL}/sessions/s1/items/9", headers=ADMIN).status_code == 404
+
+
 def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
     files = [("files", ("shot.png", b"\x89PNG fake", "image/png")), ("files", ("a b.txt", "你好".encode(), "text/plain"))]
     image, text = client.post("/api/lingnet/admin/chat/uploads", headers=ADMIN, files=files).json()
