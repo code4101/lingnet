@@ -418,14 +418,14 @@ function axisOf(items: Session[]): Axis | null {
   return axisNow.value > from ? { from, span: axisNow.value - from } : null
 }
 const pct = (x: number) => `${Math.round(x * 10000) / 100}%`
-/** 每段至少 1px，相邻两段之间留 1px 缝，挨得近的回复也分得开 */
+/** 每段至少 2px（几分钟的回复放在一天的轴上不到 1px，看不见），相邻两段之间留 1px 缝 */
 function segments(s: Session, axis: Axis) {
   const spans = (s.spans ?? []).map(([a = 0, b = 0]) => [a, b] as [number, number])
   const last = spans[spans.length - 1]
   if (last && running(s)) last[1] = axisNow.value
   return spans.filter(([, b]) => b >= axis.from).map(([a, b]) => {
     a = Math.max(a, axis.from)
-    return { left: pct((a - axis.from) / axis.span), width: `max(1px, calc(${pct((b - a) / axis.span)} - 1px))` }
+    return { left: pct((a - axis.from) / axis.span), width: `max(2px, calc(${pct((b - a) / axis.span)} - 1px))` }
   })
 }
 
@@ -595,7 +595,7 @@ onBeforeUnmount(() => {
     </aside>
     <el-dialog v-model="settingsOpen" title="会话栏设置" width="min(360px, 92vw)" append-to-body>
       <div class="setting">
-        <span class="setting-label" title="生命周期轴从多久以前画起；不限 = 从组里最早的记录画起">生命周期范围</span>
+        <span class="setting-label" title="每组的生命周期从多久以前画起：取组里最早创建的会话，但最多回看到这里；不限 = 从最早创建的会话画起">生命周期</span>
         <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
           <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
         </el-radio-group>
@@ -687,7 +687,7 @@ onBeforeUnmount(() => {
 .side-settings:hover { background: #f0f2f5; color: #606266; }
 :global(.sessions-context-menu) { width: max-content; }
 .timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 1.5px; pointer-events: none; }
-.timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .45; border-radius: 1px; }
+.timeline i { position: absolute; top: 0; bottom: 0; background: var(--ai, #909399); opacity: .7; border-radius: 1px; }
 .row { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12px; line-height: 18px; color: #303133; text-decoration: none; }
 .row:hover { background: #f0f2f5; }
 .row.active { background: #e8f1fd; }
