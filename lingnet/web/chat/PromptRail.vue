@@ -103,14 +103,15 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 高度 0 的吸顶锚点：横线区挂在它下面，随滚动钉在可见区域左侧 */
 .prompt-rail { position: sticky; top: 0; height: 0; z-index: 4; margin-bottom: -10px; }
-.rail { position: absolute; width: 16px; display: flex; align-items: center; }
+/* 画在消息区左侧让出的边栏里（宿主 .messages 在可悬停设备上 padding-left: 36px），不压正文 */
+.rail { position: absolute; width: 24px; display: flex; align-items: center; }
 .ticks { display: flex; flex-direction: column; max-height: 100%; overflow: hidden; }
-/* 一道 8px 高的热区，里面是 1.5px 的短线；提问多时热区一起压扁 */
-.tick { flex: 0 1 8px; min-height: 2px; width: 16px; padding: 0 0 0 4px; border: 0; background: none; cursor: pointer; display: flex; align-items: center; }
+/* 一道 10px 高的热区，里面是 1.5px 的短线；提问多时热区一起压扁 */
+.tick { flex: 0 1 10px; min-height: 2px; width: 24px; padding: 0 0 0 8px; border: 0; background: none; cursor: pointer; display: flex; align-items: center; }
 .tick i { display: block; width: 7px; height: 1.5px; background: #dcdfe6; border-radius: 1px; transition: width .12s, background .12s; }
 .tick.hot i { width: 10px; background: #909399; }
 .tick.on i { width: 11px; background: #303133; }
-.peek { position: absolute; left: 20px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
+.peek { position: absolute; left: 28px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
 .q { color: #303133; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .a { margin-top: 4px; color: #909399; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 /* 靠悬停预览，触屏不显示 */
