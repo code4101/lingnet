@@ -6,7 +6,7 @@ import type { SessionChannel } from '../api'
 /** 会话输入框的「供应 / 模型」选择：左侧 cc / cx 已定 harness，这里选这一轮走哪个供应、哪个模型。
  *  一列分组列表（像常见的模型选择器）：供应是分组标题，下面列模型；供应下有多个家族时再按家族分小组，只有一个就省掉。
  *  内容不随悬停变，弹层大小固定；条目多时顶部有搜索框。自带账号多一个「默认」（用账号自己配的模型）。
- *  resource 为空表示没显式选过，按搭配表自动选供应（auto 是会选到的那个，也照样显示）。选完只显示「供应 · 模型」。 */
+ *  resource 为空表示没显式选过，按搭配表自动选供应（auto 是会选到的那个，也照样显示）。选完显示「供应 / 模型」。 */
 const props = defineProps<{ channels: SessionChannel[]; resource: string; auto: string; model: string; labels: Record<string, string>; disabled?: boolean }>()
 const emit = defineEmits<{ pick: [resource: string, model: string] }>()
 const open = ref(false)
@@ -28,7 +28,7 @@ const total = computed(() => props.channels.reduce((n, c) => n + c.families.redu
 
 const current = computed(() => props.channels.find(c => c.resource === props.resource))
 const shown = computed(() => current.value ?? props.channels.find(c => c.resource === props.auto))
-const text = computed(() => shown.value ? `${shown.value.label} · ${labelOf(props.model)}` : labelOf(props.model))
+const text = computed(() => shown.value ? `${shown.value.label} / ${labelOf(props.model)}` : labelOf(props.model))
 const isPicked = (resource: string, model: string) => shown.value?.resource === resource && props.model === model
 
 // 打开时清空搜索，并把当前选中的那项滚进视野
