@@ -8,11 +8,12 @@ import 'x-markdown-vue/style'
 import {
   errorMessage, useApi,
   type Attachment, type ChatInfo, type ChatItem, type PermissionAnswer, type PermissionMode, type PermissionRequest,
-  type Goal, type RunEvent, type RunSummary,
+  type Goal, type RunEvent, type RunSummary, type SessionChannel,
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
 import StickyPrompt from './StickyPrompt.vue'
+import ChannelPicker from './ChannelPicker.vue'
 import PermissionCard from './PermissionCard.vue'
 import ToolGroup from './ToolGroup.vue'
 import { adoptMessageIds } from './messageIds'
@@ -32,6 +33,8 @@ const ai = props.info.id
 
 const MODE_KEY = `lingnet:chat:${ai}:permission-mode`
 const MODEL_KEY = `lingnet:chat:${ai}:model`
+/** 显式选的供应（AI 搭配的资源 id），按 AI 记住；空为按搭配表自动选 */
+const RESOURCE_KEY = `lingnet:chat:${ai}:resource`
 const EFFORT_KEY = `lingnet:chat:${ai}:effort`
 const CWD_KEY = `lingnet:chat:${ai}:cwd`
 
@@ -141,9 +144,12 @@ const EFFORT_LABELS: Record<string, string> = {
 const effortLabel = (effort: string) => effort ? EFFORT_LABELS[effort] ?? effort : '默认强度'
 const models = computed(() => props.info.models ?? [])
 const storedModel = readStorage(MODEL_KEY)
-const model = ref(models.value.some(m => m.id === storedModel) ? storedModel
+const resource = ref(readStorage(RESOURCE_KEY))
+// 选过供应时，模型以那个供应的清单为准（可能不在 AI 自带的模型列表里，账号的「默认」是空串）
+const model = ref(resource.value ? storedModel : models.value.some(m => m.id === storedModel) ? storedModel
   : models.value.some(m => m.id === props.info.default_model) ? props.info.default_model : models.value[0]?.id ?? '')
 const currentModel = computed(() => models.value.find(m => m.id === model.value))
+const modelLabels = computed(() => Object.fromEntries(models.value.map(m => [m.id, m.label])))
 /** 默认强度为空（交给 AI 自己决定）时，下拉里多一个「默认强度」。 */
 const effortOptions = computed(() => {
   const target = currentModel.value
@@ -157,6 +163,18 @@ function changeModel(value: string) {
   model.value = value
   writeStorage(MODEL_KEY, value)
   effort.value = fitEffort(effort.value)
+}
+/** 「供应 / 家族 / 模型」的选项，来自 AI 搭配表；没配过（为空）时仍用 AI 自带的模型下拉。 */
+const channels = ref<SessionChannel[]>([])
+api.chatChannels(ai).then(list => {
+  channels.value = list
+  // 记住的供应已不在搭配表里：回到自动
+  if (resource.value && !list.some(c => c.resource === resource.value)) pickChannel('', models.value.some(m => m.id === model.value) ? model.value : props.info.default_model)
+}).catch(() => {})
+function pickChannel(value: string, picked: string) {
+  resource.value = value
+  writeStorage(RESOURCE_KEY, value)
+  changeModel(picked)
 }
 function changeEffort(value: string) {
   effort.value = value
@@ -590,7 +608,7 @@ async function send(text: string, ready: Pending[], fromInput = false) {
   suggestion.value = ''
   try {
     const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
-      model.value, effort.value, runCwd())
+      model.value, effort.value, runCwd(), resource.value)
     if (!savedDraft.isCurrent(snapshot)) return true
     // 新会话的 HTTP 成功只代表任务已排上；SDK 初始化失败时仍要保留原文。
     echoSent(text, ready)
@@ -934,8 +952,12 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
                 <p v-if="cwdLocked" class="cwd-note">{{ info.label }} 的会话按目录存放，换目录请新建会话</p>
               </div>
             </el-popover>
-            <div v-if="models.length" class="model-picks">
-              <el-select :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" :disabled="running" title="模型" @update:model-value="changeModel">
+            <div v-if="models.length || channels.length" class="model-picks">
+              <ChannelPicker
+                v-if="channels.length" :channels="channels" :resource="resource" :model="model" :labels="modelLabels"
+                :disabled="running" @pick="pickChannel"
+              />
+              <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" :disabled="running" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
               <el-select

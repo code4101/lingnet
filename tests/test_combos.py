@@ -178,3 +178,16 @@ def test_session_channel_keeps_daily_config(combos):
     settings = json.loads(combos.claude_settings(channel).read_text())
     assert settings == {"env": {"ANTHROPIC_BASE_URL": channel["base_url"], "ANTHROPIC_AUTH_TOKEN": "sk-secret-custom-hahamodel-claude"}}
     assert combos.app("session-cc")["default_model"] == "claude-opus-5-5"
+
+
+def test_session_options_tree_and_explicit_resource(combos):
+    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account:claude-code"]})
+    tree = {r["resource"]: r for r in combos.session_options("claude-code")}
+    # 搭配表里这格配了的供应才列出，按家族归类；自带账号总在
+    assert "claude-opus-5-5" in tree["custom-hahamodel-claude"]["families"][0]["models"]
+    assert tree["account:claude-code"]["account"] and "302ai" not in tree
+    # 会话里显式选供应：不管应用设置，账号可以不指定模型
+    channel = combos.session_channel("session-cc", "", "", "account:claude-code")
+    assert channel["account"] and channel["model"] == ""
+    channel = combos.session_channel("session-cc", "claude-opus-5-5", "", "custom-hahamodel-claude")
+    assert channel["resource"] == "custom-hahamodel-claude" and channel["base_url"]
