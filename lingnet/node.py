@@ -30,6 +30,7 @@ from lingnet.skills import Skills
 from lingnet.store import Store, owner_alive
 from lingnet.sessions import Sessions
 from lingnet.terminals import Terminals
+from lingnet.outbox import Outbox
 
 PROTOCOL_VERSION = "v1"
 LINGNET_VERSION = "0.1"
@@ -97,6 +98,7 @@ class Node:
                                    notify=self._notify_message)
         self.control = Control(self.config_store, self.platform, self.dir)
         self.terminals = Terminals(store=self.store)
+        self.outbox = Outbox(self.store, self.terminals)
         # 本机对话（Claude Code、Codex……）与「会话」分组汇总
         from lingnet.chat import create_chats
         self.chats = create_chats(self)

@@ -39,7 +39,8 @@ class Lingnet:
         return routers
 
     def startup(self) -> int:
-        """宿主启动时调用：收尾上次未完成的轮次。"""
+        """宿主启动时调用：收尾上次未完成的轮次，开始派发终端组发件箱。"""
+        self.node.outbox.start()
         return self.node.reconcile()
 
 

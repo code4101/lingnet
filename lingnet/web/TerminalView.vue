@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'x-markdown-vue/style'
 
-import { errorMessage, useApi, type Attachment, type Session, type TerminalKey, type TerminalPart } from './api'
+import { errorMessage, useApi, type Attachment, type OutboxItem, type Session, type TerminalKey } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import StickyPrompt from './chat/StickyPrompt.vue'
@@ -12,7 +12,6 @@ import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
 import { provideFeedback } from './chat/feedback'
 import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
-import { nextPendingKey, pending, type Pending } from './terminalQueue'
 import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
@@ -201,121 +200,86 @@ async function pullScreen() {
 watch(() => current.value.id, activateSession, { flush: 'sync' })
 watch(waiting, value => { if (value) void pullScreen() })
 
-/** 草稿拆成按顺序粘贴的段：文字，以及标签对应的图片路径。 */
-function toPartsOf(item: { text: string; pictures: { tag: string; file: Attachment }[] }): TerminalPart[] {
-  const text = item.text
-  const byTag = new Map(item.pictures.map(image => [image.tag, image.file.path]))
-  const parts: TerminalPart[] = []
-  for (const piece of text.split(/(\[Image #\d+\])/)) {
-    const path = byTag.get(piece)
-    if (path) parts.push({ path })
-    else if (piece) parts.push({ text: piece })
+/** 终端组发件箱：回车后消息先存进灵网库，由灵网后台一条一条交给 CC——CC 空闲才发下一条，每条各成一轮；
+ *  「引导」的那条不等，立刻插进正在跑的这一轮。刷新页面、灵网重启都不丢；会话记录里出现了才从这里消失。 */
+const outbox = ref<OutboxItem[]>([])
+let outboxSeq = 0
+async function pullOutbox() {
+  const session = current.value
+  const ticket = ++outboxSeq
+  try {
+    const list = await api.outbox(session.id)
+    if (ticket === outboxSeq && session.id === current.value.id) outbox.value = list
+  } catch { /* 下次轮询再取 */ }
+}
+watch(() => current.value.id, () => { outbox.value = []; void pullOutbox() })
+
+function outboxState(item: OutboxItem): string {
+  if (item.state === 'pending') {
+    if (!current.value.control) return '等会话回到终端'
+    if (waiting.value) return '等确认完再发'
+    return item.steer ? '正在引导…' : '排队中'
   }
-  return parts
+  return { sending: '正在发送…', sent: '已发出', failed: '未能发送，自动重试', uncertain: '不确定发没发出' }[item.state]
 }
+const editable = (item: OutboxItem) => item.state === 'pending' || item.state === 'failed' || item.state === 'uncertain'
 
-/** 终端组的排队：CC 运行中收到的消息由它自己排队，到下一步插进这一轮；灵网这边把发出去、还没进会话记录的消息列在输入框上方，
- *  会话记录里出现这条用户消息就消失。没发出去的留在原位标「未能发送」，点正文就地改，点重试再发，再失败接着留着。
- *  CC 在等确认（选项框）时打字会落进选项框：先排着，确认完再发。 */
-const shownPending = computed(() => pending.value.filter(item => item.session === current.value.id))
-const PENDING_STATE: Record<Pending['state'], string> = {
-  hold: '等确认完再发', sending: '正在发送…', queued: '排队中', failed: '未能发送', uncertain: '不确定发没发出',
-}
-
-async function send(): Promise<void> {
+async function send(steer = false): Promise<void> {
   const session = current.value
   const text = draft.value.trim()
   if (!session.control || !text || uploading.value) return
-  const item: Pending = { key: nextPendingKey(), session: session.id, text, pictures: images.value,
-    state: waiting.value ? 'hold' : 'sending', requestId: crypto.randomUUID(), since: Date.now() }
-  // 先清空输入框，像终端里回车一样立刻发出去
+  const pictures = images.value.filter(image => text.includes(image.tag)).map(image => ({ tag: image.tag, path: image.file.path, name: image.file.name }))
+  const item = { id: crypto.randomUUID().replace(/-/g, ''), text, pictures, steer }
+  // 先清空输入框，像终端里回车一样；没存进灵网就把草稿放回去
+  const saved = { draft: draft.value, images: images.value }
   draft.value = ''
   images.value = []
-  pending.value = [...pending.value, item]
-  // 改状态要改响应式的那份，界面才跟着变
-  const live = pending.value[pending.value.length - 1]!
-  if (live.state === 'sending') await deliver(live)
-}
-
-/** 发一条排队的消息；重试沿用同一个请求编号，后端去重，不会重复进终端。 */
-async function deliver(item: Pending): Promise<void> {
-  item.state = 'sending'
-  item.since = Date.now()
   try {
-    await api.terminalInput(item.session, toPartsOf(item), true, item.requestId)
-    item.state = 'queued'
-    setTimeout(() => { void pullItems() }, 800)
+    const row = await api.addOutbox(session.id, item)
+    if (current.value.id === session.id && !outbox.value.some(other => other.id === row.id)) outbox.value = [...outbox.value, row]
+    for (const image of saved.images) URL.revokeObjectURL(image.preview)
   } catch (error) {
-    // 409 有两种：会话已不在终端里（直接报），或同一请求还在处理、不知道进没进终端（让用户看过终端再决定）。
-    const message = errorMessage(error)
-    const uncertain = (error as { response?: { status?: number } })?.response?.status === 409 && !message.includes('不在终端')
-    item.state = uncertain ? 'uncertain' : 'failed'
-    if (!uncertain) ElMessage.error(message)
+    if (!draft.value) { draft.value = saved.draft; images.value = saved.images }
+    ElMessage.error(errorMessage(error))
   }
 }
 
-async function retryPending(item: Pending) {
-  if (item.state === 'uncertain') {
-    try {
-      await ElMessageBox.confirm('上次发送中途出错，不确定这条有没有进终端。先看一眼终端：确定没有发出去，再点「重发」。', '可能已经发过', {
-        confirmButtonText: '重发', cancelButtonText: '不发了', type: 'warning',
-      })
-    } catch { return }
-    item.requestId = crypto.randomUUID()
-  }
-  if (waiting.value) { item.state = 'hold'; return }
-  await deliver(item)
+async function outboxAction(item: OutboxItem, action: () => Promise<unknown>) {
+  try { await action() } catch (error) { ElMessage.error(errorMessage(error)) }
+  await pullOutbox()
 }
-function dropPending(item: Pending) {
-  for (const image of item.pictures) URL.revokeObjectURL(image.preview)
-  pending.value = pending.value.filter(other => other !== item)
+const steerItem = (item: OutboxItem) => outboxAction(item, () => api.editOutbox(item.session_id, item.id, { steer: true }))
+const removeItem = (item: OutboxItem) => outboxAction(item, () => api.removeOutbox(item.session_id, item.id))
+async function resendItem(item: OutboxItem) {
+  try {
+    await ElMessageBox.confirm('这条输入到一半出了错，不确定有没有进终端。先看一眼终端：确定没有发出去，再点「重发」。', '可能已经发过', {
+      confirmButtonText: '重发', cancelButtonText: '不发了', type: 'warning',
+    })
+  } catch { return }
+  await outboxAction(item, () => api.resendOutbox(item.session_id, item.id))
 }
 
-/** 就地修改未能发送的消息；改了正文就是另一条提交，换新的请求编号。 */
-const editingPending = ref(0)
-const pendingDraft = ref('')
-function editPending(item: Pending) {
-  if (item.state !== 'failed' && item.state !== 'hold') return
-  editingPending.value = item.key
-  pendingDraft.value = item.text
+/** 就地修改还没发出去的消息。 */
+const editingItem = ref('')
+const itemDraft = ref('')
+function editItem(item: OutboxItem) {
+  if (!editable(item)) return
+  editingItem.value = item.id
+  itemDraft.value = item.text
   void nextTick(() => scroller.value?.parentElement?.querySelector<HTMLTextAreaElement>('.queued-edit')?.focus())
 }
-function savePending(item: Pending) {
-  if (editingPending.value !== item.key) return
-  editingPending.value = 0
-  const text = pendingDraft.value.trim()
+async function saveItem(item: OutboxItem) {
+  if (editingItem.value !== item.id) return
+  editingItem.value = ''
+  const text = itemDraft.value.trim()
   if (!text || text === item.text) return
-  item.text = text
-  item.requestId = crypto.randomUUID()
+  await outboxAction(item, () => api.editOutbox(item.session_id, item.id, { text }))
 }
-function onPendingKey(event: KeyboardEvent, item: Pending) {
+function onItemKey(event: KeyboardEvent, item: OutboxItem) {
   if (event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); savePending(item) }
-  else if (event.key === 'Escape') { event.preventDefault(); editingPending.value = 0 }
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void saveItem(item) }
+  else if (event.key === 'Escape') { event.preventDefault(); editingItem.value = '' }
 }
-
-/** 会话记录里出现了这条用户消息：CC 已收下，从排队里拿掉。图片标签 CC 会换成自己的，比对时去掉。 */
-const plain = (text: string) => text.replace(/\[Image #\d+\]/g, '').replace(/\s+/g, '')
-// 消息是原地追加的，按用户消息条数监听
-const userTexts = computed(() => items.value.filter(item => item.kind === 'user').slice(-20).map(item => plain((item as { text: string }).text)))
-watch([userTexts, () => pending.value.map(item => item.state).join()], ([users]) => {
-  for (const item of pending.value) {
-    if (item.state !== 'queued' || item.session !== loadedSession) continue
-    const head = plain(item.text).slice(0, 40)
-    if (users.some(text => text.includes(head))) dropPending(item)
-  }
-})
-// 等确认结束：排着的接着发
-watch(waiting, value => {
-  if (value) return
-  for (const item of pending.value) if (item.state === 'hold' && item.session === current.value.id) void deliver(item)
-})
-// 兜底：进了终端、会话已空闲半分钟还没对上记录（如被 CC 当命令吃掉），不再挂着
-watch(() => current.value.status, () => {
-  if (busy.value || waiting.value) return
-  const now = Date.now()
-  for (const item of pending.value) if (item.state === 'queued' && item.session === current.value.id && now - item.since > 30_000) dropPending(item)
-})
 
 function clearImages() {
   for (const image of images.value) URL.revokeObjectURL(image.preview)
@@ -417,7 +381,9 @@ onMounted(async () => {
   timers = [
     window.setInterval(pullItems, 1500),
     window.setInterval(pullScreen, 2000),
+    window.setInterval(pullOutbox, 1500),
   ]
+  void pullOutbox()
 })
 onBeforeUnmount(() => {
   clearInterval(progressTimer)
@@ -467,21 +433,22 @@ onBeforeUnmount(() => {
     </template>
 
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
-      <div v-if="shownPending.length" class="queue">
-        <div v-for="item in shownPending" :key="item.key" class="queued" :class="item.state">
-          <span class="queued-mark">↳</span>
+      <div v-if="outbox.length" class="queue">
+        <div v-for="item in outbox" :key="item.id" class="queued" :class="item.state">
+          <span class="queued-mark">{{ item.steer ? '⤴' : '↳' }}</span>
           <textarea
-            v-if="editingPending === item.key" v-model="pendingDraft" class="queued-edit" rows="3"
-            @keydown="onPendingKey($event, item)" @blur="savePending(item)"
+            v-if="editingItem === item.id" v-model="itemDraft" class="queued-edit" rows="3"
+            @keydown="onItemKey($event, item)" @blur="saveItem(item)"
           />
           <span
-            v-else class="queued-text" :class="{ editable: item.state === 'failed' || item.state === 'hold' }"
-            :title="item.state === 'failed' || item.state === 'hold' ? '点击修改' : item.text" @click="editPending(item)"
+            v-else class="queued-text" :class="{ editable: editable(item) }"
+            :title="editable(item) ? '点击修改' : item.text" @click="editItem(item)"
           >{{ item.text }}</span>
-          <span class="queued-state">{{ PENDING_STATE[item.state] }}</span>
-          <span v-if="item.state === 'failed' || item.state === 'uncertain' || item.state === 'hold'" class="queued-tools">
-            <button v-if="item.state !== 'hold'" title="重新发送" @click="retryPending(item)">重试</button>
-            <button title="删除" @click="dropPending(item)">✕</button>
+          <span class="queued-state" :title="item.error">{{ outboxState(item) }}</span>
+          <span v-if="editable(item)" class="queued-tools">
+            <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
+            <button v-if="item.state === 'uncertain'" title="确定没发出去，重新发送" @click="resendItem(item)">重发</button>
+            <button title="删除" @click="removeItem(item)">✕</button>
           </span>
         </div>
       </div>

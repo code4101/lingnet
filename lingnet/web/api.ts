@@ -144,6 +144,11 @@ export interface RunSummary {
 }
 /** 已上传到本节点的附件；图片直接交给 AI，其他文件在消息里给出本机路径。 */
 export interface Attachment { path: string; name: string; size: number; media_type: string; kind: 'image' | 'file' }
+/** 终端组发件箱的一条：pending 排队中、sending 正在输入、sent 已交给 CC 等会话记录出现、failed 没发出去（自动重试）、uncertain 不确定进没进终端。 */
+export interface OutboxItem {
+  id: string; session_id: string; text: string; pictures: { tag: string; path: string; name: string }[]
+  steer: boolean; state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain'; error: string; created_at: number; sent_at: number
+}
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
 
 // ---------- 会话（网页 / 终端 / 自动 / 历史 四组互斥） ----------
@@ -383,6 +388,13 @@ export function createApi(binding: LingnetHostBinding) {
     terminalScreen: (id: string) => data(http.get<{ text: string }>(`${ADMIN}/terminals/${id}/screen`)),
     terminalInput: (id: string, parts: TerminalPart[], submit = true, requestId?: string) =>
       http.post(`${ADMIN}/terminals/${id}/input`, { parts, submit, request_id: requestId }, { timeout: 60_000 }),
+    outbox: (id: string) => data(http.get<OutboxItem[]>(`${ADMIN}/terminals/${id}/outbox`)),
+    addOutbox: (id: string, item: { id: string; text: string; pictures: OutboxItem['pictures']; steer?: boolean }) =>
+      data(http.post<OutboxItem>(`${ADMIN}/terminals/${id}/outbox`, item, { timeout: 20_000 })),
+    editOutbox: (id: string, itemId: string, change: { text?: string; steer?: boolean }) =>
+      data(http.put<OutboxItem>(`${ADMIN}/terminals/${id}/outbox/${itemId}`, change)),
+    resendOutbox: (id: string, itemId: string) => data(http.post<OutboxItem>(`${ADMIN}/terminals/${id}/outbox/${itemId}/resend`)),
+    removeOutbox: (id: string, itemId: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/terminals/${id}/outbox/${itemId}`)),
     terminalKey: (id: string, key: TerminalKey) => http.post(`${ADMIN}/terminals/${id}/key`, { key }, { timeout: 20_000 }),
 
     memories: () => data(http.get<MemoryView>(`${ADMIN}/memories`)),

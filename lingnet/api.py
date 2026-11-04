@@ -122,6 +122,26 @@ class Message(BaseModel):
     model: Optional[str] = None
 
 
+class OutboxPicture(BaseModel):
+    tag: str = Field(max_length=32)
+    path: str = Field(max_length=4096)
+    name: str = Field(default="", max_length=512)
+
+
+class OutboxAdd(BaseModel):
+    #: 页面生成的编号：网络出错重发同一条不会重复入库
+    id: Optional[str] = Field(default=None, min_length=8, max_length=64)
+    text: str = Field(min_length=1, max_length=200_000)
+    pictures: list[OutboxPicture] = Field(default_factory=list)
+    #: 引导：不排队，立刻插进 CC 正在跑的这一轮
+    steer: bool = False
+
+
+class OutboxEdit(BaseModel):
+    text: Optional[str] = Field(default=None, max_length=200_000)
+    steer: Optional[bool] = None
+
+
 class TerminalInput(BaseModel):
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     #: 按顺序粘贴：{"text": 文字} 或 {"path": 图片文件路径}（Claude Code 转成 [Image #N]）
@@ -1020,6 +1040,30 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.post("/terminals/{session_id}/input")
     def terminal_input(session_id: str, payload: TerminalInput):
         _call(terminals.send, session_id, payload.parts or ([{"text": payload.text}] if payload.text else []), payload.submit, payload.request_id)
+        return {"ok": True}
+
+    # 终端组发件箱：消息先入库，后台一条一条派发（见 outbox.py）
+    outbox = node.outbox
+
+    @router.get("/terminals/{session_id}/outbox")
+    def outbox_list(session_id: str):
+        return outbox.list(session_id)
+
+    @router.post("/terminals/{session_id}/outbox")
+    def outbox_add(session_id: str, payload: OutboxAdd):
+        return _call(outbox.add, session_id, payload.text, [p.model_dump() for p in payload.pictures], payload.steer, payload.id)
+
+    @router.put("/terminals/{session_id}/outbox/{item_id}")
+    def outbox_edit(session_id: str, item_id: str, payload: OutboxEdit):
+        return _call(outbox.edit, session_id, item_id, payload.text, payload.steer)
+
+    @router.post("/terminals/{session_id}/outbox/{item_id}/resend")
+    def outbox_resend(session_id: str, item_id: str):
+        return _call(outbox.resend, session_id, item_id)
+
+    @router.delete("/terminals/{session_id}/outbox/{item_id}")
+    def outbox_remove(session_id: str, item_id: str):
+        _call(outbox.remove, session_id, item_id)
         return {"ok": True}
 
     @router.post("/terminals/{session_id}/key")
