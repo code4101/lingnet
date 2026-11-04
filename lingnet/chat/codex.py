@@ -179,6 +179,20 @@ def find_rollout(session_id: str, home: Path | None = None) -> Path | None:
     return next(iter(((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}.jsonl")), None)
 
 
+def thread_provider(session_id: str | None, home: Path | None = None) -> str:
+    """会话创建时用的服务商（记录文件第一行 session_meta 的 model_provider）；新会话或读不到为空。
+    Codex 不许中途换服务商：自带账号开的会话（openai、openai-http 等）只能用自带账号接着跑，AI 搭配渠道开的是 lingnet_combo。"""
+    path = find_rollout(session_id or "", home)
+    if not path:
+        return ""
+    try:
+        with path.open(encoding="utf-8") as file:
+            record = json.loads(file.readline() or "{}")
+    except (OSError, ValueError):
+        return ""
+    return str((record.get("payload") or {}).get("model_provider") or "") if record.get("type") == "session_meta" else ""
+
+
 # ---------- 运行 ----------
 
 class CodexRun(Run):
@@ -201,7 +215,17 @@ class CodexRun(Run):
         node = self.backend.node
         # 渠道按 AI 搭配「应用」里的灵网会话 cx：会话里没选模型就用那里的模型
         channel = await asyncio.to_thread(node.combos.session_channel, "session-cx", self.model, "", self.resource)
-        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=channel["model"] if channel else self.model,
+        provider = thread_provider(self.session_id)
+        model = channel["model"] if channel else self.model
+        if provider and provider != "lingnet_combo" and channel and not channel["account"]:
+            # 自带账号开的会话接不上 API 渠道：沿用 Codex 自己的配置和模型
+            self.emit({"type": "items", "items": [{"kind": "result", "error": False, "text":
+                       f"这个会话是 Codex 自带账号开的，只能接着用自带账号，这一轮没用所选的「{channel['label']}」"}]})
+            channel, model = None, ""
+        elif provider == "lingnet_combo" and (not channel or channel["account"]):
+            self.emit({"type": "error", "message": "这个会话是用 AI 搭配的 API 渠道开的，Codex 不许中途换成自带账号；选回一个 API 渠道再发"})
+            return
+        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=model,
                                 channel=channel,
                                 extra_config={"model_reasoning_effort": self.effort} if self.effort else None,
                                 mcp_servers=node.mcp_servers(node.new_trace()),
