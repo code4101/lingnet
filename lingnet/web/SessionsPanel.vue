@@ -602,13 +602,13 @@ onBeforeUnmount(() => {
       </div>
       <template v-if="chatSettings">
         <div class="setting">
-          <span class="setting-label" title="网页 Claude Code 会话中途 API 报错时，在同一会话自动发「继续」的次数">自动继续</span>
+          <span class="setting-label" title="Claude Code 会话（网页和 iTerm2 终端里的都算）中途 API 报错时，等一分钟在同一会话自动发「继续」，最多连续几次">自动继续</span>
           <el-input-number :model-value="chatSettings.chat_retry_max" :min="0" :max="20" size="small" controls-position="right"
                            @change="(v: number | undefined) => saveChatSetting('chat_retry_max', v ?? 0)" />
           <span class="unit">次</span>
         </div>
         <div class="setting">
-          <span class="setting-label" title="自动继续用完仍失败：写交接文件、新开会话接着做，一轮最多换几次；0 = 不接替，直接停下">新会话接替</span>
+          <span class="setting-label" title="自动继续用完仍失败：写交接文件、新开会话接着做，最多连环换几代（接替的会话正常跑完一轮就从头算）；0 = 不接替，直接停下。网页和 iTerm2 终端会话共用">新会话接替</span>
           <el-input-number :model-value="chatSettings.chat_handoff_max" :min="0" :max="10" size="small" controls-position="right"
                            @change="(v: number | undefined) => saveChatSetting('chat_handoff_max', v ?? 0)" />
           <span class="unit">次</span>
