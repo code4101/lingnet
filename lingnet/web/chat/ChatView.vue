@@ -12,6 +12,7 @@ import {
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
+import PromptRail from './PromptRail.vue'
 import StickyPrompt from './StickyPrompt.vue'
 import ChannelPicker from './ChannelPicker.vue'
 import PermissionCard from './PermissionCard.vue'
@@ -833,6 +834,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
     <section class="chat">
       <div ref="scroller" v-loading="loadingHistory" class="messages">
         <StickyPrompt :scroller="scroller" />
+        <PromptRail :scroller="scroller" />
         <div v-if="historyStart > 0" class="earlier">
           <el-button link size="small" :loading="loadingEarlier" @click="loadEarlier">加载更早的消息（还有 {{ historyStart }} 条）</el-button>
         </div>

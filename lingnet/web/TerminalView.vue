@@ -6,6 +6,7 @@ import 'x-markdown-vue/style'
 import { errorMessage, useApi, type Attachment, type OutboxItem, type Session, type TerminalKey } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
+import PromptRail from './chat/PromptRail.vue'
 import StickyPrompt from './chat/StickyPrompt.vue'
 import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
@@ -396,6 +397,7 @@ onBeforeUnmount(() => {
   <div class="terminal">
     <div ref="scroller" v-loading="loading" class="messages" @scroll.passive="loadOlder">
       <StickyPrompt :scroller="scroller" />
+      <PromptRail :scroller="scroller" />
       <div v-if="loadingOlder" class="older">加载更早的消息…</div>
       <template v-for="block in blocks" :key="block.key">
         <div v-if="'steps' in block" class="process">
