@@ -420,6 +420,7 @@ class Node:
 
         只收尾执行者已不在的轮次：同一数据目录可能还有活着的灵网（例如脚本或测试导入了宿主应用），
         它手里的轮次不能抢；认领是原子的，多个进程同时启动也只有一个续跑。"""
+        self.store.clear_dead_chat_runs()
         turns = [turn for turn in self.store.unfinished_turns() if self._orphaned(turn)]
         enabled = self.config()["enabled"]
         for turn in sorted(turns, key=lambda t: t["created_at"]):

@@ -134,6 +134,12 @@ class Run(ABC):
                     future.set_result({"allow": False, "message": "运行已结束"})
             self.done = True
             self.finished_at = time.time()
+            store = getattr(self.backend.node, "store", None)
+            if store is not None:
+                try:
+                    store.remove_chat_run(self.id)
+                except Exception:  # noqa: BLE001
+                    pass
             self.emit({"type": "done", "session_id": self.session_id})
             self.backend.after_run(self)
 
@@ -346,6 +352,12 @@ class ChatBackend(ABC):
         self.runs[run.id] = run
         if session_id:
             self.claim(session_id)  # 恢复已有会话：立即移入网页组
+        store = getattr(self.node, "store", None)
+        if store is not None:  # 宿主热重载前会查（busy_in），有在跑的就推迟，免得把这一轮杀掉
+            try:
+                store.add_chat_run(run.id, self.id, session_id)
+            except Exception:  # noqa: BLE001 - 记不下只影响推迟重载，不挡这一轮
+                pass
         run.task = asyncio.create_task(run.run())
         return run
 

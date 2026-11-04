@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at);
+-- 正在跑的本机对话轮次（网页会话的 CC / Codex）：只在内存里跑，记一份给宿主的热重载看（busy_in），pid 是跑它的灵网进程。
+CREATE TABLE IF NOT EXISTS chat_runs (
+    run_id TEXT PRIMARY KEY,
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    pid INTEGER NOT NULL,
+    started_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turns (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -194,7 +202,11 @@ def busy_in(directory: Path) -> int:
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as db:
         turns = db.execute("SELECT COUNT(*) FROM turns WHERE status IN ('pending', 'running')").fetchone()[0]
         messages = db.execute(f"SELECT COUNT(*) FROM messages WHERE status IN {ACTIVE_MESSAGE_STATUSES}").fetchone()[0]
-    return turns + messages
+        try:  # 跑它的灵网进程已退出的不算（没收尾就被杀的残留）
+            chats = sum(1 for (pid,) in db.execute("SELECT pid FROM chat_runs") if pid_alive(pid))
+        except sqlite3.OperationalError:  # 旧库还没有这张表
+            chats = 0
+    return turns + messages + chats
 
 
 def pid_alive(pid: int) -> bool:
@@ -366,6 +378,21 @@ class Store:
 
     def session_names(self) -> dict[tuple[str, str], str]:
         return {(row['ai'], row['session_id']): row['name'] for row in self._all('SELECT ai, session_id, name FROM session_names')}
+
+    def add_chat_run(self, run_id: str, ai: str, session_id: str | None) -> None:
+        with self._connect() as conn:
+            conn.execute('INSERT OR REPLACE INTO chat_runs(run_id, ai, session_id, pid, started_at) VALUES (?, ?, ?, ?, ?)',
+                         (run_id, ai, session_id or '', os.getpid(), time.time()))
+
+    def remove_chat_run(self, run_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute('DELETE FROM chat_runs WHERE run_id=?', (run_id,))
+
+    def clear_dead_chat_runs(self) -> None:
+        """启动时清掉已退出的灵网进程留下的记录。"""
+        with self._connect() as conn:
+            dead = [(run_id,) for run_id, pid in conn.execute('SELECT run_id, pid FROM chat_runs') if not pid_alive(pid)]
+            conn.executemany('DELETE FROM chat_runs WHERE run_id=?', dead)
 
     def session_reads(self) -> dict[tuple[str, str], int]:
         return {(row['ai'], row['session_id']): row['read_at'] for row in self._all('SELECT ai, session_id, read_at FROM session_reads')}

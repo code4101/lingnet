@@ -127,3 +127,18 @@ def test_web_folder_sort(tmp_path):
     store.set_web_folder_sort("", "created")
     store.remove_web_folder(folder)
     assert store.web_folder_sorts() == {}
+
+
+def test_busy_in_counts_running_chats(tmp_path):
+    """宿主热重载前查 busy_in：在跑的本机对话算忙；跑它的进程已退出的残留不算，启动时清掉。"""
+    from lingnet.store import Store, busy_in
+    store = Store(tmp_path / "lingnet.db")
+    store.add_chat_run("r1", "codex", "s1")
+    assert busy_in(tmp_path) == 1
+    with store._connect() as conn:
+        conn.execute("UPDATE chat_runs SET pid=999999 WHERE run_id='r1'")
+    assert busy_in(tmp_path) == 0
+    store.clear_dead_chat_runs()
+    store.add_chat_run("r2", "claude-code", None)
+    store.remove_chat_run("r2")
+    assert busy_in(tmp_path) == 0
