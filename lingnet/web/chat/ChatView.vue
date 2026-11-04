@@ -13,6 +13,7 @@ import {
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
 import PromptRail from './PromptRail.vue'
+import QueuedImage from './QueuedImage.vue'
 import StickyPrompt from './StickyPrompt.vue'
 import ChannelPicker from './ChannelPicker.vue'
 import PermissionCard from './PermissionCard.vue'
@@ -906,7 +907,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
                 @click="item.state === 'failed' && startQueuedEdit(item)"
               >{{ item.text || (item.attachments.length ? '' : '（空）') }}</span>
               <span v-if="item.attachments.length" class="queued-files">
-                <span v-for="p in item.attachments" :key="p.path" class="queued-file" :title="p.name">{{ p.name }}</span>
+                <QueuedImage v-for="p in item.attachments" :key="p.path" :attachment="p" />
               </span>
               <span class="queued-tools">
                 <button

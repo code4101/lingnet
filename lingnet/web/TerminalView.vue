@@ -7,6 +7,7 @@ import { errorMessage, useApi, type Attachment, type OutboxItem, type Session, t
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import PromptRail from './chat/PromptRail.vue'
+import QueuedText from './chat/QueuedText.vue'
 import StickyPrompt from './chat/StickyPrompt.vue'
 import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
@@ -447,7 +448,7 @@ onBeforeUnmount(() => {
           <span
             v-else class="queued-text" :class="{ editable: editable(item) }"
             :title="editable(item) ? '点击修改' : item.text" @click="editItem(item)"
-          >{{ item.text }}</span>
+          ><QueuedText :text="item.text" :attachments="item.attachments" /></span>
           <span v-if="editable(item)" class="queued-tools">
             <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
             <button v-if="item.state === 'uncertain'" title="确定没发出去，重新发送" @click="resendItem(item)">重发</button>
