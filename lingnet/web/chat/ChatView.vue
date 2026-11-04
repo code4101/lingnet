@@ -166,8 +166,10 @@ function changeModel(value: string) {
 }
 /** 「供应 / 家族 / 模型」的选项，来自 AI 搭配表；没配过（为空）时仍用 AI 自带的模型下拉。 */
 const channels = ref<SessionChannel[]>([])
-api.chatChannels(ai).then(list => {
+const autoChannels = ref<Record<string, string>>({})
+api.chatChannels(ai).then(({ channels: list, auto }) => {
   channels.value = list
+  autoChannels.value = auto
   // 记住的供应已不在搭配表里：回到自动
   if (resource.value && !list.some(c => c.resource === resource.value)) pickChannel('', models.value.some(m => m.id === model.value) ? model.value : props.info.default_model)
 }).catch(() => {})
@@ -954,7 +956,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
             </el-popover>
             <div v-if="models.length || channels.length" class="model-picks">
               <ChannelPicker
-                v-if="channels.length" :channels="channels" :resource="resource" :model="model" :labels="modelLabels"
+                v-if="channels.length" :channels="channels" :resource="resource" :auto="autoChannels[model] ?? ''" :model="model" :labels="modelLabels"
                 :disabled="running" @pick="pickChannel"
               />
               <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" :disabled="running" title="模型" @update:model-value="changeModel">
