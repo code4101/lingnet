@@ -17,6 +17,8 @@ export interface LingnetHostBinding {
 
 // ---------- 本节点与对端 ----------
 
+/** 会话输入框可选的供应：取自 AI 搭配表，按家族列出这格配了它的模型；account 为 harness 自带登录（可选「默认」模型）。 */
+export interface SessionChannel { resource: string; label: string; account: boolean; families: { family: string; models: string[] }[] }
 export interface NodeConfig {
   node_id: string; token: string; enabled: boolean; display_name: string; public_url: string
   role: string; role_notes: string; device_role: string; local_context: string; responsibilities: string
@@ -358,6 +360,8 @@ export function createApi(binding: LingnetHostBinding) {
     sessionHistory: (offset = 0, limit = 30, q = '', ais: string[] = []) =>
       data(http.get<{ items: Session[]; has_more: boolean }>(`${ADMIN}/sessions/history`, { params: { offset, limit, q, ai: ais.join(',') } })),
     /** 网页会话移入历史；运行中返回 409。 */
+    renewSession: (ai: string, id: string) =>
+      data(http.post<{ terminal?: boolean; run_id?: string; session_id?: string | null }>(`${ADMIN}/sessions/${ai}/${id}/renew`, undefined, { timeout: 90_000 })),
     closeSession: (ai: string, id: string) => data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/close`)),
     renameSession: (ai: string, id: string, name: string) =>
       data(http.post<{ name: string }>(`${ADMIN}/sessions/${ai}/${id}/rename`, { name })),
@@ -454,9 +458,10 @@ export function createApi(binding: LingnetHostBinding) {
         { params: before === undefined ? {} : { before } })),
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
     startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
-      model = '', effort = '', cwd = '') =>
+      model = '', effort = '', cwd = '', resource = '') =>
       data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`,
-        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd })),
+        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd, resource })),
+    chatChannels: (ai: string) => data(http.get<SessionChannel[]>(`${ADMIN}/chat/${ai}/channels`)),
     uploadFiles: (files: File[]) => {
       const form = new FormData()
       for (const file of files) form.append('files', file, file.name || 'pasted.png')

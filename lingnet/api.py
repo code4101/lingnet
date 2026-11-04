@@ -24,6 +24,7 @@ from lingnet.auth import bearer, client_key
 from lingnet.chat import ChatBackend, ChatError
 from lingnet.chat.base import save_upload
 from lingnet.codesync import CodeSync, run_when_idle
+from lingnet.combos import family_of
 from lingnet.errors import Conflict, LingnetError, PeerError, Uncertain
 from lingnet.messaging import CHUNK_SIZE, safe_name, unique_path
 from lingnet.node import Node
@@ -958,6 +959,26 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         _call(sessions.move, ai, session_id, payload.folder)
         return {"ok": True}
 
+    @router.post("/sessions/{ai}/{session_id}/renew")
+    async def renew_session(ai: str, session_id: str):
+        """「换新」：新会话带上旧会话的背景接着做，名字、位置、设置不变。终端组在原 iTerm2 标签里 /clear 后接上；
+        网页组开新会话，等它拿到 id 再返回，页面直接切过去。"""
+        if sessions.in_terminal(ai, session_id):
+            await run_in_threadpool(_call, sessions.renew_terminal, session_id)
+            return {"terminal": True}
+        chat = backend(ai)
+        if not hasattr(chat, "renew"):
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{chat.label} 还不支持换新")
+        try:
+            run = chat.renew(session_id)
+        except ChatError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        for _ in range(300):  # 新会话的 id 一般几秒内就有
+            if run.session_id or run.done:
+                break
+            await asyncio.sleep(0.2)
+        return {"run_id": run.id, "session_id": run.session_id}
+
     @router.put("/sessions/web-order")
     def order_web_sessions(payload: WebOrder):
         sessions.order_web(payload.ids)
@@ -1087,8 +1108,17 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.get("/chat/{ai}/channels")
     async def chat_channels(ai: str):
         """会话输入框可选的「供应 → 家族 → 模型」，取自 AI 搭配表。"""
-        backend(ai)
-        return await run_in_threadpool(node.combos.session_options, ai)
+        chat = backend(ai)
+        rows = await run_in_threadpool(node.combos.session_options, ai)
+        # 自带账号能用的就是这个 AI 自己的模型清单（「默认」由页面加），不是搭配表里所有同名前缀的模型
+        own = [m["id"] for m in await run_in_threadpool(chat.models)]
+        families: dict[str, list[str]] = {}
+        for model in own:
+            families.setdefault(family_of(model), []).append(model)
+        for row in rows:
+            if row["account"]:
+                row["families"] = [{"family": f, "models": ms} for f, ms in families.items()]
+        return rows
 
     @router.post("/chat/{ai}/runs")
     async def chat_start(ai: str, payload: ChatRunRequest):

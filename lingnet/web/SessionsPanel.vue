@@ -199,6 +199,14 @@ async function action(command: string, s: Session) {
       ElMessage.success('已复制会话 ID')
     } catch { ElMessage.error('复制失败，请检查浏览器剪贴板权限') }
   } else if (command === 'rename') void startRename(s)
+  else if (command === 'renew') {
+    try {
+      const result = await api.renewSession(s.ai, s.id)
+      if (result.session_id) select({ ai: s.ai, id: result.session_id })
+      await refresh()
+      ElMessage.success('已换新：新会话正在读交接文件')
+    } catch (error) { ElMessage.error(errorMessage(error)) }
+  }
   else if (command === 'close') {
     try {
       await api.closeSession(s.ai, s.id)
@@ -213,6 +221,15 @@ const renameDraft = ref('')
 const renameInput = ref<HTMLInputElement>()
 const keyOf = (s: Session) => `${s.ai}/${s.id}`
 /** 终端组的名字以 iTerm2 标签为准，不能在灵网改。 */
+/** 「换新」：上下文太长或反复报错时，开新会话带上原会话的背景和设置接着做，逻辑上还是同一个会话。目前只支持 CC。 */
+const canRenew = (s: Session, key: string) => s.ai === 'claude-code' && (isWeb(key) || key === 'terminal')
+const renewTip = (key: string) => [
+  '开一个新会话接着这个会话做：',
+  '· 自动写交接文件（首条提问、最近的对话、原始记录位置），新会话先读它接上背景',
+  key === 'terminal' ? '· 在同一个 iTerm2 标签里 /clear 后接上，模型、权限等设置不变' : '· 模型、思考强度、权限模式、工作目录全部照搬原会话',
+  key === 'terminal' ? '· 标签名不变' : '· 名字、分组、位置不变，原会话移入历史',
+  '上下文太长、变慢或反复报错时用；运行中不能换新',
+].join('\n')
 const canRename = (s: Session) => s.ai !== DEVICE && s.group !== 'terminal'
 async function startRename(s: Session) {
   if (!canRename(s)) return
@@ -560,6 +577,9 @@ onBeforeUnmount(() => {
               <template #dropdown>
                 <el-dropdown-menu class="sessions-context-menu">
                   <el-dropdown-item v-if="canRename(s)" command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="canRenew(s, g.key)" command="renew" :disabled="running(s) || !!s.run_id || s.status === 'waiting'" :title="renewTip(g.key)"
+                  >换新</el-dropdown-item>
                   <el-dropdown-item command="copy-id">复制会话 ID</el-dropdown-item>
                   <el-dropdown-item v-if="isWeb(g.key)" command="close" divided :disabled="!!s.run_id">关闭（移入历史）</el-dropdown-item>
                 </el-dropdown-menu>

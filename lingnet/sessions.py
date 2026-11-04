@@ -270,6 +270,23 @@ class Sessions:
             self.store.rename_session(ai, new, name)
         self.invalidate()
 
+    # ---------- 换新 ----------
+
+    def renew_terminal(self, session_id: str) -> None:
+        """终端组「换新」：写交接文件，在同一个 iTerm2 标签里 /clear 后发接替提示词；模型、权限等设置本来就在那个进程里，标签名不变。"""
+        from .chat import handoff
+        item = next((x for x in self._live()[0] if x["session_id"] == session_id), None)
+        if item is None:
+            raise Conflict("会话不在终端里")
+        if item.get("status") not in ("idle", "", None):
+            raise Conflict("会话还在跑，等这一轮结束再换新")
+        chat = self.chats[TERMINAL_AI]
+        transcript = chat.transcript(session_id)
+        cwd = handoff.settings(transcript).get("cwd") or item.get("cwd") or ""
+        prompt = handoff.write(session_id, transcript, cwd, 0, transcript.parents[2])
+        self.terminals.renew(session_id, prompt)
+        self.invalidate()
+
     # ---------- 网页组的自定义分组 ----------
 
     def _check_folder(self, folder: str) -> None:

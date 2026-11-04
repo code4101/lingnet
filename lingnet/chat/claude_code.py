@@ -512,6 +512,31 @@ class ClaudeChat(ChatBackend):
         # 不带 directory：扫全部项目目录（上千个会话约零点几秒，调用方缓存）
         return [self._entry(info) for info in list_sessions()]
 
+    def transcript(self, session_id: str) -> Path:
+        claude_dir = getattr(getattr(self.node, "terminals", None), "claude_dir", None) or Path.home() / ".claude"
+        found = next((claude_dir / "projects").glob(f"*/{session_id}.jsonl"), None)
+        if found is None:
+            raise ChatError(f"找不到会话记录：{session_id}")
+        return found
+
+    def renew(self, session_id: str) -> Run:
+        """「换新」：写交接文件，用旧会话的模型、思考强度、权限模式、工作目录开新会话读它；
+        新会话拿到 id 时顶替旧会话在网页组的位置、分组和名字，旧会话移入历史。"""
+        self.ensure_idle(session_id)
+        transcript = self.transcript(session_id)
+        old = handoff.settings(transcript)
+        cwd = old.get("cwd") or self.session_cwd(session_id)
+        claude_dir = transcript.parents[2]
+        prompt = handoff.write(session_id, transcript, cwd, 0, claude_dir)
+        model = old.get("model", "")
+        effort = old.get("effort", "") if old.get("effort") in EFFORTS else ""
+        if model not in dict(MODELS) and model != self.default_model():
+            model = ""
+        mode = old.get("permission_mode") if old.get("permission_mode") in self.permission_modes else None
+        run = self.start_run(prompt, None, mode, model=model, effort=effort, cwd=cwd)
+        run.replaces = session_id  # 任务还没开始跑（create_task 要等下一次让出），这里设上来得及
+        return run
+
     def lookup(self, session_id: str) -> dict[str, Any] | None:
         info = get_session_info(session_id)
         return self._entry(info) if info else None

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -286,6 +287,15 @@ class Terminals:
         if not pasted and not submit:
             return
         self._control(session_id, "type", pasted, submit)
+
+    def renew(self, session_id: str, prompt: str, wait: float = 2.0) -> None:
+        """「换新」：同一个 iTerm2 标签里先 /clear 开新会话，再粘贴接替提示词。/clear 后会话 id 就变了，
+        两步都按同一个终端标签发，不再按 id 找。"""
+        item = self.find(session_id)
+        assert self.backend is not None
+        self.backend.control(item, "type", ["/clear"], True)
+        time.sleep(wait)
+        self.backend.control(item, "type", [paste(prompt)], True)
 
     def _pasted(self, parts: list[dict[str, str]]) -> list[str]:
         return [paste(path_text(part["path"], self.platform)) if part.get("path") else paste(part.get("text") or "")

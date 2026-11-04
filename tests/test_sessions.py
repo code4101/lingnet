@@ -239,3 +239,21 @@ def test_legacy_terminal_names_migrate(tmp_path):
     store = Store(db)  # 重复迁移不覆盖新改的名字
     store.rename_session("claude-code", "s-old", "新名字")
     assert Store(db).session_names() == {("claude-code", "s-old"): "新名字"}
+
+
+def test_renew_terminal_clears_then_sends_handoff(client, local, monkeypatch):
+    """终端组「换新」：同一个标签先 /clear，再粘贴指向交接文件的提示词；还在跑时不让换。"""
+    from lingnet import terminals as tm
+    register(local.dir, ME, "term")
+    transcript = local.dir / "projects" / "p" / "term.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "user", "cwd": "/w", "message": {"content": "旧任务"}}), encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(local.node.terminals.backend, "control", lambda item, action, parts, submit: sent.append((parts, submit)) or "ok")
+    monkeypatch.setattr(tm.time, "sleep", lambda s: None)
+    assert client.post(f"{S}/claude-code/term/renew", headers=ADMIN).json() == {"terminal": True}
+    assert sent[0] == (["/clear"], True)
+    doc = local.dir / "hooks" / "handoff" / "term.md"
+    assert str(doc) in sent[1][0][0] and sent[1][1] and "旧任务" in doc.read_text(encoding="utf-8")
+    register(local.dir, ME, "term", status="busy")
+    assert client.post(f"{S}/claude-code/term/renew", headers=ADMIN).status_code == 409
