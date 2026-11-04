@@ -151,3 +151,30 @@ def test_shown_families_switch(combos):
     assert set(view["families"]) <= set(view["all_families"])
     combos.set_shown_families([])
     assert combos.view()["shown_families"] == []
+
+
+def test_apps_follow_combos_and_overrides(combos):
+    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude", "account:claude-code"]})
+    combos.set_default("claude-code", "claude-opus-5-5")
+    cc = combos.app("session-cc")
+    assert (cc["harness"], cc["family"], cc["model"], cc["resource"]) == (
+        "claude-code", "Claude", "claude-opus-5-5", "custom-hahamodel-claude")
+    assert cc["options"]["resource"] == ["custom-hahamodel-claude", "account:claude-code"] and not cc["chosen"]
+    combos.set_app("session-cc", {"resource": "account:claude-code"})
+    assert combos.app("session-cc")["resource"] == "account:claude-code"
+    command, env, rid, model = combos.launch_app("session-cc", ["-p", "hi"])
+    assert rid == "account:claude-code" and model == "claude-opus-5-5" and "--model" in command
+    combos.set_app("session-cc", {})
+    assert combos.app("session-cc")["chosen"] == {}
+    assert combos.app("session-cx")["error"]  # Codex 没配供应
+
+
+def test_session_channel_keeps_daily_config(combos):
+    assert combos.session_channel("session-cc") is None  # 没配：照 Claude Code 自己的配置
+    combos.app_defaults["session-cc"] = lambda: "claude-opus-5-5"
+    combos.set_route("@Claude", {"claude-code": ["custom-hahamodel-claude"]})
+    channel = combos.session_channel("session-cc")
+    assert channel["model"] == "claude-opus-5-5" and channel["resource"] == "custom-hahamodel-claude"
+    settings = json.loads(combos.claude_settings(channel).read_text())
+    assert settings == {"env": {"ANTHROPIC_BASE_URL": channel["base_url"], "ANTHROPIC_AUTH_TOKEN": "sk-secret-custom-hahamodel-claude"}}
+    assert combos.app("session-cc")["default_model"] == "claude-opus-5-5"

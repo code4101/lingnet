@@ -44,6 +44,14 @@ HARNESSES: dict[str, dict[str, Any]] = {
     API: {"label": "API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
 
+#: 本机要用 AI 的地方（应用）：每行默认 harness 和可选 harness；具体用哪个家族、模型、供应在「应用」卡片里按设备改。
+#: 留空的级取默认：模型默认是应用自己的默认（如会话 cc 用本机 Claude Code 配置的模型，见 Combos.app_defaults），
+#: 家族默认是那个模型的家族；应用没有默认模型才参考搭配表的默认模型。供应默认取搭配表那一格排第一的。
+APPS: list[dict[str, Any]] = [
+    {"id": "session-cc", "label": "灵网会话 cc", "harness": "claude-code", "harnesses": ["claude-code"]},
+    {"id": "session-cx", "label": "灵网会话 cx", "harness": "codex", "harnesses": ["codex"]},
+]
+
 #: 没勾选过显示哪些家族时，默认显示这几个。
 COMMON_FAMILIES = ["Claude", "GPT", "DeepSeek", "Qwen"]
 
@@ -172,6 +180,8 @@ class Combos:
         self._save_resource, self._delete_resource = save, delete
         self.remote = remote  # 资源从别的设备（资源宿主）取
         self.source_label = source_label
+        #: 应用自己的默认模型：应用 id → 取值函数（灵网节点登记会话 cc / cx 读本机配置）
+        self.app_defaults: dict[str, Callable[[], str]] = {}
         self._lock = threading.Lock()
         self._versions: dict[str, tuple[float, str]] = {}
         self._logins: dict[str, tuple[float, bool]] = {}
@@ -361,7 +371,7 @@ class Combos:
                 for h in harnesses}
         served = {h["id"]: [m for m in sorted({*models, *rows}) if self._usable(data["routes"], m, h, resources)]
                   for h in harnesses}
-        return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families),
+        return {"harnesses": harnesses, "resources": resources, "models": models, "families": sorted(families), "apps": self.apps(harnesses, resources),
                 "shown_families": shown, "all_families": sorted({family_of(m) for m in models} | families),
                 "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
@@ -460,6 +470,84 @@ class Combos:
             data["shown_families"] = list(dict.fromkeys(str(f) for f in families if str(f).strip()))
             self._save(data)
 
+    # ---------- 应用：本机各个用 AI 的地方，顺序 harness → 家族 → 模型 → 供应，每级留空取默认 ----------
+
+    def _family_models(self, family: str, harness: dict[str, Any], data: dict[str, Any],
+                       resources: list[dict[str, Any]]) -> list[str]:
+        """这个家族在这个 harness 下能用的模型：默认模型排第一，其余按名字。"""
+        names = sorted({m for r in resources for m in r["models"]} | {m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)})
+        usable = [m for m in names if family_of(m) == family and self._usable(data["routes"], m, harness, resources)]
+        default = data["defaults"].get(harness["id"], "")
+        return sorted(usable, key=lambda m: m != default)
+
+    def apps(self, harnesses: list[dict[str, Any]] | None = None,
+             resources: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """每个应用：设置（chosen，留空的取默认）、实际生效的 harness/家族/模型/供应，以及每级的可选项。"""
+        data = self._data()
+        harnesses = {h["id"]: h for h in (harnesses if harnesses is not None else self.harnesses())}
+        resources = resources if resources is not None else self.resources()[0]
+        rows = []
+        for app in APPS:
+            chosen = {k: v for k, v in (data.get("apps", {}).get(app["id"]) or {}).items() if v}
+            row = {**app, "chosen": chosen, "options": {}}
+            hid = chosen.get("harness") or app["harness"]
+            harness = harnesses.get(hid)
+            row["options"]["harness"] = [h for h in app["harnesses"] if h in harnesses]
+            row["harness"] = hid
+            if not harness:
+                rows.append(row | {"family": "", "model": "", "resource": "", "error": f"本机没有 {hid}"})
+                continue
+            families = sorted({family_of(m) for m in self._usable_models(harness, data, resources)})
+            own = self.app_defaults.get(app["id"], lambda: "")() if hid == app["harness"] else ""
+            default_model = own or data["defaults"].get(hid, "")
+            family = chosen.get("family") or (family_of(default_model) if default_model else (families[0] if families else ""))
+            models = self._family_models(family, harness, data, resources)
+            if own and family_of(own) == family and own not in models:
+                models.insert(0, own)
+            elif own in models:
+                models.insert(0, models.pop(models.index(own)))
+            model = chosen.get("model") or (models[0] if models else "")
+            cell = self._usable(data["routes"], model, harness, resources) if model else []
+            resource = chosen.get("resource") if chosen.get("resource") in cell else (cell[0] if cell else "")
+            row["default_model"] = own
+            row["options"] |= {"family": families, "model": models, "resource": cell}
+            row |= {"family": family, "model": model, "resource": resource,
+                    "error": "" if resource else f"{family or '没选家族'}{(' · ' + model) if model else ''} 在 {harness['label']} 下没配供应"}
+            rows.append(row)
+        return rows
+
+    def _usable_models(self, harness: dict[str, Any], data: dict[str, Any], resources: list[dict[str, Any]]) -> list[str]:
+        names = {m for r in resources for m in r["models"]} | {m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)}
+        return [m for m in names if self._usable(data["routes"], m, harness, resources)]
+
+    def set_app(self, app_id: str, chosen: dict[str, str]) -> None:
+        """改一个应用的设置。改上一级时，下面几级若不再适用由调用方清空（页面按 harness → 家族 → 模型 → 供应 逐级清）。"""
+        if not any(a["id"] == app_id for a in APPS):
+            raise LookupError(f"没有应用 {app_id}")
+        with self._lock:
+            data = self._data()
+            clean = {k: str(chosen.get(k) or "") for k in ("harness", "family", "model", "resource") if chosen.get(k)}
+            apps = data.setdefault("apps", {})
+            if clean:
+                apps[app_id] = clean
+            else:
+                apps.pop(app_id, None)
+            self._save(data)
+
+    def app(self, app_id: str) -> dict[str, Any]:
+        row = next((r for r in self.apps() if r["id"] == app_id), None)
+        if not row:
+            raise LookupError(f"没有应用 {app_id}")
+        return row
+
+    def launch_app(self, app_id: str, args: list[str] | None = None) -> tuple[list[str], dict[str, str], str, str]:
+        """按应用的设置启动，返回 (命令, 环境, 供应, 模型)。"""
+        row = self.app(app_id)
+        if row["error"]:
+            raise LingnetError(f"{row['label']}：{row['error']}")
+        command, env, rid = self.launch(row["model"], row["harness"], row["resource"], args)
+        return command, env, rid, row["model"]
+
     LAYOUTS = ("rows", "harnesses", "providers", "channels", "families")
 
     def set_layout(self, name: str, order: list[str]) -> None:
@@ -545,20 +633,7 @@ class Combos:
             # 自带账号：就用日常配置目录里的官方登录，只指定模型
             flag = {"claude-code": ["--model", model], "codex": ["-c", f"model={json.dumps(model)}"]}.get(hid, [])
             return [harness["path"], *flag, *(args or [])], dict(os.environ), rid
-        resources, error = self.resources()
-        resource = next((r for r in resources if r["id"] == rid), None)
-        if not resource:
-            raise LingnetError(error or f"资源 {rid} 已不存在")
-        state = self.check(resource, harness, model)
-        if state["status"] != "ok":
-            raise LingnetError("这一格的协议对不上")
-        protocol = state["protocol"]
-        secret = self._secret(resource["id"])
-        key = secret.get("api_key") or ""
-        if not key:
-            raise LingnetError(f"资源 {resource['id']} 没有 Key")
-        _, _, endpoints = _provider_of(secret)
-        base = endpoints.get(protocol, "")
+        resource, protocol, base, key = self._endpoint(rid, harness, model)
         if hid == API:
             env = dict(os.environ) | {"LINGNET_COMBO_PROTOCOL": protocol, "LINGNET_COMBO_BASE_URL": base,
                                       "LINGNET_COMBO_API_KEY": key, "LINGNET_COMBO_MODEL": model}
@@ -601,6 +676,62 @@ class Combos:
             env |= {"DSH_HOME": str(dsh_home), "DEEPSEEK_API_KEY": key, "DEEPSEEK_BASE_URL": base,
                     "DSH_TELEMETRY_DISABLED": "1"}
         return command, env, rid
+
+    def _endpoint(self, rid: str, harness: dict[str, Any], model: str) -> tuple[dict[str, Any], str, str, str]:
+        """供应 rid 给这个 harness 用：(供应, 协议, 地址, Key)。Key 只交给子进程，不打印。"""
+        resources, error = self.resources()
+        resource = next((r for r in resources if r["id"] == rid), None)
+        if not resource:
+            raise LingnetError(error or f"资源 {rid} 已不存在")
+        state = self.check(resource, harness, model)
+        if state["status"] != "ok":
+            raise LingnetError("这一格的协议对不上")
+        protocol = state["protocol"]
+        secret = self._secret(resource["id"])
+        key = secret.get("api_key") or ""
+        if not key:
+            raise LingnetError(f"资源 {resource['id']} 没有 Key")
+        _, _, endpoints = _provider_of(secret)
+        return resource, protocol, endpoints.get(protocol, ""), key
+
+    def session_channel(self, app_id: str, model: str = "") -> dict[str, Any] | None:
+        """会话这类沿用日常配置目录的应用：只换渠道。model 是会话里选的（空即应用的模型）；
+        选的就是应用的模型用应用的供应，否则用搭配表里这个模型那格排第一的。account 为真表示走 harness 自带登录。
+        搭配表里根本没配到（取不到供应）时返回 None，由调用方照 harness 自己的配置跑。"""
+        try:
+            row = self.app(app_id)
+        except Exception:  # noqa: BLE001 — 资源宿主连不上等，照 harness 自己的配置跑
+            return None
+        if not row["resource"] and not model:
+            return None
+        model = model or row["model"]
+        if model == row["model"] and row["resource"]:
+            rid = row["resource"]
+        else:
+            try:
+                _, _, rid = self.pick(model, row["harness"])
+            except LookupError:
+                return None
+        if is_account(rid):
+            return {"model": model, "resource": rid, "account": True}
+        harness = next(h for h in self.harnesses() if h["id"] == row["harness"])
+        resource, protocol, base, key = self._endpoint(rid, harness, model)
+        return {"model": model, "resource": rid, "account": False, "label": resource["label"],
+                "provider": resource["provider"], "protocol": protocol, "base_url": base, "key": key}
+
+    def claude_settings(self, channel: dict[str, Any]) -> Path:
+        """沿用日常 ~/.claude 的 Claude Code 会话换渠道：写一份只含 env 的设置文件交给 --settings，
+        它比用户设置优先，日常配置（钩子、技能、记忆）照用。自带账号就把日常配置里的接口地址和令牌清空。"""
+        if channel["account"]:
+            env = {"ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}
+        else:
+            env = {"ANTHROPIC_BASE_URL": channel["base_url"], "ANTHROPIC_AUTH_TOKEN": channel["key"]}
+            if channel["provider"] == "opencode-go":
+                env["ANTHROPIC_CUSTOM_HEADERS"] = f"x-opencode-session: {uuid.uuid4()}"
+        path = self.dir / "combos" / "sessions" / (re.sub(r"[^\w.\-]+", "_", channel["resource"]) + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_private(path, {"env": env})
+        return path
 
     def try_combo(self, model: str = "", harness: str = "", resource: str = "", timeout: int = 180) -> dict[str, Any]:
         """真跑一句话：确认这一格不只是协议对得上，而是 harness 真能用这个供应答话。"""

@@ -104,6 +104,8 @@ class Node:
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
         self.combos = for_node(self.dir, self.platform, host, self.config_store)
+        self.combos.app_defaults |= {app: self.chats[chat].default_model
+                                     for app, chat in (("session-cc", "claude-code"), ("session-cx", "codex")) if chat in self.chats}
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
 

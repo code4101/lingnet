@@ -273,9 +273,16 @@ export interface ComboTry { ok: boolean; detail: string; seconds: number; at: nu
 export interface ChannelFields { label?: string; base_url?: string; kind?: string; models?: string[]; default_model?: string }
 export interface KeyBox { sid: string; nonce: string; data: string; tag: string }
 
+/** 本机一个用 AI 的地方：chosen 是手动改过的级，没改的取默认；harness/family/model/resource 是实际生效的 */
+export interface ComboApp {
+  id: string; label: string; harness: string; family: string; model: string; resource: string; error: string
+  chosen: Partial<Record<'harness' | 'family' | 'model' | 'resource', string>>
+  options: Record<'harness' | 'family' | 'model' | 'resource', string[]>
+}
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
   /** 显示的家族行；served：每个 harness 能当默认的模型 */
+  apps: ComboApp[]
   families: string[]; shown_families: string[]; all_families: string[]; served: Record<string, string[]>
   routes: Record<string, ComboRoute>; defaults: Record<string, string>; options: Record<string, Record<string, ComboOption[]>>; tries: Record<string, ComboTry>
   source: string; cli: string; errors: string[]
@@ -382,6 +389,7 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<ComboRoute>(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`, route)),
     setComboDefault: (harness: string, model: string) => http.put(`${ADMIN}/combos/defaults/${harness}`, { model }),
     deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
+    setComboApp: (id: string, chosen: Record<string, string>) => http.put(`${ADMIN}/combos/apps/${id}`, chosen),
     setComboFamilies: (families: string[]) => http.put(`${ADMIN}/combos/families`, { families }),
     setComboLayout: (name: string, order: string[]) => http.put(`${ADMIN}/combos/layout/${name}`, { order }),
     /** 改供应（写回资源宿主）；id 为空即新建。新 Key 只放加密的 key_box。 */

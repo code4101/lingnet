@@ -48,12 +48,18 @@ def _codex_resource() -> dict[str, Any] | None:
 
 def codex_command(executable: str, *, sandbox: str, resume: str | None = None, model: str = "",
                   mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
-                  images: list[str] | None = None) -> list[str]:
-    """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。"""
+                  images: list[str] | None = None, channel: dict[str, Any] | None = None) -> list[str]:
+    """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。
+    channel 是 AI 搭配给的渠道（Combos.session_channel）：自带账号就用 Codex 自己的登录，否则接到那个供应；
+    没给 channel 时沿用应急的 LINGNET_CODEX_RESOURCE。"""
     command = [executable, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check"]
     config = {"sandbox_mode": sandbox, **(extra_config or {})}
-    resource = _codex_resource()
-    if resource:
+    resource = _codex_resource() if channel is None else None
+    if channel and not channel["account"]:
+        config["model_provider"] = "lingnet_combo"
+        config["model_providers.lingnet_combo"] = {
+            "name": channel["label"], "base_url": channel["base_url"], "env_key": CODEX_RESOURCE_KEY_ENV, "wire_api": "responses"}
+    elif resource:
         config["model_provider"] = "lingnet_resource"
         config["model_providers.lingnet_resource"] = {
             "name": CODEX_RESOURCE, "base_url": str(resource["base_url"]).rstrip("/") + "/v1",
@@ -73,8 +79,12 @@ def codex_command(executable: str, *, sandbox: str, resume: str | None = None, m
     return [*command, *([resume] if resume else []), "-"]
 
 
-def codex_env(executable: str) -> dict[str, str]:
+def codex_env(executable: str, channel: dict[str, Any] | None = None) -> dict[str, str]:
     env = {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+    if channel is not None:
+        if not channel["account"]:
+            env[CODEX_RESOURCE_KEY_ENV] = channel["key"]
+        return env
     resource = _codex_resource()
     if resource:
         env[CODEX_RESOURCE_KEY_ENV] = resource["api_key"]

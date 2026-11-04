@@ -23,11 +23,13 @@ class BtwError(RuntimeError):
     pass
 
 
-def command(executable: str, session_id: str, model: str = "") -> list[str]:
+def command(executable: str, session_id: str, model: str = "", settings: str = "") -> list[str]:
     cmd = [executable, "-p", "--resume", session_id, "--fork-session", "--no-session-persistence",
            "--tools", "", "--strict-mcp-config", "--output-format", "json"]
     if model:
         cmd += ["--model", model]
+    if settings:
+        cmd += ["--settings", settings]
     return cmd
 
 
@@ -49,8 +51,9 @@ def session_cwd(session_id: str, projects: Path | None = None) -> str:
     return ""
 
 
-def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str = "") -> dict[str, Any]:
-    """返回 {answer, duration_ms, usage}；失败抛 BtwError。"""
+def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str = "",
+        settings: str = "") -> dict[str, Any]:
+    """settings 是换渠道用的设置文件（跟会话 cc 同一渠道，见 Combos.claude_settings）。返回 {answer, duration_ms, usage}；失败抛 BtwError。"""
     question = question.strip()
     if not question:
         raise BtwError("问题为空")
@@ -64,7 +67,7 @@ def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str
     env = {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
     try:
         # 问题走 stdin：Windows 命令行有长度上限，.cmd 包装还会改写换行和引号。
-        done = platform.run(command(executable, session_id, model), input=PREFIX + question,
+        done = platform.run(command(executable, session_id, model, settings), input=PREFIX + question,
                             cwd=workdir, env=env, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise BtwError(f"旁问超时（{TIMEOUT} 秒）") from exc

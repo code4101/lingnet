@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { errorMessage, formatTime, useApi, type ComboOption, type ComboResource, type CombosView, type Harness } from './api'
+import { errorMessage, formatTime, useApi, type ComboApp, type ComboOption, type ComboResource, type CombosView, type Harness } from './api'
 import { openKey, publicKey, sealKey } from './keywire'
 
 /** AI 搭配：行是模型（按家族分组），列是本机的 harness；每格是这个模型在这个 harness 下按顺序用的供应，留空即不提供；
@@ -278,6 +278,24 @@ const OTHER = '其他'
 const modelsIn = (models: string[], family: string) => family === OTHER
   ? models.filter(m => !view.value?.families.includes(familyOf(m)))
   : models.filter(m => familyOf(m) === family)
+// ---------- 应用：本机各个用 AI 的地方，逐级 harness → 家族 → 模型 → 供应，没改的级取默认 ----------
+const APP_LEVELS = ['harness', 'family', 'model', 'resource'] as const
+type AppLevel = typeof APP_LEVELS[number]
+const harnessLabel = (id: string) => harnesses.value.find(h => h.id === id)?.label ?? id
+function appText(level: AppLevel, value: string) {
+  if (level === 'harness') return harnessLabel(value)
+  if (level === 'resource') return resources.value.find(r => r.id === value)?.label ?? value
+  return value
+}
+/** 改某一级：它下面的级清空，重新取默认 */
+async function setApp(app: ComboApp, level: AppLevel, value: string) {
+  const chosen: Record<string, string> = {}
+  for (const l of APP_LEVELS) {
+    if (l === level) { if (value) chosen[l] = value; break }
+    if (app.chosen[l]) chosen[l] = app.chosen[l]!
+  }
+  try { await api.setComboApp(app.id, chosen); await load() } catch (error) { ElMessage.error(errorMessage(error)) }
+}
 // 组里多个供应时去掉重复的供应商名前缀
 const resColumns = computed(() => 2 + resourceFamilies.value.length)
 function shortLabel(label: string, provider: string) {
@@ -289,6 +307,35 @@ function shortLabel(label: string, provider: string) {
 <template>
   <div class="combos" v-loading="loading && !view">
     <p v-for="e in view?.errors ?? []" :key="e" class="error">{{ e }}</p>
+
+    <section class="card">
+      <header>
+        <h3>应用</h3>
+        <span class="muted">本机用 AI 的地方；灰字是默认，改过的是黑字</span>
+      </header>
+      <div class="apps">
+        <div class="res-head first">应用</div>
+        <div class="res-head">Harness</div>
+        <div class="res-head">模型家族</div>
+        <div class="res-head">模型</div>
+        <div class="res-head">供应</div>
+        <template v-for="a in view?.apps ?? []" :key="a.id">
+          <div class="app-name">{{ a.label }}<span v-if="a.error" class="bad"> {{ a.error }}</span></div>
+          <div v-for="l in APP_LEVELS" :key="l" class="app-cell">
+            <el-dropdown v-if="(a.options[l]?.length ?? 0) > 1 || a.chosen[l]" trigger="click" max-height="360px" @command="(v: string) => setApp(a, l, v)">
+              <span class="pick" :class="{ chosen: a.chosen[l] }">{{ a[l] ? appText(l, a[l]) : '—' }} ▾</span>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="a.chosen[l]" command="" class="muted">恢复默认</el-dropdown-item>
+                  <el-dropdown-item v-for="o in a.options[l]" :key="o" :command="o" :class="{ picked: o === a[l] }">{{ appText(l, o) }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <span v-else class="muted">{{ a[l] ? appText(l, a[l]) : '—' }}</span>
+          </div>
+        </template>
+      </div>
+    </section>
 
     <section class="card">
       <header>
@@ -468,6 +515,12 @@ function shortLabel(label: string, provider: string) {
 /* 跨整行的供应商行、添加按钮：内容钉在左边 */
 .stick, .add-row > .add-btn, .add-row > :deep(.add-btn), .res-add > .add-btn { position: sticky; left: 0; }
 .stick { display: inline-block; }
+.apps { display: grid; grid-template-columns: repeat(5, max-content); column-gap: 24px; font-size: 13px; overflow-x: auto; }
+.app-name, .app-cell { padding: 5px 0; border-bottom: 1px solid #f2f3f5; white-space: nowrap; }
+.app-name { position: sticky; left: 0; z-index: 1; background: #fff; }
+.pick { cursor: pointer; color: #909399; font-size: 13px; }
+.pick.chosen { color: #303133; }
+.pick:hover { color: #409eff; }
 .fam-list { display: flex; flex-direction: column; max-height: 360px; overflow-y: auto; }
 .fam-list :deep(.el-checkbox) { margin-right: 0; height: 24px; }
 .fam-list :deep(.el-checkbox__label) { font-weight: normal; font-size: 13px; }

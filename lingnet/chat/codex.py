@@ -199,13 +199,16 @@ class CodexRun(Run):
             return
         executable = self.backend.executable() or "codex"
         node = self.backend.node
-        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=self.model,
+        # 渠道按 AI 搭配「应用」里的灵网会话 cx：会话里没选模型就用那里的模型
+        channel = await asyncio.to_thread(node.combos.session_channel, "session-cx", self.model)
+        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=channel["model"] if channel else self.model,
+                                channel=channel,
                                 extra_config={"model_reasoning_effort": self.effort} if self.effort else None,
                                 mcp_servers=node.mcp_servers(node.new_trace()),
                                 images=[a["path"] for a in self.attachments if a["kind"] == "image"])
         self.proc = await asyncio.create_subprocess_exec(
             *node.platform.resolve_command(command), cwd=self.cwd or self.backend.session_cwd(self.session_id),
-            env=codex_env(executable), limit=16 * 1024 * 1024, **node.platform.popen_kwargs(),
+            env=codex_env(executable, channel), limit=16 * 1024 * 1024, **node.platform.popen_kwargs(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         self.proc.stdin.write(with_file_note(self.prompt, self.attachments).encode("utf-8"))
         await self.proc.stdin.drain()

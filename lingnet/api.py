@@ -757,6 +757,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         except (ValueError, KeyError) as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
+    @router.put("/combos/apps/{app_id}")
+    def set_combo_app(app_id: str, body: dict[str, Any] = Body(...)):
+        _call(combos.set_app, app_id, body)
+        return {"ok": True}
+
     @router.put("/combos/families")
     def set_combo_families(body: dict[str, Any] = Body(...)):
         _call(combos.set_shown_families, list(body.get("families") or []))
@@ -959,7 +964,10 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         if ai != "claude-code":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "旁问目前只支持 Claude Code 会话")
         try:
-            return btw.ask(node.platform, session_id, payload.cwd, payload.question)
+            channel = node.combos.session_channel("session-cc")  # 跟会话 cc 同一渠道
+            settings = str(node.combos.claude_settings(channel)) if channel else ""
+            return btw.ask(node.platform, session_id, payload.cwd, payload.question,
+                           model=channel["model"] if channel else "", settings=settings)
         except btw.BtwError as exc:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 

@@ -10,9 +10,9 @@ import StickyPrompt from './chat/StickyPrompt.vue'
 import ToolGroup from './chat/ToolGroup.vue'
 import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
 import { provideFeedback } from './chat/feedback'
-import { TerminalSubmission } from './terminalSubmission'
 import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
+import { nextPendingKey, pending, type Pending } from './terminalQueue'
 import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
@@ -24,8 +24,6 @@ provideFeedback('claude-code', computed(() => current.value.id))
 const items = ref<DisplayItem[]>([])
 const loading = ref(false)
 const draft = ref('')
-const sending = ref(false)
-const submission = new TerminalSubmission()
 const reads = new TerminalReadGate()
 /** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
 const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
@@ -204,8 +202,9 @@ watch(() => current.value.id, activateSession, { flush: 'sync' })
 watch(waiting, value => { if (value) void pullScreen() })
 
 /** 草稿拆成按顺序粘贴的段：文字，以及标签对应的图片路径。 */
-function toParts(text: string): TerminalPart[] {
-  const byTag = new Map(images.value.map(image => [image.tag, image.file.path]))
+function toPartsOf(item: { text: string; pictures: { tag: string; file: Attachment }[] }): TerminalPart[] {
+  const text = item.text
+  const byTag = new Map(item.pictures.map(image => [image.tag, image.file.path]))
   const parts: TerminalPart[] = []
   for (const piece of text.split(/(\[Image #\d+\])/)) {
     const path = byTag.get(piece)
@@ -215,49 +214,106 @@ function toParts(text: string): TerminalPart[] {
   return parts
 }
 
+/** 终端组的排队：CC 运行中收到的消息由它自己排队，到下一步插进这一轮；灵网这边把发出去、还没进会话记录的消息列在输入框上方，
+ *  会话记录里出现这条用户消息就消失。没发出去的留在原位标「未能发送」，点正文就地改，点重试再发，再失败接着留着。
+ *  CC 在等确认（选项框）时打字会落进选项框：先排着，确认完再发。 */
+const shownPending = computed(() => pending.value.filter(item => item.session === current.value.id))
+const PENDING_STATE: Record<Pending['state'], string> = {
+  hold: '等确认完再发', sending: '正在发送…', queued: '排队中', failed: '未能发送', uncertain: '不确定发没发出',
+}
+
 async function send(): Promise<void> {
-  let uncertain = false
   const session = current.value
   const text = draft.value.trim()
-  if (!session.control || !text || sending.value || uploading.value) return
-  const parts = toParts(text)
-  const attempt = submission.begin(session.id, parts)
-  if (!attempt) return
-  // 先清空输入框，像终端里回车一样立刻发出去；失败再把原文放回来（重试沿用同一个请求身份，不会重复发）。
+  if (!session.control || !text || uploading.value) return
+  const item: Pending = { key: nextPendingKey(), session: session.id, text, pictures: images.value,
+    state: waiting.value ? 'hold' : 'sending', requestId: crypto.randomUUID(), since: Date.now() }
+  // 先清空输入框，像终端里回车一样立刻发出去
   draft.value = ''
-  const pictures = images.value
   images.value = []
-  sending.value = true
-  let success = false
+  pending.value = [...pending.value, item]
+  if (item.state === 'sending') await deliver(item)
+}
+
+/** 发一条排队的消息；重试沿用同一个请求编号，后端去重，不会重复进终端。 */
+async function deliver(item: Pending): Promise<void> {
+  item.state = 'sending'
+  item.since = Date.now()
   try {
-    await api.terminalInput(session.id, parts, true, attempt.requestId)
-    success = true
-    for (const image of pictures) URL.revokeObjectURL(image.preview)
+    await api.terminalInput(item.session, toPartsOf(item), true, item.requestId)
+    item.state = 'queued'
     setTimeout(() => { void pullItems() }, 800)
   } catch (error) {
-    if (!draft.value) {
-      draft.value = text
-      images.value = pictures
-    }
-    // 409 有两种：会话已不在终端里（直接报），或同一请求还在处理、不知道进没进终端（让用户确认后重发）。
+    // 409 有两种：会话已不在终端里（直接报），或同一请求还在处理、不知道进没进终端（让用户看过终端再决定）。
     const message = errorMessage(error)
-    uncertain = (error as { response?: { status?: number } })?.response?.status === 409 && !message.includes('不在终端')
+    const uncertain = (error as { response?: { status?: number } })?.response?.status === 409 && !message.includes('不在终端')
+    item.state = uncertain ? 'uncertain' : 'failed'
     if (!uncertain) ElMessage.error(message)
-  } finally {
-    submission.finish(attempt, success)
-    sending.value = false
   }
-  // 上次发送中途出错、不知道进没进终端：让用户看过终端再决定，确定没发出去就换新编号重发
-  if (uncertain) {
+}
+
+async function retryPending(item: Pending) {
+  if (item.state === 'uncertain') {
     try {
       await ElMessageBox.confirm('上次发送中途出错，不确定这条有没有进终端。先看一眼终端：确定没有发出去，再点「重发」。', '可能已经发过', {
         confirmButtonText: '重发', cancelButtonText: '不发了', type: 'warning',
       })
     } catch { return }
-    submission.renew()
-    await send()
+    item.requestId = crypto.randomUUID()
   }
+  if (waiting.value) { item.state = 'hold'; return }
+  await deliver(item)
 }
+function dropPending(item: Pending) {
+  for (const image of item.pictures) URL.revokeObjectURL(image.preview)
+  pending.value = pending.value.filter(other => other !== item)
+}
+
+/** 就地修改未能发送的消息；改了正文就是另一条提交，换新的请求编号。 */
+const editingPending = ref(0)
+const pendingDraft = ref('')
+function editPending(item: Pending) {
+  if (item.state !== 'failed' && item.state !== 'hold') return
+  editingPending.value = item.key
+  pendingDraft.value = item.text
+  void nextTick(() => scroller.value?.parentElement?.querySelector<HTMLTextAreaElement>('.queued-edit')?.focus())
+}
+function savePending(item: Pending) {
+  if (editingPending.value !== item.key) return
+  editingPending.value = 0
+  const text = pendingDraft.value.trim()
+  if (!text || text === item.text) return
+  item.text = text
+  item.requestId = crypto.randomUUID()
+}
+function onPendingKey(event: KeyboardEvent, item: Pending) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); savePending(item) }
+  else if (event.key === 'Escape') { event.preventDefault(); editingPending.value = 0 }
+}
+
+/** 会话记录里出现了这条用户消息：CC 已收下，从排队里拿掉。图片标签 CC 会换成自己的，比对时去掉。 */
+const plain = (text: string) => text.replace(/\[Image #\d+\]/g, '').replace(/\s+/g, '')
+// 消息是原地追加的，按用户消息条数监听
+const userTexts = computed(() => items.value.filter(item => item.kind === 'user').slice(-20).map(item => plain((item as { text: string }).text)))
+watch([userTexts, () => pending.value.map(item => item.state).join()], ([users]) => {
+  for (const item of pending.value) {
+    if (item.state !== 'queued' || item.session !== loadedSession) continue
+    const head = plain(item.text).slice(0, 40)
+    if (users.some(text => text.includes(head))) dropPending(item)
+  }
+})
+// 等确认结束：排着的接着发
+watch(waiting, value => {
+  if (value) return
+  for (const item of pending.value) if (item.state === 'hold' && item.session === current.value.id) void deliver(item)
+})
+// 兜底：进了终端、会话已空闲半分钟还没对上记录（如被 CC 当命令吃掉），不再挂着
+watch(() => current.value.status, () => {
+  if (busy.value || waiting.value) return
+  const now = Date.now()
+  for (const item of pending.value) if (item.state === 'queued' && item.session === current.value.id && now - item.since > 30_000) dropPending(item)
+})
 
 function clearImages() {
   for (const image of images.value) URL.revokeObjectURL(image.preview)
@@ -320,7 +376,7 @@ function onKey(event: Event | KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
-    if (event.repeat || sending.value) return
+    if (event.repeat) return
     void send()
   } else if (event.key === 'Escape' && !draft.value && (busy.value || waiting.value)) {
     event.preventDefault()
@@ -409,6 +465,24 @@ onBeforeUnmount(() => {
     </template>
 
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
+      <div v-if="shownPending.length" class="queue">
+        <div v-for="item in shownPending" :key="item.key" class="queued" :class="item.state">
+          <span class="queued-mark">↳</span>
+          <textarea
+            v-if="editingPending === item.key" v-model="pendingDraft" class="queued-edit" rows="3"
+            @keydown="onPendingKey($event, item)" @blur="savePending(item)"
+          />
+          <span
+            v-else class="queued-text" :class="{ editable: item.state === 'failed' || item.state === 'hold' }"
+            :title="item.state === 'failed' || item.state === 'hold' ? '点击修改' : item.text" @click="editPending(item)"
+          >{{ item.text }}</span>
+          <span class="queued-state">{{ PENDING_STATE[item.state] }}</span>
+          <span v-if="item.state === 'failed' || item.state === 'uncertain' || item.state === 'hold'" class="queued-tools">
+            <button v-if="item.state !== 'hold'" title="重新发送" @click="retryPending(item)">重试</button>
+            <button title="删除" @click="dropPending(item)">✕</button>
+          </span>
+        </div>
+      </div>
       <div v-if="images.length" class="images">
         <span v-for="image in images" :key="image.tag" class="image-chip" :title="image.file.name">
           <img :src="image.preview" alt="">{{ image.tag }}<button title="去掉" @click="removeImage(image.tag)">✕</button>
@@ -416,7 +490,7 @@ onBeforeUnmount(() => {
       </div>
       <el-input
         ref="input" v-model="draft" type="textarea" :autosize="{ minRows: 1, maxRows: 8 }" resize="none"
-        :disabled="sending" :placeholder="placeholder"
+        :placeholder="placeholder"
         @keydown="onKey" @paste="onPaste"
       />
     </footer>
@@ -447,6 +521,18 @@ onBeforeUnmount(() => {
 .choice-option { padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; color: #303133; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .choice-option:hover { border-color: #409eff; color: #409eff; }
 .choice-option.selected { border-color: #409eff; }
+.queue { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
+.queued { display: flex; align-items: flex-start; gap: 6px; padding: 3px 8px; border-radius: 6px; background: #f5f7fa; font-size: 13px; color: #606266; }
+.queued-mark { flex: none; color: #c0c4cc; }
+.queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-text.editable { cursor: text; }
+.queued-edit { flex: 1; min-width: 0; font: inherit; border: 1px solid #409eff; border-radius: 4px; padding: 2px 6px; outline: none; resize: vertical; }
+.queued-state { flex: none; color: #909399; font-size: 12px; }
+.queued.failed, .queued.uncertain { background: #fef0f0; }
+.queued.failed .queued-state, .queued.uncertain .queued-state { color: #f56c6c; }
+.queued-tools { flex: none; display: flex; gap: 2px; }
+.queued-tools button { border: 0; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; padding: 0 4px; }
+.queued-tools button:hover { color: #409eff; }
 .images { display: flex; flex-wrap: wrap; gap: 6px; }
 .image-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 2px; border: 1px solid #dcdfe6; border-radius: 6px; background: #f5f7fa; font-size: 12px; color: #606266; }
 .image-chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
