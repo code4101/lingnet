@@ -12,7 +12,7 @@ export type DisplayItem =
   | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number; usage?: string; mid?: string }
   // startedAt：开始等待思考的时间，思考中计时；base：接续上一段思考时之前几段的文字。
   | { key: string; kind: 'thinking'; text: string; live?: boolean; startedAt?: number; base?: string }
-  | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: { content: string; is_error: boolean } }
+  | { key: string; kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: ToolResult }
   | { key: string; kind: 'result'; text: string; error: boolean }
   // 找不到所属提问的图片（只发了图）单独成条。
   | { key: string; kind: 'image'; src: string }
@@ -33,3 +33,6 @@ export function splitFileNote(text: string): { text: string; files: FileRef[] } 
   if (files.length !== lines.length) return { text, files: [] }
   return { text: text.slice(0, Math.max(0, at - 2)).trimEnd(), files }
 }
+
+/** truncated：content 只是开头，值为全文字数；more 取全文。 */
+export interface ToolResult { content: string; is_error: boolean; truncated?: number; more?: () => Promise<string> }

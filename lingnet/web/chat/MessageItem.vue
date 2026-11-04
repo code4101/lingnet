@@ -13,6 +13,7 @@ import FeedbackBar from './FeedbackBar.vue'
 import { useFeedback } from './feedback'
 import ThinkingBlock from './ThinkingBlock.vue'
 import { formatStamp } from './time'
+import { inlineSrc } from './inlineImages'
 import ToolCard from './ToolCard.vue'
 
 /** 一条消息；turnEnd 表示一轮的最终回复，悬停显示完成时间。 */
@@ -27,8 +28,9 @@ const mid = computed(() => feedback && (props.item.kind === 'user' || props.item
  *  文件显示成卡片，浏览器能直接看的（图片、PDF、文本）点开在新标签预览，其余点开即下载；右侧按钮总是下载原件。 */
 const user = computed(() => {
   const item = props.item
-  if (item.kind === 'user') return { text: item.text, images: item.images ?? [], files: item.files ?? [] }
-  return item.kind === 'image' ? { text: '', images: [item.src], files: [] as FileRef[] } : undefined
+  // 内嵌大图是占位串，inlineSrc 换成取回的地址（没取回时为空串，取回后自动刷新）
+  if (item.kind === 'user') return { text: item.text, images: (item.images ?? []).map(inlineSrc), files: item.files ?? [] }
+  return item.kind === 'image' ? { text: '', images: [inlineSrc(item.src)], files: [] as FileRef[] } : undefined
 })
 type Piece = { text: string } | { image: number; label: string }
 const pieces = computed<Piece[]>(() => {

@@ -1,6 +1,8 @@
 /** 灵网前端接口：宿主传入自己的 http 客户端（带登录态，baseURL 指向 /api），灵网只拼路径。 */
 import { inject, type InjectionKey } from 'vue'
 
+import { inlinePlaceholder } from './chat/inlineImages'
+
 export interface HttpClient {
   get<T = unknown>(url: string, config?: { params?: Record<string, unknown> }): Promise<{ data: T }>
   post<T = unknown>(url: string, data?: unknown, config?: { timeout?: number }): Promise<{ data: T }>
@@ -77,9 +79,10 @@ export type ChatItem = { ts?: number } & (
   | { kind: 'user'; text: string; mid?: string }
   | { kind: 'text'; text: string; mid?: string }
   | { kind: 'thinking'; text: string; duration_ms?: number }
-  | { kind: 'image'; src: string }
+  | { kind: 'image'; src: string; index?: number }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
-  | { kind: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+  // truncated：列表只给了开头，值为全文字数，more 取全文（按 index 单取）
+  | { kind: 'tool_result'; tool_use_id: string; content: string; is_error: boolean; truncated?: number; index?: number; more?: () => Promise<string> }
   // 一行说明（如后台任务通知），不算谁的发言
   | { kind: 'result'; text: string; error: boolean }
 )
@@ -492,9 +495,24 @@ export function createApi(binding: LingnetHostBinding) {
     /** 从末尾往前分页：不传 before 取最近一页，传上一页的 start 取更早的一页。 */
     chatGoal: (ai: string, id: string) =>
       data(http.get<{ goal: Goal | null }>(`${ADMIN}/chat/${ai}/sessions/${id}/goal`)),
-    chatItems: (ai: string, id: string, before?: number) =>
-      data(http.get<{ items: ChatItem[]; start: number; total: number }>(`${ADMIN}/chat/${ai}/sessions/${id}/messages`,
-        { params: before === undefined ? {} : { before } })),
+    /** 长工具输出只带开头（附 more 取全文），内嵌大图换成占位（显示时用 inlineSrc 取原图）。 */
+    async chatItems(ai: string, id: string, before?: number) {
+      const page = await data(http.get<{ items: ChatItem[]; start: number; total: number }>(`${ADMIN}/chat/${ai}/sessions/${id}/messages`,
+        { params: before === undefined ? {} : { before } }))
+      const item = `${ADMIN}/chat/${ai}/sessions/${id}/items`
+      for (const entry of page.items) {
+        if ((entry.kind !== 'tool_result' && entry.kind !== 'image') || entry.index === undefined) continue
+        const index = entry.index
+        if (entry.kind === 'tool_result') {
+          if (entry.truncated) entry.more = () => data(http.get<{ content: string }>(`${item}/${index}`)).then(full => full.content)
+        } else if (!entry.src) entry.src = inlinePlaceholder(`${ai}/${id}/${index}`, async () => {
+            const response = await fetch(`${binding.apiRoot ?? '/api'}${item}/${index}/image`, { headers: binding.authHeaders() })
+            if (!response.ok) throw new Error(`取回图片失败：HTTP ${response.status}`)
+            return response.blob()
+          })
+      }
+      return page
+    },
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
     startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
       model = '', effort = '', cwd = '', resource = '') =>

@@ -1,17 +1,30 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import type { ToolResult } from './display'
 import ToolIcon from './ToolIcon.vue'
 import { toolDetail, toolSummary, toolVerb } from './toolSummary'
 
 const props = defineProps<{
   name: string
   input: Record<string, unknown>
-  result?: { content: string; is_error: boolean }
+  result?: ToolResult
   running?: boolean
 }>()
 
 const open = ref(false)
+/** 列表里只带了开头的长输出，展开时再取全文；取不到就照旧显示开头。 */
+const full = ref<string>()
+const loadingFull = ref(false)
+watch(open, async value => {
+  const more = props.result?.more
+  if (!value || !more || full.value !== undefined || loadingFull.value) return
+  loadingFull.value = true
+  try { full.value = await more() } catch (error) { console.warn('取回完整输出失败', error) } finally { loadingFull.value = false }
+})
+const resultText = computed(() => full.value ?? (props.result?.truncated
+  ? `${props.result.content}\n…（共 ${props.result.truncated} 字，${loadingFull.value ? '正在取回全文' : '全文没取回，只显示开头'}）`
+  : props.result?.content))
 const summary = computed(() => toolSummary(props.name, props.input))
 const detail = computed(() => toolDetail(props.name, props.input))
 const state = computed(() => props.result ? (props.result.is_error ? 'error' : 'ok') : props.running ? 'running' : 'idle')
@@ -32,7 +45,7 @@ const action = computed(() => {
     </button>
     <div v-if="open" class="tool-body">
       <pre>{{ detail }}</pre>
-      <pre v-if="result" class="result" :class="{ error: result.is_error }">{{ result.content || '（无输出）' }}</pre>
+      <pre v-if="result" class="result" :class="{ error: result.is_error }">{{ resultText || '（无输出）' }}</pre>
     </div>
   </div>
 </template>

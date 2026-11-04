@@ -196,7 +196,7 @@ function appendItems(list: ChatItem[], at?: number) {
     const ts = item.ts ?? at
     if (item.kind === 'tool_result') {
       const tool = [...items.value].reverse().find(entry => entry.kind === 'tool' && entry.id === item.tool_use_id)
-      if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error }
+      if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error, truncated: item.truncated, more: item.more }
       continue
     }
     if (item.kind === 'tool') items.value.push({ key: nextKey(), ...item })

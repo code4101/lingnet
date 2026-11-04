@@ -70,7 +70,7 @@ export function appendCompleted(items: DisplayItem[], list: ChatItem[], nextKey:
   for (const item of list) {
     if (item.kind === 'tool_result') {
       const tool = [...items].reverse().find(entry => entry.kind === 'tool' && entry.id === item.tool_use_id)
-      if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error }
+      if (tool && tool.kind === 'tool') tool.result = { content: item.content, is_error: item.is_error, truncated: item.truncated, more: item.more }
       continue
     }
     if (item.kind === 'thinking') {
