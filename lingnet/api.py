@@ -214,10 +214,17 @@ class SessionRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
+class BtwImage(BaseModel):
+    media_type: str
+    #: base64，不带 data: 前缀
+    data: str = Field(max_length=15_000_000)
+
+
 class BtwQuestion(BaseModel):
-    question: str = Field(min_length=1, max_length=20_000)
+    question: str = Field(default="", max_length=20_000)
     #: 会话的工作目录（CC 按目录找会话）
     cwd: str = ""
+    images: list[BtwImage] = Field(default_factory=list, max_length=10)
 
 
 class FolderName(BaseModel):
@@ -1032,7 +1039,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         try:
             channel = node.combos.session_channel("session-cc")  # 跟会话 cc 同一渠道
             return btw.ask(node.platform, session_id, payload.cwd, payload.question,
-                           model=(channel or {}).get("model", ""), settings=(channel or {}).get("settings", ""))
+                           model=(channel or {}).get("model", ""), settings=(channel or {}).get("settings", ""),
+                           images=[image.model_dump() for image in payload.images])
         except btw.BtwError as exc:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 

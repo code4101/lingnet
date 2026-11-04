@@ -472,7 +472,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .terminal { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #fff; }
 .older { align-self: center; color: #909399; font-size: 12px; }
-.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; }
+/* 滚动区撑满到右缘（滚动条、提问竖轴贴着分隔线），里面的消息限宽靠左 */
+.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.messages > :not(.prompt-rail) { max-width: 920px; }
 .messages > * { flex-shrink: 0; }
 .process { display: flex; flex-direction: column; gap: 10px; }
 .process-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 0 8px; border: 0; border-bottom: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 13px; cursor: pointer; text-align: left; }

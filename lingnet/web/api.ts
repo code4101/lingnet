@@ -381,8 +381,8 @@ export function createApi(binding: LingnetHostBinding) {
     renameSession: (ai: string, id: string, name: string) =>
       data(http.post<{ name: string }>(`${ADMIN}/sessions/${ai}/${id}/rename`, { name })),
     /** 旁问（/btw）：带这个 CC 会话的上下文问题外话，不打断、不写进原会话；要读长上下文，给足时间。 */
-    askBtw: (ai: string, id: string, question: string, cwd: string) =>
-      data(http.post<BtwAnswer>(`${ADMIN}/sessions/${ai}/${id}/btw`, { question, cwd }, { timeout: 330_000 })),
+    askBtw: (ai: string, id: string, question: string, cwd: string, images: { media_type: string; data: string }[] = []) =>
+      data(http.post<BtwAnswer>(`${ADMIN}/sessions/${ai}/${id}/btw`, { question, cwd, images }, { timeout: 330_000 })),
     addWebFolder: (name: string) => data(http.post<WebFolder>(`${ADMIN}/sessions/folders`, { name })),
     renameWebFolder: (id: string, name: string) => data(http.put<WebFolder>(`${ADMIN}/sessions/folders/${id}`, { name })),
     removeWebFolder: (id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/sessions/folders/${id}`)),

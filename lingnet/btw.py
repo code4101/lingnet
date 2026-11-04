@@ -2,6 +2,7 @@
 
 做法：claude -p --resume <会话> --fork-session 分叉一份上下文来答，--no-session-persistence 不落盘（历史里不多一条），
 --tools "" 不给工具、--strict-mcp-config 不连 MCP，只凭已有上下文作答。在会话原来的工作目录里跑（CC 按目录找会话）。
+问题用 stream-json 从 stdin 送入，粘贴的图片作为 image 内容块随问题一起发（没有工具，不能靠本地路径读图）。
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ class BtwError(RuntimeError):
 
 def command(executable: str, session_id: str, model: str = "", settings: str = "") -> list[str]:
     cmd = [executable, "-p", "--resume", session_id, "--fork-session", "--no-session-persistence",
-           "--tools", "", "--strict-mcp-config", "--output-format", "json"]
+           "--tools", "", "--strict-mcp-config", "--input-format", "stream-json", "--output-format", "stream-json",
+           "--verbose"]
     if model:
         cmd += ["--model", model]
     if settings:
@@ -51,10 +53,28 @@ def session_cwd(session_id: str, projects: Path | None = None) -> str:
     return ""
 
 
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def user_message(question: str, images: list[dict[str, str]] | None = None) -> str:
+    """一行 stream-json 用户消息：图片（{media_type, data(base64)}）在前，问题文字在后。"""
+    content: list[dict[str, Any]] = []
+    for image in images or []:
+        media_type = image.get("media_type", "")
+        if media_type not in IMAGE_TYPES:
+            raise BtwError(f"不支持的图片格式：{media_type or '未知'}")
+        content.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image.get("data", "")}})
+    content.append({"type": "text", "text": PREFIX + question})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
+
+
 def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str = "",
-        settings: str = "") -> dict[str, Any]:
-    """settings 是换渠道用的设置文件（跟会话 cc 同一渠道，见 Combos.claude_settings）。返回 {answer, duration_ms, usage}；失败抛 BtwError。"""
+        settings: str = "", images: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """settings 是换渠道用的设置文件（跟会话 cc 同一渠道，见 Combos.claude_settings）；images 是粘贴的图片。
+    返回 {answer, duration_ms, usage}；失败抛 BtwError。"""
     question = question.strip()
+    if not question and images:
+        question = "看看这张图。"
     if not question:
         raise BtwError("问题为空")
     executable = platform.find_executable("claude")
@@ -67,7 +87,7 @@ def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str
     env = {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
     try:
         # 问题走 stdin：Windows 命令行有长度上限，.cmd 包装还会改写换行和引号。
-        done = platform.run(command(executable, session_id, model, settings), input=PREFIX + question,
+        done = platform.run(command(executable, session_id, model, settings), input=user_message(question, images),
                             cwd=workdir, env=env, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise BtwError(f"旁问超时（{TIMEOUT} 秒）") from exc
@@ -76,7 +96,7 @@ def ask(platform: Platform, session_id: str, cwd: str, question: str, model: str
 
 def parse(stdout: str, stderr: str = "", returncode: int = 0) -> dict[str, Any]:
     payload: dict[str, Any] | None = None
-    # 只认最后一个 JSON 对象行：前面可能夹着 CLI 的提示文字。
+    # 只认最后一个 JSON 对象行（stream-json 的最后一行是 result 事件）：前面可能夹着 CLI 的提示文字。
     for line in reversed((stdout or "").splitlines()):
         line = line.strip()
         if line.startswith("{"):

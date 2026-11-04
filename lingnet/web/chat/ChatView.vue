@@ -982,7 +982,9 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .earlier { align-self: center; }
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 /* 版式左对齐：贴侧栏排，只限宽不居中 */
-.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; box-sizing: border-box; }
+/* 滚动区撑满到右缘（滚动条、提问竖轴贴着分隔线），里面的消息限宽靠左 */
+.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
+.messages > :not(.prompt-rail) { max-width: 888px; }
 /* 长链接、路径、代码这类断不开的串在窄屏会把整列撑宽、右边被滚动条盖住：允许任意处折行 */
 .messages { overflow-wrap: anywhere; }
 .messages :deep(pre) { overflow-x: auto; overflow-wrap: normal; }
