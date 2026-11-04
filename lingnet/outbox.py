@@ -5,6 +5,8 @@
 - 「引导」：这一条不等。能执行中追加的（Claude Code）立刻并入正在跑的这一轮；不能的（Codex）先打断这一轮，
   停下后第一个发它（不暂停队列）。
 - 一轮因 API 报错停下时不算跑完：队列原样等着，续流的「继续」（或手动发的）正常跑完一轮才往下发。
+- 队列跟着会话走，不跟页面条目：/clear 换 id 按进程跟；续流接替、换新按新会话首条提问里的交接文件跟到新会话，
+  新会话先跑完接替的这一轮，空闲了再接着发。
 - 手动停止过的会话队列暂停，点「继续」才往下发；发送失败的也暂停在原位，改完或点重发再继续。
 - 灵网重启、页面刷新都不丢；派发只看库里的记录，页面只是显示和编辑它。
 
@@ -248,10 +250,14 @@ class Outbox:
         live = {item["session_id"]: item for item in self.terminals.list()}
         by_pid = {item["pid"]: item for item in live.values()}
         for (_, ai, sid), rows in groups.items():
-            # 同一进程里 /clear 换了会话 id：跟到新会话
+            # 同一进程里 /clear 换了会话 id：跟到新会话；续流钩子接替是退出旧进程、新开一个，按交接文件跟过去。
+            # 跟过去后照新会话的状态派发：它先跑完接替的这一轮，空闲了才接着发排队的。
             pid = next((row["pid"] for row in rows if row["pid"]), 0)
-            if sid not in live and (moved := by_pid.get(pid)) and moved["session_id"] != sid:
-                self.store.move_outbox(ai, sid, moved["session_id"])
+            moved = by_pid.get(pid) if sid not in live else None
+            if sid not in live and not (moved and moved["session_id"] != sid):
+                moved = self.terminals.successor(sid, list(live.values()))
+            if moved and moved["session_id"] != sid:
+                self.store.move_outbox(ai, sid, moved["session_id"], moved["pid"])
                 sid = moved["session_id"]
                 rows = self.store.list_outbox(ai, sid)
             with self._lock:
@@ -332,7 +338,9 @@ class Outbox:
         chat = self.chats.get(ai)
         if chat is None:
             return None
-        runs = [run for run in chat.runs.values() if run.session_id == sid and not run.done]
+        # 正在接替这个会话的一轮（新会话还没拿到 id）也算占着它：排队的等接替跑完、转到新会话再发
+        runs = [run for run in chat.runs.values() if not run.done
+                and (run.session_id == sid or getattr(run, "replaces", None) == sid)]
         busy = next((run for run in runs if run.busy), None)
         pending = sorted([row for row in rows if row["state"] == "pending"], key=lambda row: not row["steer"])
         if busy:

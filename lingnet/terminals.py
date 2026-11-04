@@ -29,6 +29,8 @@ CHUNK = 1 << 20
 SCREEN_LINES = 80
 #: 判断最近一轮是否报错时只读记录末尾这么多字节
 TAIL_BYTES = 512 << 10
+#: 找接替会话时只读会话记录开头这么多（首条提问在里面）
+HEAD_BYTES = 64 << 10
 ESC = "\x1b"
 KEYS = {
     "enter": "\r", "esc": ESC, "tab": "\t", "shift-tab": f"{ESC}[Z", "up": f"{ESC}[A", "down": f"{ESC}[B",
@@ -164,6 +166,8 @@ class Terminals:
         self.platform = platform or sys.platform
         self.store = store
         self._paths: dict[str, Path] = {}
+        #: 会话 → 首条提问（不会再变，读一次就记住）
+        self._first: dict[str, str] = {}
         #: 终端组适配器，本平台没有终端组时为 None
         self.backend: TerminalBackend | None = create_backend(self.platform)
 
@@ -215,6 +219,33 @@ class Terminals:
                 raise LookupError("还没有这个会话的记录")
             self._paths[session_id] = path
         return path
+
+    def first_prompt(self, session_id: str) -> str:
+        """会话的首条提问原文（JSON 文本）；还没有时返回空串（下次再读）。"""
+        if session_id in self._first:
+            return self._first[session_id]
+        try:
+            with self.transcript(session_id).open("rb") as file:
+                head = file.read(HEAD_BYTES)
+        except (LookupError, OSError):
+            return ""
+        for line in head.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("type") == "user" and not record.get("isMeta") \
+                    and not record.get("isSidechain"):
+                text = json.dumps((record.get("message") or {}).get("content"), ensure_ascii=False)
+                self._first[session_id] = text
+                return text
+        return ""
+
+    def successor(self, session_id: str, live: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """接替这个会话的活会话：首条提问引用了它的交接文件 handoff/<id>.md（续流钩子接替、灵网换新都这么写）。"""
+        marker = f"handoff/{session_id}.md"
+        return next((item for item in live if item["session_id"] and item["session_id"] != session_id
+                     and marker in self.first_prompt(item["session_id"])), None)
 
     def turn_failed(self, session_id: str) -> bool:
         """最近一轮是不是因 API 报错停下的：最后一条主线消息是 CC 合成的报错（isApiErrorMessage）。

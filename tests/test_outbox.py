@@ -18,6 +18,11 @@ class FakeTerminals:
         self.records: list[dict] = []
         self.fail = None
         self.failed_turn = False
+        #: 旧会话 → 接替它的新会话（首条提问引用了旧会话的交接文件）
+        self.successors: dict[str, str] = {}
+
+    def successor(self, sid, live):
+        return next((item for item in live if item["session_id"] == self.successors.get(sid)), None)
 
     def turn_failed(self, sid):
         return self.failed_turn
@@ -164,6 +169,41 @@ def test_terminal_failure_stays_and_follows_clear(box):
     assert box.store.get_outbox(item["id"])["session_id"] == "s2"
 
 
+def test_terminal_queue_follows_handoff_to_new_process(box):
+    """续流钩子接替：旧 CC 退出、新进程跑接替提示词。排队的跟到新会话，等它跑完接替这一轮再发。"""
+    box.terminals.failed_turn = True  # 旧会话因 API 报错停下
+    item = box.add("claude-code", "s1", "terminal", "排着的", [])
+    run(box.tick())
+    assert box.terminals.sent == []
+    box.terminals.failed_turn = False
+    box.terminals.sessions = {"s2": {"session_id": "s2", "pid": 22, "status": "busy", "updated_at": 0, "control": "iterm"}}
+    run(box.tick())  # 还没找到接替者：留在旧会话
+    assert box.store.get_outbox(item["id"])["session_id"] == "s1"
+    box.terminals.successors = {"s1": "s2"}
+    run(box.tick())
+    row = box.store.get_outbox(item["id"])
+    assert (row["session_id"], row["pid"], row["state"]) == ("s2", 22, "pending") and box.terminals.sent == []
+    box.terminals.finish("s2")  # 接替的这一轮跑完
+    run(box.tick())
+    assert box.terminals.sent == [("s2", [{"text": "排着的"}])]
+
+
+def test_successor_reads_first_prompt(tmp_path):
+    import json
+    from lingnet.terminals import Terminals
+
+    def write(sid, *texts):
+        path = tmp_path / "projects" / "p" / f"{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps({"type": "user", "message": {"content": t}}) + "\n" for t in texts))
+    write("new", "接替会话 old：先读交接文件 /x/.claude/hooks/handoff/old.md 了解任务")
+    write("other", "随便问问", "顺便看看 /x/.claude/hooks/handoff/old.md")  # 只看首条提问
+    terms = Terminals(claude_dir=tmp_path, platform="test")
+    live = [{"session_id": "other", "pid": 1}, {"session_id": "new", "pid": 2}]
+    assert terms.successor("old", live)["session_id"] == "new"
+    assert terms.successor("new", live) is None
+
+
 def test_terminal_unconfirmed_returns_to_queue_when_cc_exits(box):
     box.add("claude-code", "s1", "terminal", "进程退了", [])
     run(box.tick())
@@ -187,6 +227,24 @@ def test_chat_queue_runs_in_order_and_survives_restart(box, tmp_path):
     second = run(again.dispatch("codex", "c1"))
     assert second.prompt == "二" and states(again, "codex", "c1") == []
     assert len(chat.runs) == 2
+
+
+def test_chat_queue_waits_for_handoff_and_moves(box, tmp_path):
+    """网页对话续流接替：新会话还没拿到 id 时旧会话的队列不另开一轮；接替完成后转到新会话。"""
+    from lingnet.sessions import Sessions
+
+    chat = box.chats["claude-code"]
+    handing = FakeRun(chat, "接替", None, True)
+    handing.replaces = "s1"
+    chat.runs[handing.id] = handing
+    box.add("claude-code", "s1", "chat", "排着的", [])
+    run(box.tick())
+    assert list(chat.runs) == [handing.id]
+    sessions = Sessions.__new__(Sessions)
+    sessions.store, sessions.chats, sessions.invalidate = box.store, {}, lambda: None
+    sessions.store.session_names = lambda: {("claude-code", "s1"): "名字"}
+    sessions.succeed("claude-code", "s1", "s2")
+    assert states(box, "claude-code", "s2") == [("排着的", "pending")] and states(box, "claude-code", "s1") == []
 
 
 def test_chat_failure_keeps_message_editable(box):
