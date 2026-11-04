@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS web_folders (
     name TEXT NOT NULL,
     position REAL NOT NULL
 );
+-- 网页各分组的排序方式（folder 为空即默认「网页」组）：没有记录按创建顺序（可拖动），updated 按更新时间倒序。
+CREATE TABLE IF NOT EXISTS web_folder_sorts (
+    folder TEXT PRIMARY KEY,
+    sort TEXT NOT NULL
+);
 -- 灵网显示名按 AI + 会话 id 保存，任何组都可改；不改写 CC / Codex 自己的记录文件。
 CREATE TABLE IF NOT EXISTS session_names (
     ai TEXT NOT NULL,
@@ -300,6 +305,16 @@ class Store:
     def web_folders(self) -> list[dict[str, Any]]:
         return self._all('SELECT id, name FROM web_folders ORDER BY position')
 
+    def web_folder_sorts(self) -> dict[str, str]:
+        return {row['folder']: row['sort'] for row in self._all('SELECT folder, sort FROM web_folder_sorts')}
+
+    def set_web_folder_sort(self, folder: str, sort: str) -> None:
+        with self._connect() as conn:
+            if sort == 'created':
+                conn.execute('DELETE FROM web_folder_sorts WHERE folder=?', (folder,))
+            else:
+                conn.execute('INSERT OR REPLACE INTO web_folder_sorts(folder, sort) VALUES (?, ?)', (folder, sort))
+
     def add_web_folder(self, name: str) -> str:
         folder = uuid.uuid4().hex[:12]
         with self._connect() as conn:
@@ -316,6 +331,7 @@ class Store:
         with self._connect() as conn:
             conn.execute("UPDATE web_sessions SET folder='' WHERE folder=?", (folder,))
             conn.execute('DELETE FROM web_folders WHERE id=?', (folder,))
+            conn.execute('DELETE FROM web_folder_sorts WHERE folder=?', (folder,))
 
     def order_web_folders(self, ids: list[str]) -> None:
         rank = {fid: index for index, fid in enumerate(dict.fromkeys(ids))}
@@ -412,9 +428,13 @@ class Store:
         with self._connect() as db:
             db.execute(f"UPDATE outbox SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", (*fields.values(), item_id))
 
-    def move_outbox(self, ai: str, old: str, new: str) -> None:
+    def move_outbox(self, ai: str, old: str, new: str, pid: int | None = None) -> None:
+        """排队的消息跟着会话走：/clear、续流接替、换新后转到新会话 id（终端的同时换成新进程）。"""
         with self._connect() as db:
-            db.execute("UPDATE outbox SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
+            if pid is None:
+                db.execute("UPDATE outbox SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
+            else:
+                db.execute("UPDATE outbox SET session_id=?, pid=? WHERE ai=? AND session_id=?", (new, pid, ai, old))
             db.execute("UPDATE OR IGNORE outbox_paused SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
 
     def remove_outbox(self, item_id: str) -> None:

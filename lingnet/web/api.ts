@@ -198,9 +198,13 @@ export interface Session {
 }
 /** 网页组的自定义分组：界面上分开放，会话本身都是网页会话。 */
 export interface WebFolder { id: string; name: string }
+/** created：按创建顺序（可拖动）；updated：按更新时间倒序 */
+export type FolderSort = 'created' | 'updated'
 /** terminal_label 为空表示本机没有终端组；history_counts 为各 AI 的历史条目数。 */
 export interface SessionsView {
-  terminal_label: string; web: Session[]; folders?: WebFolder[]; terminal: Session[]; auto: Session[]; history_counts: Record<string, number>
+  terminal_label: string; web: Session[]; folders?: WebFolder[]; terminal: Session[]; auto: Session[]
+  /** 网页各分组的排序方式（键为分组 id，默认组为空串）；没有的按创建顺序 */
+  folder_sorts?: Record<string, FolderSort>; history_counts: Record<string, number>
 }
 
 /** 按顺序粘贴进终端的一段：文字，或图片文件路径（Claude Code 转成 [Image #N]）。 */
@@ -393,6 +397,8 @@ export function createApi(binding: LingnetHostBinding) {
     addWebFolder: (name: string) => data(http.post<WebFolder>(`${ADMIN}/sessions/folders`, { name })),
     renameWebFolder: (id: string, name: string) => data(http.put<WebFolder>(`${ADMIN}/sessions/folders/${id}`, { name })),
     removeWebFolder: (id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/sessions/folders/${id}`)),
+    sortWebFolder: (folder: string, sort: FolderSort) =>
+      data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/folder-sort`, { folder, sort })),
     orderWebFolders: (ids: string[]) => data(http.put<{ ok: boolean }>(`${ADMIN}/sessions/folders/order`, { ids })),
     moveSession: (ai: string, id: string, folder: string) =>
       data(http.post<{ ok: boolean }>(`${ADMIN}/sessions/${ai}/${id}/move`, { folder })),

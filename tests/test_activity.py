@@ -114,3 +114,16 @@ def test_session_reads_baseline_and_mark(tmp_path):
     store.mark_session_read("claude-code", "s1", 300)
     store.mark_session_read("claude-code", "s1", 250)
     assert store.session_reads()[("claude-code", "s1")] == 300
+
+
+def test_web_folder_sort(tmp_path):
+    """分组排序方式：设成按更新时间才记，改回创建顺序或删分组就清掉。"""
+    from lingnet.store import Store
+    store = Store(tmp_path / "l.db")
+    folder = store.add_web_folder("B")
+    store.set_web_folder_sort("", "updated")
+    store.set_web_folder_sort(folder, "updated")
+    assert store.web_folder_sorts() == {"": "updated", folder: "updated"}
+    store.set_web_folder_sort("", "created")
+    store.remove_web_folder(folder)
+    assert store.web_folder_sorts() == {}

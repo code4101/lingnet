@@ -234,6 +234,11 @@ class SessionMove(BaseModel):
     folder: str = ""
 
 
+class FolderSort(BaseModel):
+    folder: str = Field(default="", max_length=64)
+    sort: str = Field(max_length=16)
+
+
 class WebOrder(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=1000)
 
@@ -981,6 +986,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.put("/sessions/folders/order")
     def order_folders(payload: WebOrder):
         sessions.order_folders(payload.ids)
+        return {"ok": True}
+
+    @router.put("/sessions/folder-sort")
+    def sort_folder(payload: FolderSort):
+        _call(sessions.sort_folder, payload.folder, payload.sort)
         return {"ok": True}
 
     @router.put("/sessions/folders/{folder}")

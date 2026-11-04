@@ -156,7 +156,7 @@ class Sessions:
             if path:
                 paths.add(path)
         self.activity.forget(paths)
-        return {"terminal_label": self.terminals.label, "web": web, "folders": self.store.web_folders(),
+        return {"terminal_label": self.terminals.label, "web": web, "folders": self.store.web_folders(), "folder_sorts": self.store.web_folder_sorts(),
                 "terminal": terminal_items, "auto": auto,
                 "history_counts": counts}
 
@@ -268,7 +268,8 @@ class Sessions:
         return {"name": name}
 
     def succeed(self, ai: str, old: str, new: str) -> None:
-        """新会话接替旧会话：顶替网页组里的位置，沿用旧会话的名字。"""
+        """新会话接替旧会话：顶替网页组里的位置，沿用旧会话的名字，排队的消息也转过去。"""
+        self.store.move_outbox(ai, old, new)
         name = self.store.session_names().get((ai, old))
         if not name:
             try:
@@ -315,6 +316,13 @@ class Sessions:
 
     def remove_folder(self, folder: str) -> None:
         self.store.remove_web_folder(folder)
+
+    def sort_folder(self, folder: str, sort: str) -> None:
+        """分组的排序方式：created 按创建顺序（可拖动），updated 按更新时间倒序。"""
+        if sort not in ("created", "updated"):
+            raise LingnetError("排序方式只能是 created 或 updated")
+        self._check_folder(folder)
+        self.store.set_web_folder_sort(folder, sort)
 
     def order_folders(self, ids: list[str]) -> None:
         self.store.order_web_folders(ids)

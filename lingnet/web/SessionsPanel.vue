@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type SpanKind, type WebFolder } from './api'
+import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type SpanKind, type WebFolder, type FolderSort } from './api'
 import ChatView from './chat/ChatView.vue'
 import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
@@ -19,6 +19,8 @@ const AI_KEY = 'lingnet:sessions:ai'
 const backends = ref<ChatInfo[]>([])
 const terminalLabel = ref('')
 const folders = ref<WebFolder[]>([])
+/** 网页各分组的排序方式（键为分组 id，默认组为空串）；没有的按创建顺序 */
+const folderSorts = ref<Record<string, FolderSort>>({})
 const live = ref<Record<'web' | 'terminal' | 'auto', Session[]>>({ web: [], terminal: [], auto: [] })
 const historyList = ref<Session[]>([])
 const historyMore = ref(true)
@@ -101,9 +103,11 @@ const isWeb = (key: Key) => key === 'web' || key.startsWith('f:')
 const folderOfKey = (key: Key) => key.startsWith('f:') ? key.slice(2) : ''
 const groups = computed(() => {
   const known = new Set(folders.value.map(f => f.id))
+  const sorted = (folder: string, items: Session[]) => folderSorts.value[folder] === 'updated'
+    ? [...items].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)) : items
   const list: { key: Key; label: string; items: Session[]; folder?: string }[] = [
-    { key: 'web', label: '网页', items: live.value.web.filter(s => !s.folder || !known.has(s.folder)), folder: '' },
-    ...folders.value.map(f => ({ key: `f:${f.id}`, label: f.name, items: live.value.web.filter(s => s.folder === f.id), folder: f.id })),
+    { key: 'web', label: '网页', items: sorted('', live.value.web.filter(s => !s.folder || !known.has(s.folder))), folder: '' },
+    ...folders.value.map(f => ({ key: `f:${f.id}`, label: f.name, items: sorted(f.id, live.value.web.filter(s => s.folder === f.id)), folder: f.id })),
     ...(terminalLabel.value ? [{ key: 'terminal' as Key, label: terminalLabel.value, items: live.value.terminal }] : []),
     { key: 'auto', label: '自动', items: live.value.auto },
     { key: 'history', label: '历史', items: historyShown.value },
@@ -140,6 +144,7 @@ async function refresh() {
     const view = await api.sessions(spanKind.value)
     terminalLabel.value = view.terminal_label
     folders.value = view.folders ?? []
+    folderSorts.value = view.folder_sorts ?? {}
     live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
       auto: merge(live.value.auto, view.auto) }
     historyCounts.value = view.history_counts ?? {}
@@ -378,7 +383,11 @@ function onSideMenu(event: MouseEvent) {
 }
 async function headAction(command: string, key: Key) {
   const folder = folderOf(key)
-  if (command === 'add-folder') void addFolder()
+  if (command === 'created' || command === 'updated') {
+    const id = folderOfKey(key)
+    folderSorts.value = { ...folderSorts.value, [id]: command }
+    api.sortWebFolder(id, command).catch(error => ElMessage.error(errorMessage(error)))
+  } else if (command === 'add-folder') void addFolder()
   else if (command === 'rename-folder' && folder) void startFolderRename(folder)
   else if (command === 'remove-folder' && folder) {
     // 删分组只删界面上的分组，里面的会话回到默认「网页」组
@@ -564,9 +573,11 @@ onBeforeUnmount(() => {
           </div>
             <template #dropdown>
               <el-dropdown-menu class="sessions-context-menu">
-                <el-dropdown-item v-if="g.key === 'web'" command="add-folder">新建分组</el-dropdown-item>
+                <el-dropdown-item command="created">{{ (folderSorts[folderOfKey(g.key)] ?? 'created') === 'created' ? '✓ ' : '' }}按创建顺序</el-dropdown-item>
+                <el-dropdown-item command="updated">{{ folderSorts[folderOfKey(g.key)] === 'updated' ? '✓ ' : '' }}按更新时间</el-dropdown-item>
+                <el-dropdown-item v-if="g.key === 'web'" command="add-folder" divided>新建分组</el-dropdown-item>
                 <template v-if="g.key.startsWith('f:')">
-                  <el-dropdown-item command="rename-folder">重命名分组</el-dropdown-item>
+                  <el-dropdown-item command="rename-folder" divided>重命名分组</el-dropdown-item>
                   <el-dropdown-item command="remove-folder">删除分组（会话回到网页组）</el-dropdown-item>
                 </template>
               </el-dropdown-menu>
