@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-/** 同 Codex：消息区左边一列短横线，一条提问一道；悬停看提问和回复开头，点一下跳过去；当前读到的那条加深加长。
+/** 提问概览轴（同 VS Code 滚动条上的标记）：消息区右边贴着滚动条一条竖轴，整段对话按比例折算到轴上，
+ *  每条提问在它的位置画一段、长短按气泡高度折算；当前读到的那条加深。悬停看提问和回复开头，点一下跳过去。
  *  和 StickyPrompt 一样按 .user-bubble 认提问，放在消息区（scroller）里，高度为 0、钉在可见区域，不占版面。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
-type Mark = { el: HTMLElement; prompt: string }
+type Mark = { el: HTMLElement; prompt: string; top: number; height: number }
 const marks = ref<Mark[]>([])
 const current = ref(-1)
 const hover = ref(-1)
-/** 悬停那道的纵向位置和回复开头（悬停时现取，回复还在出字也是最新的） */
+/** 悬停那段的纵向位置和回复开头（悬停时现取，回复还在出字也是最新的） */
 const peek = ref({ top: 0, reply: '' })
-/** 横线区随可见高度：钉在消息区左侧内边距里，上下居中 */
-const box = ref({ top: '0px', left: '0px', height: '0px' })
+/** 竖轴：钉在消息区可见范围的右缘（紧挨滚动条），高度同可见区域 */
+const box = ref({ top: '0px', right: '0px', height: '0px' })
+/** 每段至少这么高，热区至少这么高 */
+const MIN_BAR = 2
+const MIN_HIT = 8
 let frame = 0
 
 const clip = (s: string, n: number) => (s = s.replace(/\s+/g, ' ').trim()).length > n ? `${s.slice(0, n)}…` : s
@@ -33,24 +37,39 @@ function update() {
   const el = props.scroller
   if (!el) { marks.value = []; return }
   const bubbles = [...el.querySelectorAll<HTMLElement>('.user-bubble')]
-  if (bubbles.length !== marks.value.length || bubbles.some((b, i) => marks.value[i]?.el !== b)) {
-    marks.value = bubbles.map(b => ({ el: b, prompt: clip((b.querySelector('.user-text') ?? b).textContent ?? '', 200)}))
-  }
   const rect = el.getBoundingClientRect()
   const style = getComputedStyle(el)
-  box.value = { top: `-${style.paddingTop}`, left: `-${style.paddingLeft}`, height: `${el.clientHeight}px` }
+  const track = el.clientHeight
+  box.value = { top: `-${style.paddingTop}`, right: `-${style.paddingRight}`, height: `${track}px` }
+  // 整段对话（scrollHeight）按比例折算到轴上
+  const scale = track / Math.max(el.scrollHeight, 1)
+  const old = marks.value
+  marks.value = bubbles.map((b, i) => {
+    const r = b.getBoundingClientRect()
+    const top = (r.top - rect.top + el.scrollTop) * scale
+    return {
+      el: b, prompt: old[i]?.el === b ? old[i]!.prompt : clip((b.querySelector('.user-text') ?? b).textContent ?? '', 200),
+      top, height: Math.max(MIN_BAR, r.height * scale),
+    }
+  })
   // 当前：上沿过了可见区域三分之一的最后一条
-  const line = rect.top + el.clientHeight / 3
+  const line = rect.top + track / 3
   let at = -1
   bubbles.forEach((b, i) => { if (b.getBoundingClientRect().top <= line) at = i })
   current.value = at < 0 && bubbles.length ? 0 : at
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(update) }
 
-function enter(event: Event, i: number) {
-  const tick = event.currentTarget as HTMLElement
+/** 热区：段本身太短时上下补到 MIN_HIT，居中对齐那一段 */
+const hit = (m: Mark) => {
+  const h = Math.max(MIN_HIT, m.height)
+  return { top: `${m.top + m.height / 2 - h / 2}px`, height: `${h}px` }
+}
+
+function enter(i: number) {
+  const m = marks.value[i]
   hover.value = i
-  peek.value = { top: tick.offsetTop + tick.offsetHeight / 2, reply: props.scroller && marks.value[i] ? replyOf(marks.value[i]!.el, props.scroller) : '' }
+  peek.value = { top: m ? m.top + m.height / 2 : 0, reply: props.scroller && m ? replyOf(m.el, props.scroller) : '' }
 }
 function jump(i: number) {
   const el = props.scroller
@@ -70,7 +89,7 @@ watch(() => props.scroller, (el, old) => {
   if (!el) return
   el.addEventListener('scroll', schedule, { passive: true })
   observer = new MutationObserver(schedule)
-  observer.observe(el, { childList: true, subtree: true })
+  observer.observe(el, { childList: true, subtree: true, characterData: true })
   resize = new ResizeObserver(schedule)
   resize.observe(el)
   schedule()
@@ -86,12 +105,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="prompt-rail">
     <div v-if="marks.length > 1" class="rail" :style="box" @mouseleave="hover = -1">
-      <div class="ticks">
-        <button
-          v-for="(m, i) in marks" :key="i" type="button" class="tick" :class="{ on: i === current, hot: i === hover }"
-          :aria-label="m.prompt" @mouseenter="enter($event, i)" @focus="enter($event, i)" @click="jump(i)"
-        ><i /></button>
-      </div>
+      <button
+        v-for="(m, i) in marks" :key="i" type="button" class="mark" :class="{ on: i === current, hot: i === hover }"
+        :style="hit(m)" :aria-label="m.prompt" @mouseenter="enter(i)" @focus="enter(i)" @click="jump(i)"
+      ><i :style="{ height: `${m.height}px` }" /></button>
       <div v-if="marks[hover]" class="peek" :style="{ top: `${peek.top}px` }">
         <div class="q">{{ marks[hover]!.prompt }}</div>
         <div v-if="peek.reply" class="a">{{ peek.reply }}</div>
@@ -101,17 +118,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 高度 0 的吸顶锚点：横线区挂在它下面，随滚动钉在可见区域左侧 */
+/* 高度 0 的吸顶锚点：竖轴挂在它下面，随滚动钉在可见区域右缘 */
 .prompt-rail { position: sticky; top: 0; height: 0; z-index: 4; margin-bottom: -10px; }
-/* 画在消息区左侧让出的边栏里（宿主 .messages 在可悬停设备上 padding-left: 36px），不压正文 */
-.rail { position: absolute; width: 24px; display: flex; align-items: center; }
-.ticks { display: flex; flex-direction: column; max-height: 100%; overflow: hidden; }
-/* 一道 10px 高的热区，里面是 1.5px 的短线；提问多时热区一起压扁 */
-.tick { flex: 0 1 10px; min-height: 2px; width: 24px; padding: 0 0 0 8px; border: 0; background: none; cursor: pointer; display: flex; align-items: center; }
-.tick i { display: block; width: 7px; height: 1.5px; background: #dcdfe6; border-radius: 1px; transition: width .12s, background .12s; }
-.tick.hot i { width: 10px; background: #909399; }
-.tick.on i { width: 11px; background: #303133; }
-.peek { position: absolute; left: 28px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
+/* 竖轴本身不挡点击，只有标记能点 */
+.rail { position: absolute; width: 8px; pointer-events: none; }
+.mark { position: absolute; left: 0; width: 8px; padding: 0; border: 0; background: none; cursor: pointer; display: flex; align-items: center; pointer-events: auto; }
+.mark i { display: block; width: 100%; min-height: 2px; background: #b3d4fc; border-radius: 1px; transition: background .12s; }
+.mark.hot i { background: #79bbff; }
+.mark.on i { background: #409eff; }
+.peek { position: absolute; right: 16px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
 .q { color: #303133; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .a { margin-top: 4px; color: #909399; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 /* 靠悬停预览，触屏不显示 */

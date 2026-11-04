@@ -474,8 +474,6 @@ onBeforeUnmount(() => {
 .older { align-self: center; color: #909399; font-size: 12px; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 920px; }
 .messages > * { flex-shrink: 0; }
-/* 左侧给提问导航让出边栏（触屏不显示导航，不让） */
-@media (hover: hover) { .messages { padding-left: 36px; } }
 .process { display: flex; flex-direction: column; gap: 10px; }
 .process-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 0 8px; border: 0; border-bottom: 1px solid #ebeef5; background: none; color: #909399; font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
 .process-head:hover { color: #606266; }

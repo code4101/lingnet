@@ -988,8 +988,6 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .messages :deep(pre) { overflow-x: auto; overflow-wrap: normal; }
 /* 消息多了会超出可视高度，竖向 flex 默认会压缩子项（工具卡片被压到只剩边框），一律保持原高、交给滚动。 */
 .messages > * { flex-shrink: 0; }
-/* 左侧给提问导航让出边栏（触屏不显示导航，不让） */
-@media (hover: hover) { .messages { padding-left: 36px; } }
 .welcome { color: #606266; max-width: 520px; }
 .welcome h2 { color: #303133; }
 .welcome code { background: #f4f4f5; padding: 1px 5px; border-radius: 4px; }
