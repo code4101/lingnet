@@ -100,6 +100,8 @@ export type RunEvent = { seq: number; ts: number } & (
   | { type: 'session'; session_id: string; model?: string; permission_mode?: string }
   | { type: 'delta'; kind: 'text' | 'thinking'; text: string }
   | { type: 'items'; items: ChatItem[] }
+  /** 发件箱开起这一轮时发的那条消息；steered：发件箱引导进这一轮的消息 */
+  | { type: 'queued_prompt' | 'steered'; text: string; attachments: OutboxAttachment[]; outbox_id: string }
   | PermissionRequest
   | { type: 'permission_resolved'; request_id: string }
   | { type: 'result'; is_error: boolean; subtype: string; result?: string | null; duration_ms: number; num_turns: number; total_cost_usd?: number | null; tokens?: { input?: number; output?: number } }

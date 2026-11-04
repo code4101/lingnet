@@ -523,7 +523,11 @@ def peer_router(node: Node) -> APIRouter:
 
 def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, Any] | None = None) -> APIRouter:
     """service：独立服务模式下的进程信息与控制（pid、启动时间、空闲后重启），嵌入模式为 None。"""
-    router = APIRouter(dependencies=[Depends(node.host.admin_dependency())])
+    async def start_outbox():
+        """发件箱在事件循环里派发：独立服务启动时就开（server.py 的 lifespan），嵌入宿主时第一次管理请求带起来。"""
+        node.outbox.start()
+
+    router = APIRouter(dependencies=[Depends(node.host.admin_dependency()), Depends(start_outbox)])
 
     def node_view() -> dict[str, Any]:
         config = node.config()
@@ -1058,19 +1062,13 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     outbox = node.outbox
 
-    @router.on_event("startup")
-    async def start_outbox():
-        outbox.start()
-
     @router.get("/outbox/{ai}/{session_id}")
     async def outbox_view(ai: str, session_id: str):
-        outbox.start()
         return await run_in_threadpool(outbox.view, ai, session_id)
 
     @router.post("/outbox/{ai}/{session_id}")
     async def outbox_add(ai: str, session_id: str, payload: OutboxAdd):
         """入库后立刻派发一次：开起了新的一轮就把它带回去（run），页面直接接上；没开起来的留在队列里。"""
-        outbox.start()
         try:
             item = await run_in_threadpool(outbox.add, ai, session_id, payload.channel, payload.text, payload.attachments,
                                            payload.options, payload.steer, payload.id)

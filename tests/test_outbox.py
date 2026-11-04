@@ -1,0 +1,197 @@
+"""发件箱：消息先入库、一条一条派发；引导立刻并入；失败留在原位可改了重发；重启不丢。"""
+import asyncio
+import time
+
+import pytest
+
+from lingnet.errors import NotDelivered
+from lingnet.outbox import Outbox, to_parts
+from lingnet.store import Store
+
+
+class FakeTerminals:
+    """终端组：sessions 是活着的 CC 进程（status idle/busy/waiting），sent 记下打进去的内容。"""
+
+    def __init__(self):
+        self.sessions = {"s1": {"session_id": "s1", "pid": 11, "status": "idle", "updated_at": 0, "control": "iterm"}}
+        self.sent: list[tuple[str, list]] = []
+        self.records: list[dict] = []
+        self.fail = None
+
+    def list(self):
+        return [dict(item) for item in self.sessions.values()]
+
+    def send(self, sid, parts, submit, request_id):
+        if self.fail:
+            raise self.fail
+        self.sent.append((sid, parts))
+        item = self.sessions[sid]
+        item.update(status="busy", updated_at=time.time() * 1000)
+
+    def transcript(self, sid):
+        raise LookupError("还没有记录")
+
+    def items(self, sid, after=None):
+        return {"items": self.records}
+
+    def finish(self, sid):
+        self.sessions[sid].update(status="idle", updated_at=time.time() * 1000 + 1)
+
+
+class FakeRun:
+    def __init__(self, backend, prompt, sid, steerable):
+        self.id, self.prompt, self.session_id, self.steerable = f"r{len(backend.runs)}", prompt, sid, steerable
+        self.done, self.busy, self.events, self.steers = False, True, [], []
+
+    def emit(self, event):
+        self.events.append(event)
+
+    async def interrupt(self):
+        self.done, self.busy = True, False
+
+
+class FakeChat:
+    def __init__(self, steerable=True):
+        self.runs: dict[str, FakeRun] = {}
+        self.steerable = steerable
+        self.fail = None
+
+    def check_attachments(self, attachments):
+        return attachments
+
+    def start_run(self, prompt, sid, mode, attachments, model, effort, cwd, resource):
+        if self.fail:
+            raise self.fail
+        run = FakeRun(self, prompt, sid, self.steerable)
+        self.runs[run.id] = run
+        return run
+
+    async def steer_run(self, run_id, prompt, attachments):
+        self.runs[run_id].steers.append(prompt)
+        return True
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Outbox(Store(tmp_path / "l.db"), FakeTerminals(), {"codex": FakeChat(False), "claude-code": FakeChat(True)})
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def states(box, ai, sid):
+    return [(item["text"], item["state"]) for item in box.view(ai, sid)["items"]]
+
+
+def test_terminal_sends_one_at_a_time(box):
+    box.add("claude-code", "s1", "terminal", "第一条", [])
+    box.add("claude-code", "s1", "terminal", "第二条", [])
+    run(box.tick())
+    assert [parts for _, parts in box.terminals.sent] == [[{"text": "第一条"}]]
+    run(box.tick())  # CC 还在跑第一条：第二条不发
+    assert len(box.terminals.sent) == 1
+    box.terminals.records = [{"kind": "user", "text": "第一条"}]
+    box.terminals.finish("s1")
+    run(box.tick())
+    assert states(box, "claude-code", "s1") == [("第二条", "sent")]
+    assert len(box.terminals.sent) == 2
+
+
+def test_terminal_steer_goes_in_while_busy_and_waits_on_confirm_box(box):
+    box.terminals.sessions["s1"]["status"] = "busy"
+    box.add("claude-code", "s1", "terminal", "排着", [])
+    box.add("claude-code", "s1", "terminal", "引导这条", [], steer=True)
+    run(box.tick())
+    assert [parts[0]["text"] for _, parts in box.terminals.sent] == ["引导这条"]
+    box.terminals.sessions["s1"]["status"] = "waiting"
+    item = box.add("claude-code", "s1", "terminal", "确认框时不发", [], steer=True)
+    run(box.tick())
+    assert len(box.terminals.sent) == 1 and box.store.get_outbox(item["id"])["state"] == "pending"
+
+
+def test_terminal_failure_stays_and_follows_clear(box):
+    box.terminals.fail = NotDelivered("找不到窗口")
+    item = box.add("claude-code", "s1", "terminal", "发不出去", [])
+    run(box.tick())
+    assert states(box, "claude-code", "s1") == [("发不出去", "failed")]
+    # /clear 换了会话 id：同一进程，排着的消息跟过去
+    box.terminals.sessions = {"s2": {"session_id": "s2", "pid": 11, "status": "idle", "updated_at": 0, "control": "iterm"}}
+    box.terminals.fail = None
+    box.store.update_outbox(item["id"], updated_at=0)
+    run(box.tick())
+    assert box.store.get_outbox(item["id"])["session_id"] == "s2"
+
+
+def test_terminal_unconfirmed_returns_to_queue_when_cc_exits(box):
+    box.add("claude-code", "s1", "terminal", "进程退了", [])
+    run(box.tick())
+    box.terminals.sessions = {}
+    run(box.tick())
+    assert states(box, "claude-code", "s1") == [("进程退了", "pending")]
+
+
+def test_chat_queue_runs_in_order_and_survives_restart(box, tmp_path):
+    chat = box.chats["codex"]
+    box.add("codex", "c1", "chat", "一", [], {"model": "m"})
+    box.add("codex", "c1", "chat", "二", [])
+    started = run(box.dispatch("codex", "c1"))
+    assert started.prompt == "一" and started.events[0]["type"] == "queued_prompt"
+    run(box.tick())
+    assert states(box, "codex", "c1") == [("二", "pending")]
+    # 灵网重启：新实例从库里接着发
+    again = Outbox(Store(tmp_path / "l.db"), box.terminals, box.chats)
+    started.done = True
+    started.busy = False
+    second = run(again.dispatch("codex", "c1"))
+    assert second.prompt == "二" and states(again, "codex", "c1") == []
+    assert len(chat.runs) == 2
+
+
+def test_chat_failure_keeps_message_editable(box):
+    chat = box.chats["claude-code"]
+    chat.fail = RuntimeError("渠道报错")
+    item = box.add("claude-code", "c1", "chat", "别丢", [])
+    box.add("claude-code", "c1", "chat", "后面的", [])
+    assert run(box.dispatch("claude-code", "c1")) is None
+    assert states(box, "claude-code", "c1") == [("别丢", "failed"), ("后面的", "pending")]
+    run(box.tick())  # 失败的挡在前面，后面的不越过它
+    assert not chat.runs
+    box.edit("claude-code", "c1", item["id"], text="改过了")
+    chat.fail = None
+    started = run(box.dispatch("claude-code", "c1"))
+    assert started.prompt == "改过了"
+
+
+def test_chat_steer_and_force(box):
+    cc, cx = box.chats["claude-code"], box.chats["codex"]
+    box.add("claude-code", "c1", "chat", "开头", [])
+    first = run(box.dispatch("claude-code", "c1"))
+    box.add("claude-code", "c1", "chat", "插话", [], steer=True)
+    run(box.dispatch("claude-code", "c1"))
+    assert first.steers == ["插话"] and first.events[-1]["type"] == "steered"
+    # Codex 不能追加：先打断这一轮，停下后第一个发引导的这条
+    box.add("codex", "x1", "chat", "第一轮", [])
+    long = run(box.dispatch("codex", "x1"))
+    box.add("codex", "x1", "chat", "排着", [])
+    box.add("codex", "x1", "chat", "马上发", [], steer=True)
+    run(box.dispatch("codex", "x1"))
+    assert long.done
+    nxt = run(box.dispatch("codex", "x1"))
+    assert nxt.prompt == "马上发" and cc is not cx
+
+
+def test_pause_after_manual_stop(box):
+    box.add("codex", "x1", "chat", "一", [])
+    first = run(box.dispatch("codex", "x1"))
+    box.add("codex", "x1", "chat", "二", [])
+    box.pause("codex", "x1", True)
+    first.done, first.busy = True, False
+    assert run(box.dispatch("codex", "x1")) is None
+    box.pause("codex", "x1", False)
+    assert run(box.dispatch("codex", "x1")).prompt == "二"
+
+
+def test_parts_put_images_where_tags_are():
+    assert to_parts("看 [Image #1] 这里", [{"tag": "[Image #1]", "path": "/a.png"}]) == [
+        {"text": "看 "}, {"path": "/a.png"}, {"text": " 这里"}]

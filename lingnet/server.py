@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -31,7 +32,15 @@ class Service:
         self.app = self.create_app()
 
     def create_app(self) -> FastAPI:
-        app = FastAPI(title="LingNet", docs_url=None, redoc_url=None, openapi_url=None)
+        outbox = self.lingnet.node.outbox
+
+        @asynccontextmanager
+        async def lifespan(_app: FastAPI):
+            outbox.start()  # 上次没发完的消息开机就接着派发，不等页面打开
+            yield
+            await outbox.stop()
+
+        app = FastAPI(title="LingNet", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
         for router in self.lingnet.routers():
             app.include_router(router)
 

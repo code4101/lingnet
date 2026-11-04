@@ -8,7 +8,7 @@ import 'x-markdown-vue/style'
 import {
   errorMessage, useApi,
   type Attachment, type ChatInfo, type ChatItem, type PermissionAnswer, type PermissionMode, type PermissionRequest,
-  type Goal, type RunEvent, type RunSummary, type SessionChannel,
+  type Goal, type OutboxAttachment, type OutboxItem, type OutboxResult, type RunEvent, type RunSummary, type SessionChannel,
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
@@ -386,16 +386,21 @@ function onEvent(event: RunEvent) {
       // settled 之后同一条事件流还会来 suggestion 和 done，done 时不再重复收尾
       if (event.type === 'done' && !run.value) break
       // SDK 尚未给新会话分配 ID 就失败：原文进队列，标成未能发送。
-      if (awaitingInput.value) failInput(awaitingInput.value.snapshot, awaitingInput.value.text, awaitingInput.value.ready)
+      // SDK 尚未给新会话分配 ID 就失败：原文还留在输入框里，没有清掉
       awaitingInput.value = null
       run.value = null
       settleLive()
       permissions.value = []
       emit('changed')
       void adoptIds(event.session_id || sessionId.value)
-      if (stopping && queued.value.length) queuePaused.value = true
-      stopping = false
-      void flushQueued()
+      // 排着的下一条由灵网发件箱派发，这里只取一下最新队列、接上它开起的一轮
+      void pullOutbox()
+      break
+    case 'queued_prompt':
+      echoOutbox(event)
+      break
+    case 'steered':
+      echoOutbox(event, true)
       break
   }
   lastActivity = event.ts
@@ -509,13 +514,29 @@ function onDrop(event: DragEvent) {
   if (event.dataTransfer?.files.length) void addFiles(Array.from(event.dataTransfer.files))
 }
 
-/** 运行中发的消息一律先排队（显示在输入框顶上，可编辑、删除）；这一轮正常结束后自动发出队列第 1 条，
- *  手动停止后队列暂停，点「继续」才往下发（同 Codex）。
- *  支持执行中追加的 AI（Claude Code）可以点「引导」把某条直接并入正在运行的这一轮，输入框里 ⌘/Ctrl+回车 直接引导。 */
-interface Queued { key: string; text: string; ready: Pending[]; state?: 'sending' | 'failed' }
-const queued = ref<Queued[]>([])
+/** 发消息一律先进灵网发件箱（见 lingnet/outbox.py，所有会话、所有 AI 同一套）：存在灵网库里，刷新页面、灵网重启都不丢；
+ *  灵网后台一条一条发，这一轮跑完才发下一条，每条各成一轮。没发出去的留在原位标「未能发送」，可就地改、重发。
+ *  手动停止后队列暂停，点「继续」才往下发。「立即发送」（引导）：能执行中追加的（Claude Code）并入正在跑的这一轮，
+ *  不能的（Codex）先打断这一轮再发这条；输入框里 ⌘/Ctrl+回车 同样是引导。还没有会话 id 的新会话，第一条直接开一轮。 */
+const queued = ref<OutboxItem[]>([])
 const queuePaused = ref(false)
-let stopping = false
+let outboxTicket = 0
+async function pullOutbox() {
+  const id = sessionId.value
+  if (!id) { queued.value = []; queuePaused.value = false; return }
+  const ticket = ++outboxTicket
+  try {
+    const view = await api.outbox(ai, id)
+    if (ticket !== outboxTicket || sessionId.value !== id) return
+    queued.value = view.items
+    queuePaused.value = view.paused
+    // 发件箱在后台开起了下一轮：接上它（从头读事件，第一条就是发的那条消息）
+    if (!run.value && !starting.value) {
+      const active = (await api.listRuns(ai)).find(r => r.session_id === id && !r.done)
+      if (active && !run.value && sessionId.value === id && attachedRun !== active.run_id) attach(active, 0)
+    }
+  } catch { /* 下次轮询再取 */ }
+}
 const canSteer = computed(() => !!props.info.steerable && !!run.value)
 const draft = ref(false)
 const savedDraft = new ComposerDraft({
@@ -559,37 +580,48 @@ function takeInput() {
   if (!text && !ready.length) return null
   return { text, ready }
 }
-function clearInput() {
-  sender.value?.clear()
-  draft.value = false
-  savedDraft.update('')
-  pending.value = []
-}
-
 async function submit() {
   // 请求在途时输入框还保留原文，重复点击不能把同一份文字再排队、再清空。
   if (starting.value || awaitingInput.value || restoringDraft || loadingHistory.value) return
   const input = takeInput()
   if (!input) return
-  // 队列暂停时（手动停止过）新发的消息直接发，不排在暂停的队列后面
-  if (run.value || starting.value || (queued.value.some(q => !q.state) && !queuePaused.value)) {
-    queued.value.push({ key: nextKey(), ...input })
-    clearInput()
-    void flushQueued()
-    return
-  }
-  await send(input.text, input.ready, true)
+  if (!sessionId.value) { await send(input.text, input.ready, true); return }
+  await enqueue(input)
 }
 
-/** ⌘/Ctrl+回车：运行中直接引导，不进队列；这一轮已在收尾就排进队列。 */
+/** ⌘/Ctrl+回车：运行中直接引导，不进队列。 */
 async function steerInput() {
-  if (starting.value || awaitingInput.value || restoringDraft || loadingHistory.value) return
+  if (starting.value || awaitingInput.value || restoringDraft || loadingHistory.value || !sessionId.value) return
   const input = takeInput()
-  if (!input) return
-  clearInput()
-  queued.value.push({ key: nextKey(), ...input })
-  // 取回队列里的响应式对象（原对象与之不相等，后面按引用移出队列会失败）
-  await steerQueued(queued.value[queued.value.length - 1]!)
+  if (input) await enqueue(input, true)
+}
+
+/** 存进发件箱；存进去才清输入框，存不进去原文留在输入框里。 */
+async function enqueue(input: { text: string; ready: Pending[] }, steer = false) {
+  const id = sessionId.value!
+  onDraftChange()
+  const snapshot = savedDraft.snapshot()
+  starting.value = true
+  try {
+    const result = await api.addOutbox(ai, id, {
+      id: crypto.randomUUID().replace(/-/g, ''), channel: 'chat', text: input.text, steer,
+      attachments: input.ready.map(p => p.uploaded!),
+      options: { permission_mode: permissionMode.value, model: model.value, effort: effort.value, cwd: runCwd(), resource: resource.value },
+    })
+    acknowledgeInput(snapshot, input.ready)
+    adoptOutbox(id, result)
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    starting.value = false
+  }
+}
+
+/** 改动发件箱后的结果：开起了新的一轮就接上，队列重新取。 */
+function adoptOutbox(id: string, result: OutboxResult | { run: RunSummary | null }) {
+  if (sessionId.value !== id) return
+  if (result.run && attachedRun !== result.run.run_id) { attach(result.run, 0); emit('changed') }
+  void pullOutbox()
 }
 function onComposerKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && canSteer.value) {
@@ -622,21 +654,12 @@ async function send(text: string, ready: Pending[], fromInput = false) {
     emit('changed')
     return true
   } catch (error) {
+    // 没发出去：原文和附件还在输入框里，改了再发
     ElMessage.error(errorMessage(error))
-    if (fromInput) failInput(snapshot, text, ready)
     return false
   } finally {
     starting.value = false
   }
-}
-
-/** 从输入框发的消息没发出去：原文连同附件挪进队列，标成未能发送，等手动改完重新发送。 */
-function failInput(snapshot: ReturnType<ComposerDraft['snapshot']>, text: string, ready: Pending[]) {
-  // 已切到别的会话：原文还留在原会话的草稿里，不塞进这个会话的队列
-  if (!savedDraft.isCurrent(snapshot)) return
-  queuePaused.value = true
-  queued.value.push({ key: nextKey(), text, ready, state: 'failed' })
-  acknowledgeInput(snapshot, ready)
 }
 
 /** 只确认此次发送的草稿与附件，不覆盖等待期间新写的内容。 */
@@ -660,73 +683,59 @@ function echoSent(text: string, ready: Pending[], steered = false) {
   void scrollToBottom(true)
 }
 
-/** 这一轮结束（或没在运行）：发出队列第 1 条，其余继续排着，等下一轮结束再发。队列暂停时不发。 */
-async function flushQueued() {
-  const first = queued.value.find(q => !q.state)
-  if (!first || run.value || starting.value || queuePaused.value) return
-  first.state = 'sending'
-  if (await send(first.text, first.ready)) {
-    queued.value = queued.value.filter(q => q !== first)
-    return
-  }
-  // 没发出去：留在原位标成未能发送，不再自动重发；后面待发的接着发
-  first.state = 'failed'
-  void flushQueued()
-}
-function resumeQueue() {
-  queuePaused.value = false
-  void flushQueued()
+/** 发件箱开起或引导进去的消息：显示在列表里（图片、文件都按附件列出，这一轮结束后按会话记录补全）。 */
+function echoOutbox(event: { text: string; attachments: OutboxAttachment[] }, steered = false) {
+  lastActivity = Date.now()
+  const files = (event.attachments || []).map(a => ({ path: a.path, name: a.name, size: a.size || 0 }))
+  if (event.text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: event.text, ts: lastActivity, files, steered })
+  void scrollToBottom(true)
 }
 
-/** 引导：把排队的这条直接并入正在运行的这一轮；没在运行（如失败重试）就按顺序发出。 */
-async function steerQueued(item: Queued) {
-  if (item.state === 'sending') return
-  if (editingQueued.value === item.key) saveQueuedEdit(item)
-  // 没在运行（失败重发）、或不能引导的 AI 在运行：原位改回待发，按顺序发出
-  if (!run.value || !canSteer.value) {
-    item.state = undefined
-    queuePaused.value = false
-    void flushQueued()
-    return
-  }
-  item.state = 'sending'
+async function outboxAction(action: () => Promise<OutboxResult | { run: RunSummary | null } | unknown>) {
+  const id = sessionId.value
+  if (!id) return
   try {
-    const merged = (await api.steerRun(ai, run.value.run_id, item.text, item.ready.map(p => p.uploaded!))).ok
-    if (!merged) {
-      item.state = undefined
-      ElMessage.info('这一轮正在收尾，已排到下一轮')
-      return
-    }
-    queued.value = queued.value.filter(q => q !== item)
-    echoSent(item.text, item.ready, true)
+    const result = await action()
+    if (result && typeof result === 'object' && 'run' in result) adoptOutbox(id, result as OutboxResult)
+    else void pullOutbox()
   } catch (error) {
-    item.state = 'failed'
     ElMessage.error(errorMessage(error))
+    void pullOutbox()
   }
 }
+const resumeQueue = () => outboxAction(() => api.pauseOutbox(ai, sessionId.value!, false))
+/** 立即发送（引导）；未能发送的「重试」就是重发。 */
+function steerQueued(item: OutboxItem) {
+  if (editingQueued.value === item.id) void saveQueuedEdit(item)
+  if (item.state === 'failed') return outboxAction(() => api.resendOutbox(ai, item.session_id, item.id))
+  return outboxAction(() => api.editOutbox(ai, item.session_id, item.id, { steer: true }))
+}
 
-/** 未能发送的消息就地修改，原位不动，改完点重新发送。 */
+/** 未能发送的消息就地修改，原位不动，改完点重试。 */
 const editingQueued = ref('')
 const queuedDraft = ref('')
-function startQueuedEdit(item: Queued) {
-  editingQueued.value = item.key
+function startQueuedEdit(item: OutboxItem) {
+  editingQueued.value = item.id
   queuedDraft.value = item.text
 }
-function saveQueuedEdit(item: Queued) {
-  if (editingQueued.value !== item.key) return
-  item.text = queuedDraft.value.trim()
+async function saveQueuedEdit(item: OutboxItem) {
+  if (editingQueued.value !== item.id) return
   editingQueued.value = ''
+  const text = queuedDraft.value.trim()
+  if (text && text !== item.text) await outboxAction(() => api.editOutbox(ai, item.session_id, item.id, { text }))
 }
-function onQueuedEditKey(event: KeyboardEvent, item: Queued) {
+function onQueuedEditKey(event: KeyboardEvent, item: OutboxItem) {
   if (event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); saveQueuedEdit(item) }
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void saveQueuedEdit(item) }
   else if (event.key === 'Escape') { event.preventDefault(); editingQueued.value = '' }
 }
 
-/** 编辑：取回输入框（连同附件），改完再发就重新排到队尾。 */
-async function editQueued(item: Queued) {
-  queued.value = queued.value.filter(q => q !== item)
-  pending.value = [...pending.value, ...item.ready]
+const asPending = (a: OutboxAttachment): Pending => ({ key: nextKey(), name: a.name, kind: a.kind === 'image' ? 'image' : 'file', uploaded: a as Attachment })
+/** 编辑：从队列里取回输入框（连同附件），改完再发就重新排到队尾。 */
+async function editQueued(item: OutboxItem) {
+  try { await api.removeOutbox(ai, item.session_id, item.id) } catch (error) { ElMessage.error(errorMessage(error)); return }
+  queued.value = queued.value.filter(q => q.id !== item.id)
+  pending.value = [...pending.value, ...item.attachments.map(asPending)]
   // 外层的 clear / setText 不等编辑器完成，连着调会互相覆盖；直接用编辑器实例按顺序 await，按行放回文字
   const editor = sender.value?.getSender()
   if (!editor) return
@@ -735,39 +744,29 @@ async function editQueued(item: Queued) {
   editor.focus('last')
   onDraftChange()
 }
-/** 删除可撤销：几秒内点「撤销」放回原位置。 */
-function removeQueued(item: Queued) {
-  const index = queued.value.indexOf(item)
-  if (index < 0) return
-  queued.value = queued.value.filter(q => q !== item)
+/** 删除可撤销：几秒内点「撤销」重新放回队列。 */
+async function removeQueued(item: OutboxItem) {
+  const id = sessionId.value
+  if (!id) return
+  try { await api.removeOutbox(ai, item.session_id, item.id) } catch (error) { ElMessage.error(errorMessage(error)); return }
+  queued.value = queued.value.filter(q => q.id !== item.id)
   const toast = ElMessage({
     duration: 5000,
     message: h('span', { class: 'queue-undo' }, ['已删除排队的消息', h('button', {
       class: 'queue-undo-btn',
       onClick: () => {
         toast.close()
-        const at = Math.min(index, queued.value.length)
-        queued.value = [...queued.value.slice(0, at), { ...item, state: undefined }, ...queued.value.slice(at)]
+        void outboxAction(() => api.addOutbox(ai, id, { id: crypto.randomUUID().replace(/-/g, ''), channel: 'chat', text: item.text, attachments: item.attachments }))
       },
     }, '撤销')]),
   })
 }
 
-/** 手动停止：这一轮结束后队列暂停，不自动往下发。 */
-/** 立即发送（不能引导的 AI，如 Codex）：打断当前这一轮，这条挪到队首，停下后马上发出。
- *  不经 stop()，所以不会暂停队列。 */
-async function forceQueued(item: Queued) {
-  if (!run.value || item.state === 'sending') return
-  item.state = undefined
-  queuePaused.value = false
-  queued.value = [item, ...queued.value.filter(q => q !== item)]
-  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-
+/** 手动停止：灵网把这个会话排着的消息暂停，点「继续」才往下发。 */
 async function stop() {
   if (!run.value) return
-  stopping = true
-  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { stopping = false; ElMessage.error(errorMessage(error)) }
+  try { await api.interruptRun(ai, run.value.run_id) } catch (error) { ElMessage.error(errorMessage(error)) }
+  void pullOutbox()
 }
 
 async function answer(request: PermissionRequest, reply: PermissionAnswer) {
@@ -808,8 +807,13 @@ watch(() => props.runId, (next, previous) => {
   else if (!next && previous && previous !== attachedRun && !run.value) void openSession(sessionId.value)
 })
 
+// 发件箱按会话从灵网取：切会话、新会话拿到 id 时取一次，之后定时取（后台派发、别的页面改动都跟得上）
+watch(sessionId, () => { queued.value = []; queuePaused.value = false; void pullOutbox() })
+let outboxTimer = 0
 onMounted(() => {
   void openSession(sessionId.value)
+  void pullOutbox()
+  outboxTimer = window.setInterval(() => { if (document.visibilityState === 'visible') void pullOutbox() }, 1500)
   // 不用输入框自带的自动聚焦：切换会话时本组件会重建，自带的聚焦会抢走侧栏重命名框等别处的焦点。
   // 等编辑器就绪后，只在页面上没有别的焦点时才聚焦输入框。
   let tries = 0
@@ -821,7 +825,7 @@ onMounted(() => {
   }
   setTimeout(focusWhenReady, 100)
 })
-onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
+onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval(outboxTimer) })
 </script>
 
 <template>
@@ -888,25 +892,22 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
           <div class="queue-list">
-            <div v-for="item in queued" :key="item.key" class="queued" :class="[item.state, { editing: editingQueued === item.key }]">
+            <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
               <span class="queued-mark">↳</span>
               <textarea
-                v-if="editingQueued === item.key" v-model="queuedDraft" class="queued-edit" rows="3"
+                v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
                 @keydown="onQueuedEditKey($event, item)" @blur="saveQueuedEdit(item)"
               />
               <span
                 v-else class="queued-text" :title="item.state === 'failed' ? '点击修改' : item.text"
                 @click="item.state === 'failed' && startQueuedEdit(item)"
-              >{{ item.text || (item.ready.length ? '' : '（空）') }}</span>
-              <span v-if="item.ready.length" class="queued-files">
-                <template v-for="p in item.ready" :key="p.key">
-                  <img v-if="p.preview" :src="p.preview" alt="" :title="p.name" />
-                  <span v-else class="queued-file" :title="p.name">{{ p.name }}</span>
-                </template>
+              >{{ item.text || (item.attachments.length ? '' : '（空）') }}</span>
+              <span v-if="item.attachments.length" class="queued-files">
+                <span v-for="p in item.attachments" :key="p.path" class="queued-file" :title="p.name">{{ p.name }}</span>
               </span>
               <span v-if="item.state === 'sending'" class="queued-state">正在发送…</span>
-              <span v-else-if="item.state === 'failed'" class="queued-state failed">未能发送</span>
+              <span v-else-if="item.state === 'failed'" class="queued-state failed" :title="item.error">未能发送</span>
               <span class="queued-tools">
                 <button
                   class="queued-icon" :title="item.state === 'failed' ? '就地修改，改完点重新发送' : '编辑：取回输入框修改，再发重新排队'"
@@ -927,7 +928,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock) })
               >立即发送</button>
               <button
                 v-else-if="run" class="queued-steer" :disabled="item.state === 'sending'"
-                title="立即发送：Codex 不能插进正在跑的一轮，先打断它再发这条" @click="forceQueued(item)"
+                title="立即发送：Codex 不能插进正在跑的一轮，先打断它再发这条" @click="steerQueued(item)"
               >立即发送</button>
             </div>
           </div>
