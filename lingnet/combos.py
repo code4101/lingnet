@@ -50,6 +50,9 @@ HARNESSES: dict[str, dict[str, Any]] = {
 APPS: list[dict[str, Any]] = [
     {"id": "session-cc", "label": "灵网会话 cc", "harness": "claude-code", "harnesses": ["claude-code"]},
     {"id": "session-cx", "label": "灵网会话 cx", "harness": "codex", "harnesses": ["codex"]},
+    # 别的设备发来的请求：harness 跟设备设置里的 AI 走（Combos.app_harness），这里只定家族、模型、供应
+    {"id": "peer", "label": "别的设备的请求", "harness": "claude-code", "harnesses": ["claude-code", "codex"]},
+    {"id": "codesync", "label": "代码同步解冲突", "harness": "claude-code", "harnesses": ["claude-code"]},
 ]
 
 #: 没勾选过显示哪些家族时，默认显示这几个。
@@ -182,6 +185,8 @@ class Combos:
         self.source_label = source_label
         #: 应用自己的默认模型：应用 id → 取值函数（灵网节点登记会话 cc / cx 读本机配置）
         self.app_defaults: dict[str, Callable[[], str]] = {}
+        #: harness 由别处决定的应用：应用 id → 取值函数（别的设备的请求跟设备设置的 AI）
+        self.app_harness: dict[str, Callable[[], str]] = {}
         self._lock = threading.Lock()
         self._versions: dict[str, tuple[float, str]] = {}
         self._logins: dict[str, tuple[float, bool]] = {}
@@ -490,15 +495,19 @@ class Combos:
         for app in APPS:
             chosen = {k: v for k, v in (data.get("apps", {}).get(app["id"]) or {}).items() if v}
             row = {**app, "chosen": chosen, "options": {}}
-            hid = chosen.get("harness") or app["harness"]
+            fixed = self.app_harness.get(app["id"], lambda: "")()
+            if fixed:  # harness 由别处定（如设备设置），这里不能改
+                chosen.pop("harness", None)
+                row["harness"] = fixed
+            hid = chosen.get("harness") or row["harness"]
             harness = harnesses.get(hid)
-            row["options"]["harness"] = [h for h in app["harnesses"] if h in harnesses]
+            row["options"]["harness"] = [fixed] if fixed else [h for h in app["harnesses"] if h in harnesses]
             row["harness"] = hid
             if not harness:
                 rows.append(row | {"family": "", "model": "", "resource": "", "error": f"本机没有 {hid}"})
                 continue
             families = sorted({family_of(m) for m in self._usable_models(harness, data, resources)})
-            own = self.app_defaults.get(app["id"], lambda: "")() if hid == app["harness"] else ""
+            own = self.app_defaults.get(app["id"], lambda: "")() if hid == row["harness"] else ""
             default_model = own or data["defaults"].get(hid, "")
             family = chosen.get("family") or (family_of(default_model) if default_model else (families[0] if families else ""))
             models = self._family_models(family, harness, data, resources)
@@ -694,7 +703,7 @@ class Combos:
         _, _, endpoints = _provider_of(secret)
         return resource, protocol, endpoints.get(protocol, ""), key
 
-    def session_channel(self, app_id: str, model: str = "") -> dict[str, Any] | None:
+    def session_channel(self, app_id: str, model: str = "", harness: str = "") -> dict[str, Any] | None:
         """会话这类沿用日常配置目录的应用：只换渠道。model 是会话里选的（空即应用的模型）；
         选的就是应用的模型用应用的供应，否则用搭配表里这个模型那格排第一的。account 为真表示走 harness 自带登录。
         搭配表里根本没配到（取不到供应）时返回 None，由调用方照 harness 自己的配置跑。"""
@@ -702,22 +711,28 @@ class Combos:
             row = self.app(app_id)
         except Exception:  # noqa: BLE001 — 资源宿主连不上等，照 harness 自己的配置跑
             return None
-        if not row["resource"] and not model:
+        hid = harness or row["harness"]
+        if hid == row["harness"]:
+            model = model or row["model"]
+        if not model or (not row["resource"] and model == row["model"]):
             return None
-        model = model or row["model"]
-        if model == row["model"] and row["resource"]:
+        if hid == row["harness"] and model == row["model"]:
             rid = row["resource"]
-        else:
+        else:  # 会话里另选了模型，或这次请求换了 harness：用搭配表那格排第一的
             try:
-                _, _, rid = self.pick(model, row["harness"])
+                _, _, rid = self.pick(model, hid)
             except LookupError:
                 return None
         if is_account(rid):
-            return {"model": model, "resource": rid, "account": True}
-        harness = next(h for h in self.harnesses() if h["id"] == row["harness"])
-        resource, protocol, base, key = self._endpoint(rid, harness, model)
-        return {"model": model, "resource": rid, "account": False, "label": resource["label"],
-                "provider": resource["provider"], "protocol": protocol, "base_url": base, "key": key}
+            channel = {"model": model, "resource": rid, "account": True}
+        else:
+            harness_row = next(h for h in self.harnesses() if h["id"] == hid)
+            resource, protocol, base, key = self._endpoint(rid, harness_row, model)
+            channel = {"model": model, "resource": rid, "account": False, "label": resource["label"],
+                       "provider": resource["provider"], "protocol": protocol, "base_url": base, "key": key}
+        if hid == "claude-code":
+            channel["settings"] = str(self.claude_settings(channel))
+        return channel
 
     def claude_settings(self, channel: dict[str, Any]) -> Path:
         """沿用日常 ~/.claude 的 Claude Code 会话换渠道：写一份只含 env 的设置文件交给 --settings，

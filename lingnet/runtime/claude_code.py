@@ -96,6 +96,8 @@ class ClaudeCodeRuntime(Runtime):
                 command += ["--resume", request.resume]
             if request.model:
                 command += ["--model", request.model]
+            if (request.channel or {}).get("settings"):
+                command += ["--settings", request.channel["settings"]]
             # 插话：输入改成 stream-json 且 stdin 不关，执行中别人发来的消息写进去，Claude Code 在下一个工具间隙并入本轮。
             stdin_queue = queue.Queue() if request.steering else None
             prompt = request.prompt

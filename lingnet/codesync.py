@@ -30,12 +30,15 @@ RESOLVE_PROMPT = """灵网代码与 GitHub 合并（git merge origin/{branch}）
 
 class CodeSync:
     def __init__(self, platform: Platform, device: Callable[[], str], *,
-                 on_updated: Callable[[], str] | None = None, repo: Path = REPO):
+                 on_updated: Callable[[], str] | None = None, repo: Path = REPO,
+                 channel: Callable[[], dict[str, Any] | None] | None = None):
         self.platform = platform
         self.device = device
         #: 代码有变时调用，返回一句生效方式（如“空闲后重启”）。
         self.on_updated = on_updated
         self.repo = repo
+        #: 解冲突用的 AI 渠道（AI 搭配「应用」里的「代码同步解冲突」），返回 None 即照 Claude Code 自己的配置。
+        self.channel = channel or (lambda: None)
         self.lock = threading.Lock()
         self.running = False
         self.step = ""
@@ -243,7 +246,9 @@ class CodeSync:
         runtime = ClaudeCodeRuntime(self.platform)
         if not runtime.executable():
             raise SyncError("本机没有 Claude Code，无法自动解决冲突")
-        result = runtime.run(RunRequest(prompt=prompt, system_prompt="", cwd=self.repo, idle_timeout=600))
+        channel = self.channel()
+        result = runtime.run(RunRequest(prompt=prompt, system_prompt="", cwd=self.repo, idle_timeout=600,
+                                        model=(channel or {}).get("model", ""), channel=channel))
         return result.text.strip()[:500]
 
 

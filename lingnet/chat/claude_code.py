@@ -249,7 +249,7 @@ class ClaudeRun(Run):
             setting_sources=["user", "project", "local"],
             permission_mode=self.permission_mode,
             model=(getattr(self, "_channel", None) or {}).get("model") or self.model or None,
-            settings=getattr(self, "_settings", None),
+            settings=(getattr(self, "_channel", None) or {}).get("settings"),
             effort=self.effort or None,
             resume=self.session_id,
             can_use_tool=None if self.permission_mode == "bypassPermissions" else self.can_use_tool,
@@ -385,9 +385,7 @@ class ClaudeRun(Run):
         transient_message = None
         try:
             # 渠道按 AI 搭配「应用」里的灵网会话 cc：会话里没选模型就用那里的模型
-            combos = self.backend.node.combos
-            self._channel = await asyncio.to_thread(combos.session_channel, "session-cc", self.model)
-            self._settings = str(await asyncio.to_thread(combos.claude_settings, self._channel)) if self._channel else None
+            self._channel = await asyncio.to_thread(self.backend.node.combos.session_channel, "session-cc", self.model)
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
                 await client.query(prompt)

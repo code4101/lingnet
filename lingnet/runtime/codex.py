@@ -25,45 +25,21 @@ def _toml(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-#: 应急：灵网调 Codex 时改走 CodeHub 登记的模型资源（默认 hahamodel.gpt），不动日常 ~/.codex 配置；
-#: 设 LINGNET_CODEX_RESOURCE= 空值即回到 Codex 自己的 OpenAI 登录。正式做法见 combos.py 的 AI 搭配。
-CODEX_RESOURCE = os.environ.get("LINGNET_CODEX_RESOURCE", "hahamodel.gpt")
+#: AI 搭配渠道的 Key 放在这个环境变量里交给 Codex（model_provider 的 env_key）。
 CODEX_RESOURCE_KEY_ENV = "LINGNET_CODEX_API_KEY"
-
-
-def _codex_resource() -> dict[str, Any] | None:
-    if not CODEX_RESOURCE:
-        return None
-    base = os.environ.get("CODEHUB_MODEL_RESOURCES_DIR") or (
-        str(Path(os.environ["CODEHUB_DATA_DIR"]) / "model-resources") if os.environ.get("CODEHUB_DATA_DIR")
-        else str(Path.home() / ".local/share/codehub/model-resources"))
-    try:
-        row = json.loads((Path(base) / "resources.json").read_text("utf-8"))["resources"][CODEX_RESOURCE]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if row.get("status") != 1 or not row.get("api_key") or not row.get("base_url"):
-        return None
-    return row
 
 
 def codex_command(executable: str, *, sandbox: str, resume: str | None = None, model: str = "",
                   mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
                   images: list[str] | None = None, channel: dict[str, Any] | None = None) -> list[str]:
     """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。
-    channel 是 AI 搭配给的渠道（Combos.session_channel）：自带账号就用 Codex 自己的登录，否则接到那个供应；
-    没给 channel 时沿用应急的 LINGNET_CODEX_RESOURCE。"""
+    channel 是 AI 搭配给的渠道（Combos.session_channel）：自带账号或没给就用 Codex 自己的配置，否则接到那个供应。"""
     command = [executable, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check"]
     config = {"sandbox_mode": sandbox, **(extra_config or {})}
-    resource = _codex_resource() if channel is None else None
     if channel and not channel["account"]:
         config["model_provider"] = "lingnet_combo"
         config["model_providers.lingnet_combo"] = {
             "name": channel["label"], "base_url": channel["base_url"], "env_key": CODEX_RESOURCE_KEY_ENV, "wire_api": "responses"}
-    elif resource:
-        config["model_provider"] = "lingnet_resource"
-        config["model_providers.lingnet_resource"] = {
-            "name": CODEX_RESOURCE, "base_url": str(resource["base_url"]).rstrip("/") + "/v1",
-            "env_key": CODEX_RESOURCE_KEY_ENV, "wire_api": "responses"}
     for name, server in (mcp_servers or {}).items():
         for key in ("command", "args", "env"):
             if key in server:
@@ -81,13 +57,8 @@ def codex_command(executable: str, *, sandbox: str, resume: str | None = None, m
 
 def codex_env(executable: str, channel: dict[str, Any] | None = None) -> dict[str, str]:
     env = {**os.environ, "PATH": f"{Path(executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
-    if channel is not None:
-        if not channel["account"]:
-            env[CODEX_RESOURCE_KEY_ENV] = channel["key"]
-        return env
-    resource = _codex_resource()
-    if resource:
-        env[CODEX_RESOURCE_KEY_ENV] = resource["api_key"]
+    if channel and not channel["account"]:
+        env[CODEX_RESOURCE_KEY_ENV] = channel["key"]
     return env
 
 
@@ -105,7 +76,7 @@ class CodexRuntime(Runtime):
             raise RuntimeError_("本机未找到 Codex CLI（codex）")
         # Codex 没有追加系统提示词的参数，作为开发者指令传入。
         command = codex_command(executable, sandbox=SANDBOX_BY_PERMISSION.get(request.permission_mode, "read-only"),
-                                resume=request.resume, model=request.model, mcp_servers=request.mcp_servers,
+                                resume=request.resume, model=request.model, mcp_servers=request.mcp_servers, channel=request.channel,
                                 extra_config={"developer_instructions": request.system_prompt})
         def on_line(line: str) -> None:
             if not request.progress:
@@ -123,7 +94,7 @@ class CodexRuntime(Runtime):
                 request.progress("回复中")
 
         try:
-            proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=codex_env(executable),
+            proc = self.platform.run(command, input=request.prompt, cwd=request.cwd, env=codex_env(executable, request.channel),
                                      cancel=request.cancel, on_line=on_line, idle_timeout=request.idle_timeout)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError_(f"Codex 连续 {int(request.idle_timeout)} 秒没有任何输出，判定卡住已结束") from exc

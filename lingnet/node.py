@@ -104,8 +104,11 @@ class Node:
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
         self.combos = for_node(self.dir, self.platform, host, self.config_store)
+        self.combos.app_harness["peer"] = lambda: self.config()["runtime"]
+        self.combos.app_defaults["peer"] = lambda: self.config()["model"] or (
+            self.chats[self.config()["runtime"]].default_model() if self.config()["runtime"] in self.chats else "")
         self.combos.app_defaults |= {app: self.chats[chat].default_model
-                                     for app, chat in (("session-cc", "claude-code"), ("session-cx", "codex")) if chat in self.chats}
+                                     for app, chat in (("session-cc", "claude-code"), ("session-cx", "codex"), ("codesync", "claude-code")) if chat in self.chats}
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
 
@@ -494,6 +497,8 @@ class Node:
                 self.store.update_turn(turn_id, status="running", stage="calling_ai", started_at=now, heartbeat_at=now,
                                        stage_label=f"{runtime.label} 处理中")
                 trace = turn["context"].get(TRACE_KEY)
+                # 渠道按 AI 搭配「应用」里的「别的设备的请求」；请求没指定模型就用那里的模型
+                channel = self.combos.session_channel("peer", selection["model"], runtime.id)
                 result = runtime.run(RunRequest(
                     prompt=self.build_prompt(session, turn, resumed=bool(resume), handoff=handoff),
                     system_prompt=self.build_system_prompt(config),
@@ -501,7 +506,8 @@ class Node:
                     idle_timeout=float(config["timeout_seconds"]),
                     resume=resume,
                     permission_mode=config["permission_mode"],
-                    model=selection["model"],
+                    model=(channel or {}).get("model") or selection["model"],
+                    channel=channel,
                     mcp_servers=self.mcp_servers(trace if isinstance(trace, dict) else self.new_trace()),
                     cancel=cancel,
                     progress=self._progress_reporter(turn_id, runtime.label),

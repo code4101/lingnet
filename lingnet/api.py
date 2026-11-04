@@ -553,7 +553,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             not run.done for chat in chats.values() for run in chat.runs.values()))
         return "空闲后执行更新命令（重启宿主、发布）"
 
-    code_sync = CodeSync(node.platform, lambda: node.display_name(), on_updated=code_updated)
+    code_sync = CodeSync(node.platform, lambda: node.display_name(), on_updated=code_updated,
+                         channel=lambda: node.combos.session_channel("codesync"))
 
     @router.get("/code-sync")
     def code_sync_status(refresh: bool = False):
@@ -965,9 +966,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "旁问目前只支持 Claude Code 会话")
         try:
             channel = node.combos.session_channel("session-cc")  # 跟会话 cc 同一渠道
-            settings = str(node.combos.claude_settings(channel)) if channel else ""
             return btw.ask(node.platform, session_id, payload.cwd, payload.question,
-                           model=channel["model"] if channel else "", settings=settings)
+                           model=(channel or {}).get("model", ""), settings=(channel or {}).get("settings", ""))
         except btw.BtwError as exc:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 

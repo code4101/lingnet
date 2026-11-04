@@ -63,6 +63,9 @@ class RunRequest:
     progress: Callable[[str], None] | None = None
     #: 执行中插话的通道；运行时支持时在本轮里接上（见 Steering）。
     steering: Steering | None = None
+    #: AI 搭配给的渠道（Combos.session_channel）：claude-code 用其中的 settings 文件，codex 接成 model_provider；
+    #: None 即照 harness 自己的配置跑。
+    channel: dict[str, Any] | None = None
 
 
 @dataclass
