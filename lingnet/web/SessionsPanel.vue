@@ -8,6 +8,7 @@ import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
 import TerminalView from './TerminalView.vue'
+import { useLongPress } from './longPress'
 
 /** 「会话」：本机 AI 会话分网页 / 终端 / 自动 / 历史四组，一个会话只在一组里，最终都归入历史。
  *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。
@@ -375,6 +376,8 @@ async function saveChatSetting<K extends keyof ChatSettings>(key: K, value: Chat
     ElMessage.error(errorMessage(error))
   }
 }
+/** 手机上长按会话行、分组标题、侧栏空白处，同右键 */
+const longPress = useLongPress()
 function onSideMenu(event: MouseEvent) {
   const target = event.target as Element
   if (target.closest('.row, .group.web .group-head, input')) return
@@ -536,7 +539,8 @@ onBeforeUnmount(() => {
   <div ref="root" class="sessions-panel" :class="{ narrow, 'with-btw': !!btw }">
     <aside v-if="!narrow" class="side">
       <!-- 每组一节：组标题固定，组内各自滚动；活组按内容撑开，历史占满剩下的高度 -->
-      <div class="list" @contextmenu="onSideMenu">
+      <div class="list" @contextmenu="onSideMenu" @contextmenu.capture="longPress.onContextmenu" @click.capture="longPress.onClickCapture"
+        @touchstart.passive="longPress.onTouchstart" @touchmove.passive="longPress.onTouchmove" @touchend="longPress.onTouchend" @touchcancel="longPress.onTouchend">
         <section v-for="g in groups" :key="g.key" class="group" :class="[isWeb(g.key) ? 'web' : g.key, { expanded: g.expanded }]">
           <!-- 右键网页组标题：新建、重命名、删除分组 -->
           <el-dropdown trigger="contextmenu" :trigger-keys="[]" class="row-menu" :disabled="!isWeb(g.key)" @command="(c: string) => headAction(c, g.key)">
@@ -684,6 +688,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 手机长按当右键：不弹系统的链接菜单、不选中文字 */
+@media (hover: none) { .list { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } .list input { -webkit-user-select: text; user-select: text; } }
 .sessions-panel { flex: 1; min-height: 0; display: flex; background: #fff; }
 .side { width: 230px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #e4e7ed; background: #fafbfc; min-height: 0; }
 .list { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 0 8px 8px; }
