@@ -385,7 +385,8 @@ class ClaudeRun(Run):
         transient_message = None
         try:
             # 渠道按 AI 搭配「应用」里的灵网会话 cc：会话里没选模型就用那里的模型
-            self._channel = await asyncio.to_thread(self.backend.node.combos.session_channel, "session-cc", self.model)
+            self._channel = await asyncio.to_thread(self.backend.node.combos.session_channel, "session-cc", self.model,
+                                                      "", self.resource)
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
                 await client.query(prompt)

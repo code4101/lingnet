@@ -200,7 +200,7 @@ class CodexRun(Run):
         executable = self.backend.executable() or "codex"
         node = self.backend.node
         # 渠道按 AI 搭配「应用」里的灵网会话 cx：会话里没选模型就用那里的模型
-        channel = await asyncio.to_thread(node.combos.session_channel, "session-cx", self.model)
+        channel = await asyncio.to_thread(node.combos.session_channel, "session-cx", self.model, "", self.resource)
         command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=channel["model"] if channel else self.model,
                                 channel=channel,
                                 extra_config={"model_reasoning_effort": self.effort} if self.effort else None,

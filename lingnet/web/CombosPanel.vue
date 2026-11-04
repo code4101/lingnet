@@ -44,10 +44,20 @@ async function dropAt(name: string, target: string, ids: string[]) {
   if (!from || from.name !== name || from.id === target || !ids.includes(target) || !ids.includes(from.id)) return
   const next = ids.filter(id => id !== from.id)
   next.splice(next.indexOf(target) + (ids.indexOf(from.id) < ids.indexOf(target) ? 1 : 0), 0, from.id)
+  if (name === 'providers' || name === 'channels') return reorderChannels(name, next)
   const rest = (view.value?.layout?.[name] ?? []).filter(id => !next.includes(id))
   const order = [...next, ...rest]
   if (view.value) view.value.layout = { ...view.value.layout, [name]: order }
   try { await api.setComboLayout(name, order) } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+
+/** 供应拖完：按新顺序排出全部供应 id，写回资源宿主再取回 */
+async function reorderChannels(name: string, next: string[]) {
+  const tree = resourceTree.value
+  const groups = name === 'providers' ? next.map(id => tree.find(p => p.id === id)!) : tree
+  const ids = groups.flatMap(p => name === 'channels' && p.items.some(r => next.includes(r.id)) ? next : p.items.map(r => r.id))
+  try { await api.reorderChannels(ids) } catch (error) { ElMessage.error(errorMessage(error)) }
+  await load()
 }
 
 // 本机没装的 harness 不显示
@@ -223,8 +233,9 @@ async function toggleFamily(f: string, on: boolean) {
     await load()
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
-const resourceTree = computed(() => ordered('providers', providers.value, ([id]) => id).map(([id, label]) => ({
-  id, label, items: ordered('channels', resources.value.filter(r => r.provider === id), r => r.id),
+// 供应的顺序以 CodeYun「AI 配置」页为准（接口已按它返回），拖动后写回那边
+const resourceTree = computed(() => providers.value.map(([id, label]) => ({
+  id, label, items: resources.value.filter(r => r.provider === id),
 })))
 
 // ---------- 改供应：经资源宿主（CodeYun）保存，再取回本机显示 ----------

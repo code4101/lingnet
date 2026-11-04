@@ -223,6 +223,8 @@ class ChatRunRequest(BaseModel):
     attachments: list[Attachment] = Field(default_factory=list, max_length=20)
     #: 工作目录，空为会话原来的目录或节点默认目录
     cwd: str = Field(default="", max_length=1000)
+    #: 显式选的供应（AI 搭配的资源 id），空为按搭配表自动选
+    resource: str = Field(default="", max_length=200)
 
 
 class ChatSteerRequest(BaseModel):
@@ -347,6 +349,12 @@ def peer_router(node: Node) -> APIRouter:
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
         return item
+
+    @router.post("/resources/order")
+    def reorder_resources(body: dict[str, Any] = Body(...)):
+        if not node.host.reorder_resources([str(x) for x in body.get("ids") or []]):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "本机不提供资源")
+        return {"ok": True}
 
     @router.put("/resources/{resource_id}")
     def save_resource(resource_id: str, body: dict[str, Any] = Body(...)):
@@ -768,6 +776,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         _call(combos.set_shown_families, list(body.get("families") or []))
         return {"ok": True}
 
+    @router.put("/combos/channel-order")
+    def reorder_channels(body: dict[str, Any] = Body(...)):
+        _call(combos.reorder_channels, [str(x) for x in body.get("ids") or []])
+        return {"ok": True}
+
     @router.put("/combos/layout/{name}")
     def set_combo_layout(name: str, body: dict[str, Any] = Body(...)):
         _call(combos.set_layout, name, list(body.get("order") or []))
@@ -1071,6 +1084,12 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def chat_runs(ai: str):
         return [run.summary() for run in backend(ai).runs.values() if run.busy]
 
+    @router.get("/chat/{ai}/channels")
+    async def chat_channels(ai: str):
+        """会话输入框可选的「供应 → 家族 → 模型」，取自 AI 搭配表。"""
+        backend(ai)
+        return await run_in_threadpool(node.combos.session_options, ai)
+
     @router.post("/chat/{ai}/runs")
     async def chat_start(ai: str, payload: ChatRunRequest):
         try:
@@ -1078,7 +1097,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
                 raise ChatError("消息不能为空")
             run = backend(ai).start_run(payload.prompt, payload.session_id, payload.permission_mode,
                                         [a.model_dump() for a in payload.attachments], payload.model, payload.effort,
-                                        payload.cwd)
+                                        payload.cwd, payload.resource)
         except ChatError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         return run.summary()

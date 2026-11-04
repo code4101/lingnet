@@ -59,6 +59,10 @@ class Host(ABC):
         api_key（明文，空串或缺省=不改）。返回保存后的条目（不含 Key）；None 表示本宿主不提供资源。"""
         return None
 
+    def reorder_resources(self, ids: list[str]) -> bool:
+        """按 ids 重排资源（宿主管理页也跟着变）；不提供资源时返回 False。"""
+        return False
+
     def delete_resource(self, resource_id: str) -> bool:
         """删除资源；不提供资源或不存在时返回 False。"""
         return False

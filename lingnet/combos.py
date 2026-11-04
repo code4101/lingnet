@@ -175,12 +175,12 @@ class Combos:
     def __init__(self, directory: Path, platform: Platform, *, resources: Callable[[], list[dict[str, Any]]],
                  secret: Callable[[str], dict[str, Any]], remote: bool = False, source_label: str = "",
                  save: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
-                 delete: Callable[[str], Any] | None = None):
+                 delete: Callable[[str], Any] | None = None, reorder: Callable[[list[str]], Any] | None = None):
         self.dir = Path(directory).resolve()
         self.path = self.dir / "combos.json"
         self.platform = platform
         self._resources, self._secret = resources, secret
-        self._save_resource, self._delete_resource = save, delete
+        self._save_resource, self._delete_resource, self._reorder = save, delete, reorder
         self.remote = remote  # 资源从别的设备（资源宿主）取
         self.source_label = source_label
         #: 应用自己的默认模型：应用 id → 取值函数（灵网节点登记会话 cc / cx 读本机配置）
@@ -380,7 +380,7 @@ class Combos:
                 "shown_families": shown, "all_families": sorted({family_of(m) for m in models} | families),
                 "served": served, "routes": data["routes"], "defaults": data["defaults"], "options": options, "tries": data["tries"],
                 "source": self.source_label, "cli": f"{sys.executable} -m lingnet --data-dir {self.dir}",
-                "layout": data.get("layout") or {}, "editable": bool(self._save_resource), "errors": [resource_error] if resource_error else []}
+                "layout": {k: v for k, v in (data.get("layout") or {}).items() if k in self.LAYOUTS}, "editable": bool(self._save_resource), "errors": [resource_error] if resource_error else []}
 
     # ---------- 搭配 ----------
 
@@ -557,10 +557,16 @@ class Combos:
         command, env, rid = self.launch(row["model"], row["harness"], row["resource"], args)
         return command, env, rid, row["model"]
 
-    LAYOUTS = ("rows", "harnesses", "providers", "channels", "families")
+    LAYOUTS = ("rows", "harnesses", "families")
+
+    def reorder_channels(self, ids: list[str]) -> None:
+        """供应的顺序以资源宿主为准（CodeYun「AI 配置」页左栏）：拖动后写回宿主，本机不另存。"""
+        if not self._reorder:
+            raise LingnetError("资源宿主不支持调整顺序")
+        self._reorder([i for i in ids if not i.startswith(ACCOUNT_PREFIX)])
 
     def set_layout(self, name: str, order: list[str]) -> None:
-        """页面上拖出来的行列顺序：rows 家族行、harnesses 列、providers 供应商、channels 供应、families 供应表的家族列。"""
+        """页面上拖出来的本机行列顺序：rows 家族行、harnesses 列、families 供应表的家族列。供应的顺序见 reorder_channels。"""
         if name not in self.LAYOUTS:
             raise LookupError(f"没有 {name} 这种排序")
         with self._lock:
@@ -703,7 +709,30 @@ class Combos:
         _, _, endpoints = _provider_of(secret)
         return resource, protocol, endpoints.get(protocol, ""), key
 
-    def session_channel(self, app_id: str, model: str = "", harness: str = "") -> dict[str, Any] | None:
+    def session_options(self, hid: str) -> list[dict[str, Any]]:
+        """会话输入框的选项：供应 → 家族 → 模型。只列搭配表里这个 harness 那格配了这个供应的模型，
+        顺序同供应表；harness 自带账号即使没配模型也列出（只能用「默认」，即账号自己配的模型）。"""
+        harness = next((h for h in self.harnesses() if h["id"] == hid), None)
+        if not harness:
+            return []
+        data = self._data()
+        resources = self.resources()[0]
+        tree: dict[str, dict[str, list[str]]] = {}
+        for model in sorted(self._usable_models(harness, data, resources)):
+            for rid in self._usable(data["routes"], model, harness, resources):
+                tree.setdefault(rid, {}).setdefault(family_of(model), []).append(model)
+        rows = []
+        for r in resources:
+            account = is_account(r["id"])
+            if r["id"] not in tree and not (account and r.get("harness") == hid):
+                continue
+            families = tree.get(r["id"], {})
+            rows.append({"resource": r["id"], "label": r["label"], "account": account,
+                         "families": [{"family": f, "models": families[f]} for f in sorted(families)]})
+        return rows
+
+    def session_channel(self, app_id: str, model: str = "", harness: str = "",
+                        resource: str = "") -> dict[str, Any] | None:
         """会话这类沿用日常配置目录的应用：只换渠道。model 是会话里选的（空即应用的模型）；
         选的就是应用的模型用应用的供应，否则用搭配表里这个模型那格排第一的。account 为真表示走 harness 自带登录。
         搭配表里根本没配到（取不到供应）时返回 None，由调用方照 harness 自己的配置跑。"""
@@ -712,6 +741,8 @@ class Combos:
         except Exception:  # noqa: BLE001 — 资源宿主连不上等，照 harness 自己的配置跑
             return None
         hid = harness or row["harness"]
+        if resource:  # 会话里显式选了供应：账号可以不指定模型（用账号自己配的默认模型）
+            return self._channel(hid, model, resource)
         if hid == row["harness"]:
             model = model or row["model"]
         if not model or (not row["resource"] and model == row["model"]):
@@ -723,6 +754,9 @@ class Combos:
                 _, _, rid = self.pick(model, hid)
             except LookupError:
                 return None
+        return self._channel(hid, model, rid)
+
+    def _channel(self, hid: str, model: str, rid: str) -> dict[str, Any]:
         if is_account(rid):
             channel = {"model": model, "resource": rid, "account": True}
         else:
@@ -833,7 +867,7 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
     if host.list_resources() is not None:
         return Combos(directory, platform, resources=host.list_resources,
                       secret=lambda rid: host.get_resource(rid) or {}, source_label=host.name,
-                      save=host.save_resource, delete=host.delete_resource)
+                      save=host.save_resource, delete=host.delete_resource, reorder=host.reorder_resources)
     from lingnet.peers import PeerClient
 
     cache: dict[str, Any] = {}
@@ -861,8 +895,12 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
         cache.clear()
         client()[0].delete_resource(rid)
 
+    def reorder(ids: list[str]) -> None:
+        cache.clear()
+        client()[0].reorder_resources(ids)
+
     combos = Combos(directory, platform, resources=resources, secret=lambda rid: client()[0].get_resource(rid),
-                    remote=True, save=save, delete=delete)
+                    remote=True, save=save, delete=delete, reorder=reorder)
     try:
         combos.source_label = client()[1]
     except LingnetError:

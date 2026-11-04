@@ -72,6 +72,8 @@ class Run(ABC):
         #: 本轮指定的模型与思考强度，空串表示用 AI 自己的默认设置。
         self.model = model
         self.effort = effort
+        #: 本轮显式选的供应（AI 搭配里的资源 id，含 account:<harness>）；空为按搭配表自动选
+        self.resource = ""
         #: 本轮的工作目录，由 start_run 定下（页面指定的，或会话原来的 / 节点默认的）。
         self.cwd = ""
         #: 用户点了停止（不再自动续跑目标）；auto_rounds：目标自动续跑到第几轮（用户发起的为 0）。
@@ -319,14 +321,15 @@ class ChatBackend(ABC):
 
     def start_run(self, prompt: str, session_id: str | None, permission_mode: str | None,
                   attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = "",
-                  cwd: str = "") -> Run:
+                  cwd: str = "", resource: str = "") -> Run:
         self._prune()
         permission_mode = permission_mode or self.default_mode
         if permission_mode not in self.permission_modes:
             raise ChatError(f"不支持的权限模式：{permission_mode}")
         if not self.executable():
             raise ChatError(f"本机未找到 {self.label}")
-        self.check_model(model, effort)
+        if not resource:  # 显式选了供应时，模型以那个供应在搭配表里的清单为准，不限于 AI 自带的模型列表
+            self.check_model(model, effort)
         workdir = self.run_cwd(session_id, cwd)
         if session_id:
             for old in self.runs.values():  # 上一轮已出结果、只在等收尾消息：直接结束，不让用户等
@@ -339,6 +342,7 @@ class ChatBackend(ABC):
         run = self.run_class(self, prompt, session_id, permission_mode, self.check_attachments(attachments or []),
                              model, effort)
         run.cwd = workdir
+        run.resource = resource
         self.runs[run.id] = run
         if session_id:
             self.claim(session_id)  # 恢复已有会话：立即移入网页组

@@ -98,6 +98,9 @@ class PeerClient:
         """resource_id 为空串表示新建。fields 里的 api_key 是明文，只经 HTTPS 发往资源宿主。"""
         return self.request("PUT", f"/resources/{urllib.parse.quote(resource_id or '_new', safe='')}", fields)
 
+    def reorder_resources(self, ids: list[str]) -> None:
+        self.request("POST", "/resources/order", {"ids": ids})
+
     def delete_resource(self, resource_id: str) -> None:
         self.request("DELETE", f"/resources/{urllib.parse.quote(resource_id, safe='')}")
 

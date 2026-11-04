@@ -391,6 +391,8 @@ export function createApi(binding: LingnetHostBinding) {
     deleteRoute: (model: string) => http.delete(`${ADMIN}/combos/routes/${encodeURIComponent(model)}`),
     setComboApp: (id: string, chosen: Record<string, string>) => http.put(`${ADMIN}/combos/apps/${id}`, chosen),
     setComboFamilies: (families: string[]) => http.put(`${ADMIN}/combos/families`, { families }),
+    /** 供应的顺序写回资源宿主（CodeYun「AI 配置」页同步变） */
+    reorderChannels: (ids: string[]) => http.put(`${ADMIN}/combos/channel-order`, { ids }, { timeout: 60_000 }),
     setComboLayout: (name: string, order: string[]) => http.put(`${ADMIN}/combos/layout/${name}`, { order }),
     /** 改供应（写回资源宿主）；id 为空即新建。新 Key 只放加密的 key_box。 */
     saveChannel: (id: string, fields: ChannelFields & { key_box?: KeyBox }) =>
