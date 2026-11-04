@@ -54,7 +54,8 @@ def settings(transcript: Path) -> dict[str, str]:
             found["cwd"] = record["cwd"]
         if record.get("perTurnEffort"):
             found["effort"] = record["perTurnEffort"]
-        if record.get("type") == "permission-mode" and record.get("permissionMode"):
+        # 终端里切换记成 permission-mode 记录；网页（SDK）发起的写在每条用户消息上
+        if record.get("permissionMode"):
             found["permission_mode"] = record["permissionMode"]
         model = (record.get("message") or {}).get("model") if record.get("type") == "assistant" else None
         if model and not model.startswith("<"):

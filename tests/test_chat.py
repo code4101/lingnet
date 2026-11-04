@@ -436,3 +436,56 @@ def test_suggestions_can_be_turned_off(client, lingnet, flaky):
     assert seen[-1]["type"] == "done"
     lingnet.node.save_config({"chat_suggestions": "x"})
     assert lingnet.node.config()["chat_suggestions"] is True
+
+
+def test_renew_starts_new_session_with_old_settings(client, lingnet, flaky, monkeypatch, tmp_path):
+    """「换新」：新会话读交接文件，照搬旧会话的模型、思考强度、权限模式、工作目录，顶替位置、分组和名字。"""
+    claude_dir = tmp_path / "claude"
+    monkeypatch.setattr(lingnet.node.terminals, "claude_dir", claude_dir)
+    work = tmp_path / "proj"
+    work.mkdir()
+    transcript = claude_dir / "projects" / "p" / "old1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("\n".join(json.dumps(r) for r in [
+        {"type": "permission-mode", "permissionMode": "default"},
+        {"type": "user", "cwd": str(work), "perTurnEffort": "high", "permissionMode": "plan", "message": {"content": "做调研"}},
+        {"type": "assistant", "cwd": str(work), "message": {"model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "调研到第三节"}]}},
+    ]), encoding="utf-8")
+    options = []
+
+    class Recording(FlakyClient):
+        def __init__(self, opts):
+            super().__init__(opts)
+            options.append(opts)
+
+    monkeypatch.setattr(chat_module, "ClaudeSDKClient", Recording)
+    sessions = lingnet.node.sessions
+    folder = sessions.add_folder("调研")["id"]
+    sessions.add_web("claude-code", "old1")
+    sessions.move("claude-code", "old1", folder)
+    sessions.rename("claude-code", "old1", "我的调研")
+    flaky.script = ["ok"]
+    result = client.post("/api/lingnet/admin/sessions/claude-code/old1/renew", headers=ADMIN).json()
+    assert result["session_id"] == "s1"
+    seen = list(events(client, result["run_id"]))
+    prompt, resume = flaky.seen[-1]
+    doc = claude_dir / "hooks" / "handoff" / "old1.md"
+    assert resume is None and str(doc) in prompt and "换新" in prompt and "调研到第三节" in doc.read_text(encoding="utf-8")
+    opts = options[-1]
+    assert (opts.model, opts.permission_mode, str(opts.cwd)) == ("claude-sonnet-5-5", "plan", str(work))
+    assert seen[-1]["type"] == "done"
+    store = sessions.store
+    assert store.session_names().get(("claude-code", "s1")) == "我的调研"
+    web = {w["session_id"]: w["folder"] for w in store.web_sessions()}
+    assert web == {"s1": folder}
+
+
+def test_run_uses_picked_resource(client, lingnet, flaky, monkeypatch):
+    # 输入框选的「供应 / 模型」原样交给 AI 搭配取渠道；显式选供应时模型不限于 AI 自带清单
+    calls = []
+    monkeypatch.setattr(lingnet.node.combos, "session_channel", lambda *args: calls.append(args) or None)
+    flaky.script = ["ok"]
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "干活", "permission_mode": "bypassPermissions",
+                                                          "model": "deepseek-v4-pro", "resource": "opencode-go"}).json()
+    list(events(client, run["run_id"]))
+    assert calls == [("session-cc", "deepseek-v4-pro", "", "opencode-go")]
