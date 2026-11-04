@@ -247,9 +247,13 @@ async function toggleFamily(f: string, on: boolean) {
   } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 // 供应的顺序以 CodeYun「AI 配置」页为准（接口已按它返回），拖动后写回那边
-const resourceTree = computed(() => providers.value.map(([id, label]) => ({
-  id, label, items: resources.value.filter(r => r.provider === id),
-})))
+// 同一供应商的几个渠道共用一份额度（如 hahamodel）时，额度只在供应商行显示一次
+const resourceTree = computed(() => providers.value.map(([id, label]) => {
+  const items = resources.value.filter(r => r.provider === id)
+  const first = items[0]?.balance
+  const shared = items.length > 1 && first && items.every(r => r.balance?.text === first.text && r.balance?.url === first.url) ? first : undefined
+  return { id, label, items, balance: shared }
+}))
 
 // ---------- 改供应：经资源宿主（CodeYun）保存，再取回本机显示 ----------
 const KINDS: Record<string, string> = { openai_compatible: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama' }
@@ -471,11 +475,18 @@ function shortLabel(label: string, provider: string) {
       </header>
       <div class="res" :style="{ gridTemplateColumns: `repeat(${resColumns}, max-content)` }">
         <template v-for="p in resourceTree" :key="p.id">
-          <div v-if="p.items.length > 1" class="res-provider drag" :class="{ over: overId === p.id }" :style="{ gridColumn: `span ${resColumns}` }"
+          <div v-if="p.items.length > 1" class="res-provider drag" :class="{ over: overId === p.id }" :style="{ gridColumn: `span ${p.balance ? 2 : resColumns}` }"
                draggable="true" @dragstart="dragStart($event, 'providers', p.id)" @dragover.prevent="dragOver('providers', p.id)"
                @drop="dropAt('providers', p.id, resourceTree.map(x => x.id))" @click="toggleProvider(p.id)">
             <span class="stick"><span class="caret-icon">{{ collapsed.has(p.id) ? '▸' : '▾' }}</span>{{ p.label }} <span class="muted">{{ p.items.length }}</span></span>
           </div>
+          <template v-if="p.items.length > 1 && p.balance">
+            <div class="res-provider res-bal" :class="{ low: p.balance.low }" :title="`${formatTime(p.balance.observed_at)} 采集`">
+              <a v-if="p.balance.url" :href="p.balance.url" target="_blank" rel="noopener noreferrer">{{ p.balance.text }}</a>
+              <template v-else>{{ p.balance.text }}</template>
+            </div>
+            <div class="res-provider" />
+          </template>
           <template v-if="p.items.length === 1 || !collapsed.has(p.id)">
             <!-- 只有一个供应：供应商就是这一行，拖它即排供应商 -->
             <template v-for="r in p.items" :key="r.id">
@@ -489,7 +500,8 @@ function shortLabel(label: string, provider: string) {
               </div>
               <div v-if="r.kind === 'account'" class="res-key" />
               <div v-else class="res-key muted" title="双击复制 Key" @dblclick="copyKey(r)">•••</div>
-              <div class="res-bal" :class="{ low: r.balance?.low }" :title="r.balance ? `${formatTime(r.balance.observed_at)} 采集` : ''">
+              <div v-if="p.balance" />
+              <div v-else class="res-bal" :class="{ low: r.balance?.low }" :title="r.balance ? `${formatTime(r.balance.observed_at)} 采集` : ''">
                 <a v-if="r.balance?.url" :href="r.balance.url" target="_blank" rel="noopener noreferrer">{{ r.balance.text }}</a>
                 <template v-else>{{ r.balance?.text }}</template>
               </div>
@@ -586,6 +598,7 @@ function shortLabel(label: string, provider: string) {
 .res-bal a { color: inherit; text-decoration: none; }
 .res-bal a:hover { color: #409eff; }
 .res-bal.low { color: #e6a23c; }
+.res-provider.res-bal, .res-provider:empty { cursor: default; }
 .res-fams { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0; }
 .fam-tag { white-space: nowrap; cursor: default; }
 .fam-tag.other { color: #909399; cursor: pointer; }
