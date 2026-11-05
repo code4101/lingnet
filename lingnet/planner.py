@@ -6,6 +6,10 @@
    "reasons": {id: "一句理由"}, "summary": "一两句总结"}
 - 应用：留下的按新顺序重排（只动仍在排队的）；并行的每组开一个新的网页会话去做，原消息移出队列。
 - 排程跑的几分钟里用户可能又改了队列：已经发出、删掉的不再动，新加的留在原位。
+- 两种用法：
+  - 手动排程（右键「AI 排程」）：排 PLAN_MIN 条以上时排一次，排完就结束，队列照常往下发。
+  - AI 调度（右键开关，按会话记住）：队列每变一次（发出一条、加了、删了、改了）就在后台重新排程，
+    通常趁当前这一轮还在跑时就排好；这一轮结束时排程还没出结果，下一条就等它（引导的照发）。
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ log = logging.getLogger(__name__)
 
 #: 至少排了这么多条才值得排程（页面右键菜单也按这个显示）
 PLAN_MIN = 5
+#: AI 调度：排着这么多条以上才排（只剩一条没得排）
+AUTO_MIN = 2
 #: 读会话记录尾部多少字节找模型、工作目录
 TAIL_BYTES = 512 << 10
 
@@ -104,6 +110,35 @@ class Planner:
         self.node = node
         self.plans: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
+        #: AI 调度：每个会话最近一次排程（结束时）的队列样子；队列和它不一样了就重排
+        self.planned: dict[tuple[str, str], frozenset] = {}
+
+    @staticmethod
+    def _shape(rows: list[dict[str, Any]]) -> frozenset:
+        return frozenset((row["id"], row["text"]) for row in rows if row["state"] == "pending" and not row["steer"])
+
+    def auto_gate(self, ai: str, session_id: str, rows: list[dict[str, Any]]) -> bool:
+        """发件箱每次检查会话时调：开了 AI 调度、队列变了就后台重新排程。返回 True 表示排程还没出结果，下一条先别发。"""
+        settings = self.node.store.outbox_autoplan(ai, session_id)
+        if settings is None or self.node.store.outbox_paused(ai, session_id):
+            return False
+        key = (ai, session_id)
+        if (self.plans.get(key) or {}).get("state") == "running":
+            return True
+        shape = self._shape(rows)
+        if len(shape) < AUTO_MIN or self.planned.get(key) == shape:
+            return False
+        try:
+            self.start(ai, session_id, settings.get("model", ""), settings.get("resource", ""), settings.get("effort", ""), minimum=AUTO_MIN)
+        except LingnetError:
+            self.planned[key] = shape
+            return False
+        return True
+
+    def set_auto(self, ai: str, session_id: str, on: bool, model: str = "", resource: str = "", effort: str = "") -> None:
+        self.node.store.set_outbox_autoplan(ai, session_id, on, {"model": model, "resource": resource, "effort": effort})
+        self.planned.pop((ai, session_id), None)
+        self.node.outbox.wake()
 
     def view(self, ai: str, session_id: str) -> dict[str, Any] | None:
         return self.plans.get((ai, session_id))
@@ -113,12 +148,13 @@ class Planner:
             if (self.plans.get((ai, session_id)) or {}).get("state") != "running":
                 self.plans.pop((ai, session_id), None)
 
-    def start(self, ai: str, session_id: str, model: str = "", resource: str = "", effort: str = "") -> dict[str, Any]:
+    def start(self, ai: str, session_id: str, model: str = "", resource: str = "", effort: str = "",
+              minimum: int = PLAN_MIN) -> dict[str, Any]:
         from lingnet.outbox import EDITABLE
         key = (ai, session_id)
         rows = [row for row in self.node.store.list_outbox(ai, session_id) if row["state"] in EDITABLE]
-        if len(rows) < PLAN_MIN:
-            raise LingnetError(f"排队不到 {PLAN_MIN} 条，不用排程")
+        if len(rows) < minimum:
+            raise LingnetError(f"排队不到 {minimum} 条，不用排程")
         with self._lock:
             if (self.plans.get(key) or {}).get("state") == "running":
                 raise LingnetError("已经在排程了")
@@ -149,10 +185,17 @@ class Planner:
                                             permission_mode="default", model=model, channel=channel))
             plan = parse_plan(result.text)
             applied = self._apply(key, plan, settings)
+            self._settled(key)
             self.plans[key] = {"state": "done", "finished_at": time.time(), "count": len(rows), **applied}
         except Exception as exc:  # noqa: BLE001 - 排程失败只影响这次排程，队列照旧
             log.exception("AI 排程失败")
+            self._settled(key)
             self.plans[key] = {"state": "failed", "finished_at": time.time(), "error": str(exc)[:300]}
+        self.node.outbox.wake()  # 排完立刻让发件箱接着发
+
+    def _settled(self, key: tuple[str, str]) -> None:
+        """记下排完时的队列（先于改状态记，免得 AI 调度在这空当又起一次）：只在它再变时重排；失败了也记，免得一直重试。"""
+        self.planned[key] = self._shape(self.node.store.list_outbox(*key))
 
     def _apply(self, key: tuple[str, str], plan: dict[str, Any], settings: dict[str, str]) -> dict[str, Any]:
         """照排程结果改队列：并行的每组开新会话、移出队列；留下的按新顺序排。只动仍在排队的。"""

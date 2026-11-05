@@ -571,6 +571,10 @@ const startPlan = () => outboxAction(async () => {
   queuePlan.value = await api.planOutbox(ai, sessionId.value!, { model: model.value, resource: resource.value, effort: effort.value })
 })
 const dismissPlan = () => outboxAction(() => api.dismissPlan(ai, sessionId.value!))
+const autoplan = ref(false)
+const setAutoplan = (on: boolean) => outboxAction(async () => {
+  autoplan.value = (await api.setAutoplan(ai, sessionId.value!, on, { model: model.value, resource: resource.value, effort: effort.value })).autoplan
+})
 /** 排队消息的悬停提示：原文，排过程的再附上为什么排在这 */
 const planTip = (item: OutboxItem) => {
   const reason = queuePlan.value?.reasons?.[item.id]
@@ -589,6 +593,7 @@ async function pullOutbox() {
     queueHolding.value = !!view.holding
     queueFailedTurn.value = !!view.failed_turn
     queuePlan.value = view.plan ?? null
+    autoplan.value = !!view.autoplan
     // 发件箱在后台开起了下一轮：接上它（从头读事件，第一条就是发的那条消息）
     if (!run.value && !starting.value) {
       const active = (await api.listRuns(ai)).find(r => r.session_id === id && !r.done)
@@ -965,7 +970,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '这一轮没正常跑完，队列已暂停' }}</span>
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
-          <QueuePlan :plan="queuePlan" :movable="queued.filter(queueDrag.movable).length" @start="startPlan" @dismiss="dismissPlan">
+          <QueuePlan :plan="queuePlan" :movable="queued.filter(queueDrag.movable).length" :auto="autoplan" @start="startPlan" @dismiss="dismissPlan" @auto="setAutoplan">
           <div class="queue-list">
             <div
               v-for="item in queued" :key="item.id" class="queued"

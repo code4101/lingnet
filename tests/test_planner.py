@@ -48,3 +48,38 @@ def test_apply_reorders_and_spawns_parallel(tmp_path):
     assert result["reasons"] == {ids["c"]: "被 a 依赖"} and result["summary"] == "c 先做，b 并行"
     # 计划里没提到的 d、e 保持原有相对顺序排在后面；已发出的 f 原地不动
     assert [r["text"] for r in store.list_outbox("claude-code", "s1")] == ["c", "a", "d", "e", "f"]
+
+
+def test_auto_gate_replans_when_queue_changes(tmp_path):
+    store = Store(tmp_path / "l.db")
+    outbox = Outbox(store, SimpleNamespace(list=lambda: []), {})
+    planner = Planner(SimpleNamespace(store=store, outbox=outbox))
+    started = []
+
+    def start(ai, sid, model="", resource="", effort="", minimum=5):
+        started.append((model, minimum))
+        planner.plans[(ai, sid)] = {"state": "running"}
+    planner.start = start
+    add = lambda t: store.add_outbox(ai="claude-code", session_id="s1", channel="chat", text=t, attachments=[], steer=False, options={}, pid=0)
+    rows = lambda: store.list_outbox("claude-code", "s1")
+    gate = lambda: planner.auto_gate("claude-code", "s1", rows())
+    add("a")
+    add("b")
+    assert gate() is False and not started  # 没开 AI 调度：照常发
+    planner.set_auto("claude-code", "s1", True, model="m1")
+    assert gate() is True and started == [("m1", 2)]  # 开了、排着两条：先排程，下一条等着
+    assert gate() is True and len(started) == 1  # 排程中：继续等，不重复起
+    planner._settled(("claude-code", "s1"))
+    planner.plans[("claude-code", "s1")] = {"state": "done"}
+    assert gate() is False and len(started) == 1  # 排完、队列没变：照规划发
+    add("c")
+    assert gate() is True and len(started) == 2  # 队列变了：重排
+    planner.plans[("claude-code", "s1")] = {"state": "done"}
+    store.pause_outbox("claude-code", "s1", True)
+    assert gate() is False  # 队列暂停：不排
+    store.pause_outbox("claude-code", "s1", False)
+    store.remove_outbox(rows()[0]["id"])
+    store.remove_outbox(rows()[0]["id"])
+    assert gate() is False and len(started) == 2  # 只剩一条：没得排
+    planner.set_auto("claude-code", "s1", False)
+    assert store.outbox_autoplan("claude-code", "s1") is None

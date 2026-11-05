@@ -242,14 +242,16 @@ async function pullOutbox() {
   const ticket = ++outboxSeq
   try {
     const view = await api.outbox('claude-code', session.id)
-    if (ticket === outboxSeq && session.id === current.value.id) { outbox.value = view.items; failedTurn.value = !!view.failed_turn; plan.value = view.plan ?? null }
+    if (ticket === outboxSeq && session.id === current.value.id) { outbox.value = view.items; failedTurn.value = !!view.failed_turn; plan.value = view.plan ?? null; autoplan.value = !!view.autoplan }
   } catch { /* 下次轮询再取 */ }
 }
-watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; plan.value = null; void pullOutbox() })
+watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; plan.value = null; autoplan.value = false; void pullOutbox() })
 /** AI 排程：右键排队列表发起；终端会话不传模型，后端按会话记录里正在用的模型 */
 const plan = ref<QueuePlanState | null>(null)
 const startPlan = () => outboxAction(async () => { plan.value = await api.planOutbox('claude-code', current.value.id) })
 const dismissPlan = () => outboxAction(() => api.dismissPlan('claude-code', current.value.id))
+const autoplan = ref(false)
+const setAutoplan = (on: boolean) => outboxAction(async () => { autoplan.value = (await api.setAutoplan('claude-code', current.value.id, on)).autoplan })
 const planTip = (item: OutboxItem) => {
   const reason = plan.value?.reasons?.[item.id]
   return reason ? `${item.text}\n\nAI 排程：${reason}` : item.text
@@ -487,7 +489,7 @@ onBeforeUnmount(() => {
 
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
-        <QueuePlan :plan="plan" :movable="outbox.filter(queueDrag.movable).length" @start="startPlan" @dismiss="dismissPlan">
+        <QueuePlan :plan="plan" :movable="outbox.filter(queueDrag.movable).length" :auto="autoplan" @start="startPlan" @dismiss="dismissPlan" @auto="setAutoplan">
         <div class="queue-rows">
         <div
           v-for="item in outbox" :key="item.id" class="queued"

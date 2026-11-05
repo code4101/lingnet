@@ -404,3 +404,17 @@ def test_reorder_changes_send_order_without_counting_as_edit(box):
         box.reorder("claude-code", "s1", [ids["一"], ids["三"]])  # 「三」已发出
     box.reorder("claude-code", "s1", [ids["二"], ids["一"]])
     assert [text for text, state in states(box, "claude-code", "s1") if state == "pending"] == ["二", "一"]
+
+
+def test_chat_queue_waits_for_ai_dispatch_gate(box):
+    """AI 调度：排程还没出结果时下一条等着，引导的照发；放开后按队列发。"""
+    held = {"on": True}
+    box.gate = lambda ai, sid, rows: held["on"]
+    box.add("claude-code", "s1", "chat", "一", [])
+    assert run(box.dispatch("claude-code", "s1")) is None
+    assert states(box, "claude-code", "s1") == [("一", "pending")]
+    box.add("claude-code", "s1", "chat", "引导", [], steer=True)
+    assert run(box.dispatch("claude-code", "s1")).prompt == "引导"
+    held["on"] = False
+    run(box.tick())
+    assert [r.prompt for r in box.chats["claude-code"].runs.values()] == ["引导"]  # 引导那轮还没完

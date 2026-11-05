@@ -165,7 +165,7 @@ export interface QueuePlan {
   state: 'running' | 'done' | 'failed'; count?: number; started_at?: number; finished_at?: number; error?: string
   summary?: string; reasons?: Record<string, string>; parallel?: { ids: string[]; run_id: string; task: string; texts: string[] }[]
 }
-export interface OutboxView { items: OutboxItem[]; paused: boolean; failed_turn?: boolean; holding?: boolean; plan?: QueuePlan | null }
+export interface OutboxView { items: OutboxItem[]; paused: boolean; failed_turn?: boolean; holding?: boolean; plan?: QueuePlan | null; autoplan?: boolean }
 /** 改动发件箱后立刻派发一次：开起了新的一轮本机对话就带回 run，页面直接接上。 */
 export interface OutboxResult { item?: OutboxItem; run: RunSummary | null }
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
@@ -446,6 +446,9 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments/${commentId}`)),
     planOutbox: (ai: string, id: string, settings: { model?: string; resource?: string; effort?: string } = {}) =>
       data(http.post<QueuePlan>(`${ADMIN}/outbox/${ai}/${id}/plan`, settings, { timeout: 30_000 })),
+    /** AI 调度开关：开着时队列每变一次就重新排程，下一条按最新规划发 */
+    setAutoplan: (ai: string, id: string, on: boolean, settings: { model?: string; resource?: string; effort?: string } = {}) =>
+      data(http.put<{ autoplan: boolean }>(`${ADMIN}/outbox/${ai}/${id}/autoplan`, { on, ...settings })),
     dismissPlan: (ai: string, id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/plan`)),
     reorderOutbox: (ai: string, id: string, ids: string[]) =>
       data(http.put<{ items: OutboxItem[] }>(`${ADMIN}/outbox/${ai}/${id}/order`, { ids }, { timeout: 30_000 })),

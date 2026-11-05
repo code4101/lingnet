@@ -176,6 +176,11 @@ class OutboxPlan(BaseModel):
     effort: str = ""
 
 
+class OutboxAutoPlan(OutboxPlan):
+    #: 开 / 关 AI 调度
+    on: bool
+
+
 class OutboxPause(BaseModel):
     paused: bool
 
@@ -1145,7 +1150,8 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         view = await run_in_threadpool(outbox.view, ai, session_id)
         comments = node.feedback.queued_comments([item["id"] for item in view["items"]])
         items = [{**item, "comments": comments.get(item["id"], [])} for item in view["items"]]
-        return {**view, "items": items, "plan": node.planner.view(ai, session_id)}
+        return {**view, "items": items, "plan": node.planner.view(ai, session_id),
+                "autoplan": node.store.outbox_autoplan(ai, session_id) is not None}
 
     @router.post("/outbox/{ai}/{session_id}/{item_id}/comments")
     def outbox_comment(ai: str, session_id: str, item_id: str, payload: QueuedComment):
@@ -1164,6 +1170,12 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     def outbox_plan(ai: str, session_id: str, payload: OutboxPlan):
         """AI 排程：另起一个同 harness、同模型的只读 AI 分析排队的消息，重排顺序、挑能并行的另开会话去做。"""
         return _call(node.planner.start, ai, session_id, payload.model, payload.resource, payload.effort)
+
+    @router.put("/outbox/{ai}/{session_id}/autoplan")
+    def outbox_autoplan(ai: str, session_id: str, payload: OutboxAutoPlan):
+        """AI 调度：开着时队列每变一次就重新排程，下一条按最新规划发。"""
+        node.planner.set_auto(ai, session_id, payload.on, payload.model, payload.resource, payload.effort)
+        return {"autoplan": payload.on}
 
     @router.delete("/outbox/{ai}/{session_id}/plan")
     def outbox_plan_dismiss(ai: str, session_id: str):

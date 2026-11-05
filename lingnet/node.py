@@ -120,6 +120,7 @@ class Node:
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
         self.outbox.after_tick = self._bind_queued_comments
+        self.outbox.gate = self.planner.auto_gate
 
     # ---------- 配置与身份 ----------
 
