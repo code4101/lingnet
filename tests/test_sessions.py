@@ -257,3 +257,20 @@ def test_renew_terminal_clears_then_sends_handoff(client, local, monkeypatch):
     assert str(doc) in sent[1][0][0] and sent[1][1] and "旧任务" in doc.read_text(encoding="utf-8")
     register(local.dir, ME, "term", status="busy")
     assert client.post(f"{S}/claude-code/term/renew", headers=ADMIN).status_code == 409
+
+
+def test_session_stopped_on_api_error_is_marked_failed(client, local):
+    """停下时最近一轮因 API 报错中断：会话栏标红点；「继续」正常跑完后消失，在跑时不标。"""
+    register(local.dir, 1, "auto-err", entrypoint="sdk-cli")
+    path = local.dir / "projects" / "p" / "auto-err.jsonl"
+    path.parent.mkdir(parents=True)
+    user = {"type": "user", "message": {"content": "做事"}}
+    error = {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [{"type": "text", "text": "API Error: 499"}]}}
+    path.write_text("".join(json.dumps(r) + "\n" for r in (user, error)))
+    assert client.get(S, headers=ADMIN).json()["auto"][0]["failed"] is True
+    register(local.dir, 1, "auto-err", entrypoint="sdk-cli", status="busy")
+    assert client.get(S, headers=ADMIN).json()["auto"][0]["failed"] is False
+    reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "好了"}]}}
+    path.write_text("".join(json.dumps(r) + "\n" for r in (user, error, {"type": "user", "message": {"content": "继续"}}, reply)))
+    register(local.dir, 1, "auto-err", entrypoint="sdk-cli")
+    assert client.get(S, headers=ADMIN).json()["auto"][0]["failed"] is False

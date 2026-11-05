@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from lingnet.errors import Conflict, LingnetError
 from lingnet.store import Store
-from lingnet.terminals import Terminals
+from lingnet.terminals import Terminals, api_error_stopped
 from lingnet.activity import Activity
 from lingnet.token_rate import TokenRates, running_subagents
 
@@ -155,6 +155,8 @@ class Sessions:
                 self.store.mark_session_read(item["ai"], item["id"], now, only_new=True)
                 read_at = now
             item["unseen"] = bool(said) and item["status"] in ("idle", "closed") and said[-1][1] > read_at
+            # failed：停下时最近一轮因 API 报错中断，会话栏标红点
+            item["failed"] = bool(path) and item["status"] in ("idle", "closed") and api_error_stopped(path)
             if path:
                 paths.add(path)
         self.activity.forget(paths)

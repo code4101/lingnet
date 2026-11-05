@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import html
 import hashlib
 import json
@@ -29,6 +30,37 @@ CHUNK = 1 << 20
 SCREEN_LINES = 80
 #: 判断最近一轮是否报错时只读记录末尾这么多字节
 TAIL_BYTES = 512 << 10
+
+
+def api_error_stopped(path: Path) -> bool:
+    """CC 会话记录的最近一轮是不是因 API 报错停下的：最后一条主线消息是 CC 合成的报错（isApiErrorMessage）。
+    之后有人（续流的「继续」或手动）再发一条并正常跑完，才算恢复。Codex 的记录没有这类消息，恒为 False。"""
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return False
+    return _api_error_tail(str(path), stat.st_size, stat.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=256)
+def _api_error_tail(path: str, size: int, _mtime: int) -> bool:
+    try:
+        with open(path, "rb") as file:
+            file.seek(max(0, size - TAIL_BYTES))
+            lines = file.read().splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"):
+            continue
+        if record.get("isSidechain") or record.get("isMeta"):
+            continue
+        return record["type"] == "assistant" and bool(record.get("isApiErrorMessage"))
+    return False
 #: 找接替会话时只读会话记录开头这么多（首条提问在里面）
 HEAD_BYTES = 64 << 10
 ESC = "\x1b"
@@ -248,27 +280,11 @@ class Terminals:
                      and marker in self.first_prompt(item["session_id"])), None)
 
     def turn_failed(self, session_id: str) -> bool:
-        """最近一轮是不是因 API 报错停下的：最后一条主线消息是 CC 合成的报错（isApiErrorMessage）。
-        之后有人（续流的「继续」或手动）再发一条并正常跑完，才算恢复。"""
+        """最近一轮是不是因 API 报错停下的（见 api_error_stopped）。"""
         try:
-            path = self.transcript(session_id)
-            size = path.stat().st_size
-            with path.open("rb") as file:
-                file.seek(max(0, size - TAIL_BYTES))
-                lines = file.read().splitlines()
-        except (LookupError, OSError):
+            return api_error_stopped(self.transcript(session_id))
+        except LookupError:
             return False
-        for line in reversed(lines):
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"):
-                continue
-            if record.get("isSidechain") or record.get("isMeta"):
-                continue
-            return record["type"] == "assistant" and bool(record.get("isApiErrorMessage"))
-        return False
 
     def _submit_once(self, request_id: str, payload: Any, operation: Callable[[], Any]) -> Any:
         if self.store is None:

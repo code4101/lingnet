@@ -190,6 +190,8 @@ export interface Session {
   unread?: number
   /** 停下后最后一次回复在你上次看过它之后才结束：会话栏标蓝点「待阅读」 */
   unseen?: boolean
+  /** 停下时最近一轮因 API 报错中断（等「继续」）：会话栏标红点 */
+  failed?: boolean
   /** 在工作的时段 [[开始毫秒, 结束毫秒], ...]（网页、终端、自动组；后端每分钟更新） */
   spans?: number[][]
   /** 终端、自动组的 CC 进程 */

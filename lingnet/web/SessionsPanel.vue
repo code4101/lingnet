@@ -613,7 +613,7 @@ onBeforeUnmount(() => {
                   <svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg>
                   <span v-else-if="s.status === 'waiting'" class="ask" />
                   <span v-else-if="s.unread" class="badge">{{ s.unread }}</span>
-                  <template v-else><span v-if="s.unseen" class="unseen" title="跑完了还没看" />{{ shortStamp(s.updated_at) }}</template>
+                  <template v-else><span v-if="s.failed" class="failed" title="最近一轮因 API 报错中断，等「继续」" /><span v-else-if="s.unseen" class="unseen" title="跑完了还没看" />{{ shortStamp(s.updated_at) }}</template>
                 </span>
                 <span v-if="g.axis && s.spans?.length" class="timeline">
                   <i v-for="(seg, n) in segments(s, g.axis)" :key="n" :style="seg" />
@@ -666,7 +666,7 @@ onBeforeUnmount(() => {
         <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" popper-class="sessions-picker" fit-input-width filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
           <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
             <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
-              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><span v-else-if="s.unread" class="badge">{{ s.unread }}</span><template v-else><span v-if="s.unseen" class="unseen" />{{ shortStamp(s.updated_at) }}</template></span></span>
+              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><span v-else-if="s.unread" class="badge">{{ s.unread }}</span><template v-else><span v-if="s.failed" class="failed" /><span v-else-if="s.unseen" class="unseen" />{{ shortStamp(s.updated_at) }}</template></span></span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -749,6 +749,7 @@ onBeforeUnmount(() => {
 .ai-device { --ai: #529b2e; }
 .unread { display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 3px; border-radius: 50%; background: #f56c6c; vertical-align: middle; }
 .unseen { flex: none; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: #409eff; }
+.failed { flex: none; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: #f56c6c; }
 .badge { min-width: 14px; padding: 0 4px; border-radius: 7px; background: #f56c6c; color: #fff; font-size: 10px; line-height: 14px; text-align: center; }
 .state.closed { opacity: .55; }
 .spin { width: 11px; height: 11px; animation: spin 4s linear infinite; }
