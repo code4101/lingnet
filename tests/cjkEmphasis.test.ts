@@ -13,3 +13,9 @@ test('leaves already-valid bold and code alone', () => {
   }
   assert.equal(fixCjkEmphasis('`**x：**y` 外面**本次：**本机'), '`**x：**y` 外面**本次**：本机')
 })
+
+test('pairs ** in order so a closing ** is never taken as an opener', () => {
+  const ok = '2. **evaluator 函数**：看任务有没有完成。**134 个指的就是这类函数。**'
+  assert.equal(fixCjkEmphasis(ok), ok)
+  assert.equal(fixCjkEmphasis('**a**：b **c。**d'), '**a**：b **c**。d')
+})

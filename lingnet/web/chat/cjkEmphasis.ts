@@ -4,11 +4,38 @@
  *  代码块、行内代码里不动；显示上只差标点不加粗。 */
 const CLOSERS = '：，。！？；、）」』】》”’)'
 const OPENERS = '（「『【《“‘('
-const TAIL = new RegExp(`\\*\\*([^*\\n]*?[^*\\s${CLOSERS}])([${CLOSERS}]+)\\*\\*(?=[^\\s*${CLOSERS}${OPENERS}])`, 'g')
-const HEAD = new RegExp(`(?<=[^\\s*${CLOSERS}${OPENERS}])\\*\\*([${OPENERS}]+)([^*\\s${OPENERS}][^*\\n]*?)\\*\\*`, 'g')
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/
+const isCloser = (c = '') => CLOSERS.includes(c)
+const isOpener = (c = '') => OPENERS.includes(c)
+/** 外侧紧挨的是文字（不是空白、星号、标点、行首行尾）时才需要挪 */
+const isText = (c = '') => !!c && !/[\s*]/.test(c) && !isCloser(c) && !isOpener(c)
+
+/** 一行里的 ** 按出现顺序两两配对（第 1、2 个一对，3、4 个一对……），只挪成对加粗内侧贴边的标点。
+ *  不能用一个正则从任意 ** 起匹配：那样会把上一段加粗的结尾当成开头，挪错标点。 */
+function fixLine(line: string): string {
+  const marks = [...line.matchAll(/\*\*/g)].map(m => m.index!)
+  if (marks.length < 2) return line
+  let out = '', pos = 0
+  for (let k = 0; k + 1 < marks.length; k += 2) {
+    const open = marks[k]!, close = marks[k + 1]!
+    let inner = line.slice(open + 2, close), before = '', after = ''
+    if (isText(line[close + 2])) {
+      let n = inner.length
+      while (n > 0 && isCloser(inner[n - 1])) n--
+      if (n > 0 && n < inner.length) { after = inner.slice(n); inner = inner.slice(0, n) }
+    }
+    if (isText(line[open - 1])) {
+      let n = 0
+      while (n < inner.length && isOpener(inner[n])) n++
+      if (n > 0 && n < inner.length) { before = inner.slice(0, n); inner = inner.slice(n) }
+    }
+    out += `${line.slice(pos, open)}${before}**${inner}**${after}`
+    pos = close + 2
+  }
+  return out + line.slice(pos)
+}
 
 export function fixCjkEmphasis(text: string): string {
   if (!text.includes('**')) return text
-  return text.split(CODE).map((part, i) => i % 2 ? part : part.replace(TAIL, '**$1**$2').replace(HEAD, '$1**$2**')).join('')
+  return text.split(CODE).map((part, i) => i % 2 ? part : part.split('\n').map(fixLine).join('\n')).join('')
 }
