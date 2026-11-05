@@ -148,35 +148,73 @@ def message_items(item: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+#: rollout-<时间>-<会话 id>[_<分段 id>].jsonl：thread/revert（撤回最后几轮）后 Codex 另起一个分段文件接着写，
+#: 开头 session_meta 的 history_base 指明「上一段读到第几个字节为止」，会话 id 不变
+_ROLLOUT = re.compile(r"rollout-(.+?)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                      r"(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl$")
+
+
+def rollout_thread(path: Path) -> str:
+    """记录文件属于哪个会话；不是 Codex 会话记录的文件名返回空串。"""
+    match = _ROLLOUT.fullmatch(path.name)
+    return match.group(2) if match else ""
+
+
+def _segment_order(path: Path) -> tuple[str, str]:
+    match = _ROLLOUT.fullmatch(path.name)
+    return (match.group(1) if match else "", path.name)
+
+
+def _rollout_lines(path: Path, end: int | None = None, depth: int = 0) -> list[str]:
+    """会话现在的完整记录：分段文件先接上它 history_base 指的上一段（截到那个字节），再接本段。"""
+    with path.open("rb") as handle:
+        data = handle.read(end) if end is not None else handle.read()
+    lines = data.decode("utf-8", "replace").splitlines()
+    try:
+        meta = json.loads(lines[0]) if lines else {}
+    except json.JSONDecodeError:
+        meta = {}
+    base = ((meta.get("payload") or {}).get("history_base") or {}) if meta.get("type") == "session_meta" else {}
+    offset = base.get("end_byte_offset")
+    if isinstance(offset, int) and depth < 20:
+        thread = base.get("thread_id") or rollout_thread(path)
+        earlier = [p for p in path.parent.parent.parent.parent.glob(f"**/rollout-*{thread}*.jsonl")
+                   if rollout_thread(p) == thread and _segment_order(p) < _segment_order(path)]
+        if earlier:
+            return _rollout_lines(max(earlier, key=_segment_order), offset, depth + 1) + lines[1:]
+    return lines
+
+
 def rollout_items(path: Path) -> list[dict[str, Any]]:
-    """一个会话记录文件（rollout-*.jsonl）的全部消息条目。"""
+    """一个会话的全部消息条目（path 是它最新的记录文件，撤回过的会顺着 history_base 接上前面的分段）。"""
     items: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            payload = record.get("payload") or {}
-            if record.get("type") != "event_msg" or payload.get("type") != "item_completed":
-                continue
-            item = payload.get("item") or {}
-            call = tool_call(item)
-            parts = [part for part in call if part] if call else message_items(item)
-            ts = iso_ms(record.get("timestamp"))
-            for index, part in enumerate(parts):
-                if ts:
-                    part["ts"] = ts
-                if not call and part["kind"] in ("user", "text") and (mid := message_id(item.get("id"), index)):
-                    part["mid"] = mid
-            items.extend(parts)
+    for line in _rollout_lines(path):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        payload = record.get("payload") or {}
+        if record.get("type") != "event_msg" or payload.get("type") != "item_completed":
+            continue
+        item = payload.get("item") or {}
+        call = tool_call(item)
+        parts = [part for part in call if part] if call else message_items(item)
+        ts = iso_ms(record.get("timestamp"))
+        for index, part in enumerate(parts):
+            if ts:
+                part["ts"] = ts
+            if not call and part["kind"] in ("user", "text") and (mid := message_id(item.get("id"), index)):
+                part["mid"] = mid
+        items.extend(parts)
     return merge_thinking(items)
 
 
 def find_rollout(session_id: str, home: Path | None = None) -> Path | None:
     if not re.fullmatch(r"[\w-]{1,80}", session_id or ""):
         return None
-    return next(iter(((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}.jsonl")), None)
+    found = [path for path in ((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}*.jsonl")
+             if rollout_thread(path) == session_id]
+    return max(found, key=_segment_order) if found else None
 
 
 def thread_provider(session_id: str | None, home: Path | None = None) -> str:
@@ -534,9 +572,12 @@ class CodexChat(ChatBackend):
         follow.auto_rounds = run.auto_rounds + 1
 
     def _files(self) -> dict[str, Path]:
-        """会话 id → 记录文件；文件名形如 rollout-<时间>-<id>.jsonl。"""
-        files = sorted((CODEX_HOME / "sessions").glob("**/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-        return {path.stem[-36:]: path for path in files}
+        """会话 id → 它最新的记录文件；文件名形如 rollout-<时间>-<id>[_<分段 id>].jsonl，撤回过的取最后一段。"""
+        latest: dict[str, Path] = {}
+        for path in (CODEX_HOME / "sessions").glob("**/rollout-*.jsonl"):
+            if (thread := rollout_thread(path)) and (thread not in latest or _segment_order(path) > _segment_order(latest[thread])):
+                latest[thread] = path
+        return dict(sorted(latest.items(), key=lambda item: item[1].stat().st_mtime, reverse=True))
 
     def _names(self) -> dict[str, str]:
         names: dict[str, str] = {}
@@ -658,7 +699,11 @@ class CodexChat(ChatBackend):
 
 
 def _created_ms(path: Path) -> int:
-    """会话创建时间（毫秒）：文件名 rollout-2026-11-03T12-00-00-<id>.jsonl 里的本地时间，解析不了为 0。"""
+    """会话创建时间（毫秒）：文件名 rollout-2026-11-03T12-00-00-<id>.jsonl 里的本地时间，解析不了为 0。
+    撤回过的会话按第一段算。"""
+    if (thread := rollout_thread(path)) and not path.stem.endswith(thread):
+        segments = [p for p in path.parent.parent.parent.parent.glob(f"**/rollout-*{thread}*.jsonl") if rollout_thread(p) == thread]
+        path = min(segments, key=_segment_order, default=path)
     try:
         return int(datetime.strptime(path.stem[8:27], "%Y-%m-%dT%H-%M-%S").timestamp() * 1000)
     except ValueError:

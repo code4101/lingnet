@@ -272,3 +272,27 @@ def test_goal_shows_and_continues(client, lingnet, fake_codex, tmp_path, monkeyp
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "/goal clear", "session_id": "th-1"}).json()
     list(stream(client, run["run_id"]))
     assert chat.goal("th-1") is None
+
+
+def test_reverted_session_reads_segments(tmp_path, monkeypatch):
+    """thread/revert 后 Codex 另起分段文件 <id>_<分段>.jsonl，history_base 指上一段截到第几个字节：
+    会话列表不多出一个会话，历史是上一段截断处之前 + 新一段。"""
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path)
+    sid, seg = "01a1a66d-0ab2-7691-9ee8-a8266cd614ad", "01a1aa5a-382f-7a51-af2f-24a59817ef9b"
+    day = tmp_path / "sessions" / "2026" / "11" / "05"
+    day.mkdir(parents=True)
+
+    def said(text, role="AgentMessage"):
+        return json.dumps({"type": "event_msg", "timestamp": "2026-11-05T01:00:00Z", "payload": {"type": "item_completed", "item": {
+            "type": role, "content": [{"type": "text", "text": text}]}}}, ensure_ascii=False) + "\n"
+    head = json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": "/w"}}) + "\n" + said("一", "UserMessage") + said("好")
+    base = day / f"rollout-2026-11-05T09-00-00-{sid}.jsonl"
+    base.write_text(head + said("测试", "UserMessage") + said("收到"), encoding="utf-8")
+    meta = {"type": "session_meta", "payload": {"id": sid, "cwd": "/w", "history_base": {
+        "thread_id": sid, "end_byte_offset": len(head.encode())}}}
+    (day / f"rollout-2026-11-05T14-16-41-{sid}_{seg}.jsonl").write_text(json.dumps(meta) + "\n" + said("二", "UserMessage"), encoding="utf-8")
+    assert codex_module.rollout_thread(base) == sid
+    newest = codex_module.find_rollout(sid, tmp_path)
+    assert newest.name.endswith(f"_{seg}.jsonl")
+    assert [i["text"] for i in codex_module.rollout_items(newest)] == ["一", "好", "二"]
+    assert codex_module._created_ms(newest) == codex_module._created_ms(base)
