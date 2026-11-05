@@ -47,7 +47,7 @@ function pick(resource: string, model: string) {
 <template>
   <el-popover v-model:visible="open" trigger="click" placement="top-end" :width="'auto'" :disabled="disabled" popper-class="channel-picker-pop">
     <template #reference>
-      <button class="channel" :disabled="disabled" title="供应 / 模型（选项来自「AI 搭配」）">{{ text }} <span class="caret">⌄</span></button>
+      <button class="channel" :disabled="disabled" :title="`${text}（供应 / 模型，选项来自「AI 搭配」）`"><span class="name">{{ text }}</span><span class="caret">⌄</span></button>
     </template>
     <div class="picker">
       <input v-if="total > 12" v-model="query" class="search" placeholder="搜索供应或模型" @keydown.esc="open = false" />
@@ -69,7 +69,8 @@ function pick(resource: string, model: string) {
 </template>
 
 <style scoped>
-.channel { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; border: 0; background: transparent; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
+.channel { display: flex; align-items: baseline; gap: 4px; max-width: 260px; white-space: nowrap; padding: 0 4px; border: 0; background: transparent; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
+.channel .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .channel:hover:not(:disabled) { color: #303133; }
 .channel:disabled { color: #c0c4cc; cursor: default; }
 .caret { color: #a8abb2; font-size: 12px; }

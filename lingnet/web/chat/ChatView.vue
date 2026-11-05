@@ -1056,7 +1056,10 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender__prefix) { row-gap: 4px; height: auto !important; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
 .composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.model-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.model-picks { display: flex; flex: 0 1 auto; min-width: 150px; align-items: center; gap: 2px; margin-left: auto; }
+/* 放不下时先截短供应/模型名（悬停看全称），截到 150px 还不够才整组换行；发送键贴底，不在两行中间悬着 */
+.model-picks > .channel { flex: 0 1 auto; min-width: 0; }
+.composer :deep(.elx-x-sender__updown-action-list) { align-items: flex-end; }
 /* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
 .composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
 .composer :deep(.el-select__wrapper:hover), .composer :deep(.el-select__wrapper.is-focused) { background: #f2f3f5; box-shadow: none; }
