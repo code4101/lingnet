@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { errorMessage, useApi, type FeedbackInput, type FeedbackRecord } from '../api'
+import { errorMessage, type FeedbackInput, type FeedbackRecord } from '../api'
 import { useFeedback } from './feedback'
-import TagInput from './TagInput.vue'
+import FeedbackEditor from './FeedbackEditor.vue'
 
 /** 消息下的评论：一条消息可以写多条，每条一段话、带一个分类标签（默认「评论」，可写任意文字）。
  *  按钮新写一条；下面逐行列出已有的，点正文就地修改，悬停出现 ✕ 删除。⌘/Ctrl+Enter 保存，改成空即删除。
@@ -17,36 +17,32 @@ async function toggleStar() {
   try { await feedback.toggleStar(props.mid) } catch (error) { ElMessage.error(errorMessage(error)) }
 }
 
-const api = useApi()
 const DEFAULT_TAG = '评论'
 /** 正在编辑哪条：'new' 是新写一条，其余是反馈 id，空是没在编辑 */
 const editing = ref('')
-const saving = ref(false), draft = ref(''), tag = ref(DEFAULT_TAG)
+const saving = ref(false)
+const draft = ref<FeedbackInput>({ rating: '', categories: [], comment: '', expected: '', remark: '', tag: DEFAULT_TAG })
 const labels = computed(() => new Map(feedback.categories.value.map(c => [c.key, c.label])))
 /** 一条反馈收起时的一行字：评论正文；没有正文的旧记录显示当时的类别和说明。 */
 const lineOf = (r: FeedbackRecord) => r.remark || [...r.categories.map(k => labels.value.get(k) ?? k), r.comment].filter(Boolean).join(' · ')
 
 function open(r?: FeedbackRecord) {
   editing.value = r?.id ?? 'new'
-  draft.value = r?.remark ?? ''
-  tag.value = r?.tag || DEFAULT_TAG
+  // 旧记录的赞踩、类别、说明原样带着，只改标签和正文
+  draft.value = { rating: r?.rating ?? '', categories: [...(r?.categories ?? [])], comment: r?.comment ?? '',
+    expected: r?.expected ?? '', remark: r?.remark ?? '', tag: r?.tag || DEFAULT_TAG }
 }
 function toggleNew() { if (editing.value === 'new') editing.value = ''; else open() }
 async function save() {
   const r = list.value.find(item => item.id === editing.value)
-  if (!r && !draft.value.trim()) { editing.value = ''; return }
-  const input: FeedbackInput = { rating: r?.rating ?? '', categories: [...(r?.categories ?? [])], comment: r?.comment ?? '',
-    expected: r?.expected ?? '', remark: draft.value, tag: tag.value.trim() || DEFAULT_TAG }
+  if (!r && !draft.value.remark.trim()) { editing.value = ''; return }
+  const input: FeedbackInput = { ...draft.value, tag: draft.value.tag?.trim() || DEFAULT_TAG }
   saving.value = true
   try { await feedback.save(props.mid, input, r?.id) } catch (error) { ElMessage.error(errorMessage(error)); return } finally { saving.value = false }
   editing.value = ''
 }
 async function remove(r: FeedbackRecord) {
   try { await feedback.remove(props.mid, r.id) } catch (error) { ElMessage.error(errorMessage(error)) }
-}
-function onKey(event: KeyboardEvent) {
-  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void save() }
-  else if (event.key === 'Escape') editing.value = ''
 }
 </script>
 
@@ -69,17 +65,7 @@ function onKey(event: KeyboardEvent) {
         <button class="del" title="删除这条评论" @click="remove(r)">✕</button>
       </div>
     </template>
-    <div v-if="editing" class="remark">
-      <TagInput v-model="tag" @esc="editing = ''" />
-      <el-input
-        v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" placeholder="评论（⌘/Ctrl+Enter 保存）"
-        maxlength="10000" @keydown="onKey"
-      />
-      <div class="remark-ops">
-        <el-button size="small" text @click="editing = ''">收起</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="save">保存</el-button>
-      </div>
-    </div>
+    <FeedbackEditor v-if="editing" v-model="draft" class="editor" remark :saving="saving" @save="save" @close="editing = ''" />
   </div>
 </template>
 
@@ -93,8 +79,7 @@ function onKey(event: KeyboardEvent) {
 .icon.on { color: #409eff; }
 .icon.star.on { color: #e6a23c; }
 .icon.star.on svg { fill: currentColor; }
-.remark { display: flex; flex-direction: column; gap: 6px; width: 560px; max-width: 100%; }
-.remark-ops { display: flex; justify-content: flex-end; }
+.editor { width: 560px; max-width: 100%; }
 .tag { margin-right: 6px; color: #a8abb2; font-size: 11px; }
 .tag::after { content: '·'; margin-left: 6px; }
 .line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }

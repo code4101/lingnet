@@ -169,6 +169,12 @@ class QueuedComment(BaseModel):
     tag: str = ""
 
 
+class QueuedCommentEdit(BaseModel):
+    """改排队评论：正文改成空即删除"""
+    remark: str = Field(default="", max_length=20_000)
+    tag: str = ""
+
+
 class OutboxPlan(BaseModel):
     #: 网页会话页面上当前所选的模型、供应、思考强度；终端会话不传，照会话记录里的模型
     model: str = ""
@@ -1160,6 +1166,11 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "这条已经不在队列里了")
         return _call(node.feedback.queue_comment, item_id, ai, session_id, row["text"], payload.remark, payload.tag)
+
+    @router.put("/outbox/{ai}/{session_id}/{item_id}/comments/{comment_id}")
+    def outbox_comment_update(ai: str, session_id: str, item_id: str, comment_id: str, payload: QueuedCommentEdit):
+        _call(node.feedback.update_queued, comment_id, payload.remark, payload.tag)
+        return {"ok": True}
 
     @router.delete("/outbox/{ai}/{session_id}/{item_id}/comments/{comment_id}")
     def outbox_comment_delete(ai: str, session_id: str, item_id: str, comment_id: str):

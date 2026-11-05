@@ -440,8 +440,10 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`, change, { timeout: 30_000 })),
     resendOutbox: (ai: string, id: string, itemId: string) =>
       data(http.post<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/resend`, undefined, { timeout: 30_000 })),
-    commentQueued: (ai: string, id: string, itemId: string, remark: string) =>
-      data(http.post<QueuedComment>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments`, { remark })),
+    commentQueued: (ai: string, id: string, itemId: string, remark: string, tag: string) =>
+      data(http.post<QueuedComment>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments`, { remark, tag })),
+    updateQueuedComment: (ai: string, id: string, itemId: string, commentId: string, remark: string, tag: string) =>
+      data(http.put<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments/${commentId}`, { remark, tag })),
     deleteQueuedComment: (ai: string, id: string, itemId: string, commentId: string) =>
       data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments/${commentId}`)),
     planOutbox: (ai: string, id: string, settings: { model?: string; resource?: string; effort?: string } = {}) =>

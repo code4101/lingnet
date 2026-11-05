@@ -290,6 +290,18 @@ class Feedback:
             db.execute(f"INSERT INTO queued_comments ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
         return row
 
+    def update_queued(self, comment_id: str, remark: str, tag: str = "") -> None:
+        """改一条排队评论（正文、标签）；正文改成空即删除，同消息下的评论。"""
+        remark = remark.strip()
+        if not remark:
+            self.delete_queued(comment_id)
+            return
+        if len(remark) > TEXT_LIMIT:
+            raise LingnetError(f"评论最多 {TEXT_LIMIT} 字")
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE queued_comments SET remark = ?, tag = ? WHERE id = ?",
+                       (remark, ",".join(split_tags(tag))[:TAG_LIMIT], comment_id))
+
     def queued_comments(self, outbox_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         """发件箱各条上挂着的评论，先写的在前。"""
         if not outbox_ids:

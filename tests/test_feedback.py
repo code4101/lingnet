@@ -341,3 +341,16 @@ def test_queued_comment_binds_after_message_is_sent(tmp_path):
     assert fb.queued_comments(["o1"]) == {}
     [saved] = fb.list_for("claude-code", "s2", "m-new")
     assert (saved["message_id"], saved["remark"]) == ("m-new", "这条是我随手提的，优先级低")
+
+
+def test_queued_comment_edit_keeps_tag_and_empty_deletes(tmp_path):
+    """排队评论和消息下的评论一样带标签、能改；改成空即删除。"""
+    from lingnet.feedback import Feedback
+    fb = Feedback(tmp_path / "f.db", resolver=lambda ai, sid: ([], "/w"))
+    c = fb.queue_comment("o1", "claude-code", "s1", "原文", "先记一笔", "待办")
+    assert fb.queued_comments(["o1"])["o1"][0]["tag"] == "待办"
+    fb.update_queued(c["id"], "改过的", "版式,待办")
+    got = fb.queued_comments(["o1"])["o1"][0]
+    assert (got["remark"], got["tag"]) == ("改过的", "版式,待办")
+    fb.update_queued(c["id"], "  ")
+    assert fb.queued_comments(["o1"]) == {}
