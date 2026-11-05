@@ -176,12 +176,16 @@ class Combos:
     def __init__(self, directory: Path, platform: Platform, *, resources: Callable[[], list[dict[str, Any]]],
                  secret: Callable[[str], dict[str, Any]], remote: bool = False, source_label: str = "",
                  save: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
-                 delete: Callable[[str], Any] | None = None, reorder: Callable[[list[str]], Any] | None = None):
+                 delete: Callable[[str], Any] | None = None, reorder: Callable[[list[str]], Any] | None = None,
+                 host_apps: Callable[[], list[dict[str, Any]] | None] | None = None,
+                 save_host_app: Callable[[str, dict[str, str]], Any] | None = None):
         self.dir = Path(directory).resolve()
         self.path = self.dir / "combos.json"
         self.platform = platform
         self._resources, self._secret = resources, secret
         self._save_resource, self._delete_resource, self._reorder = save, delete, reorder
+        #: 宿主自己的业务（如 CodeYun 的笔记分类、AI 提交）：设置存在宿主，这里只看和改
+        self._host_apps, self._save_host_app = host_apps, save_host_app
         self.remote = remote  # 资源从别的设备（资源宿主）取
         self.source_label = source_label
         #: 应用自己的默认模型：应用 id → 取值函数（灵网节点登记会话 cc / cx 读本机配置）
@@ -270,6 +274,7 @@ class Combos:
                          "kind": item.get("kind") or "openai_compatible",
                          # 宿主停用的供应（如须用户同意才可用）：照常显示，但不取 Key、不同步模型
                          "disabled": bool(item.get("disabled")),
+                         "disabled_reason": str(item.get("disabled_reason") or ""),
                          # 资源宿主定时采的余额（每天至少一次），没有就不显示：{text, observed_at(秒), url?, low?}
                          "balance": item.get("balance") or None})
         return self._place_accounts(rows, self._account_rows(rows)), error
@@ -307,7 +312,7 @@ class Combos:
 
     # ---------- 改供应：写到资源宿主（CodeYun），再取回 ----------
 
-    CHANNEL_FIELDS = ("label", "base_url", "kind", "models", "default_model", "api_key")
+    CHANNEL_FIELDS = ("label", "base_url", "kind", "models", "default_model", "api_key", "disabled", "sibling")
 
     def save_channel(self, rid: str, fields: dict[str, Any]) -> dict[str, Any]:
         if not self._save_resource:
@@ -315,8 +320,13 @@ class Combos:
         clean = {k: v for k, v in fields.items() if k in self.CHANNEL_FIELDS}
         if not clean.get("api_key"):
             clean.pop("api_key", None)
-        if not rid and not (clean.get("base_url") and clean.get("label")):
+        if not rid and clean.get("sibling"):
+            if not clean.get("api_key"):
+                raise LingnetError("新 Key 要填 Key")
+        elif not rid and not (clean.get("base_url") and clean.get("label")):
             raise LingnetError("新供应要填名称和地址")
+        else:
+            clean.pop("sibling", None)
         item = self._save_resource(rid, clean)
         if item is None:
             raise LingnetError("资源宿主不支持修改供应")
@@ -526,16 +536,20 @@ class Combos:
             if not harness:
                 rows.append(row | {"family": "", "model": "", "resource": "", "error": f"本机没有 {hid}"})
                 continue
-            families = sorted({family_of(m) for m in self._usable_models(harness, data, resources)})
+            usable = self._usable_models(harness, data, resources)
+            families = sorted({family_of(m) for m in usable})
             own = self.app_defaults.get(app["id"], lambda: "")() if hid == row["harness"] else ""
             default_model = own or data["defaults"].get(hid, "")
-            family = chosen.get("family") or (family_of(default_model) if default_model else (families[0] if families else ""))
+            family = (family_of(chosen["model"]) if chosen.get("model") else chosen.get("family")) \
+                or (family_of(default_model) if default_model else (families[0] if families else ""))
             models = self._family_models(family, harness, data, resources)
             if own and family_of(own) == family and own not in models:
                 models.insert(0, own)
             elif own in models:
                 models.insert(0, models.pop(models.index(own)))
             model = chosen.get("model") or (models[0] if models else "")
+            # 页面上家族不单列：模型下拉列全部能用的模型（按家族分组），选了模型家族随之定
+            row["options"]["models"] = sorted({*usable, *([own] if own else [])})
             cell = self._usable(data["routes"], model, harness, resources) if model else []
             resource = chosen.get("resource") if chosen.get("resource") in cell else (cell[0] if cell else "")
             row["default_model"] = own
@@ -543,7 +557,62 @@ class Combos:
             row |= {"family": family, "model": model, "resource": resource,
                     "error": "" if resource else f"{family or '没选家族'}{(' · ' + model) if model else ''} 在 {harness['label']} 下没配供应"}
             rows.append(row)
+        return rows + self._host_app_rows(data, harnesses, resources)
+
+    def host_apps(self) -> list[dict[str, Any]]:
+        try:
+            return (self._host_apps() if self._host_apps else None) or []
+        except Exception:  # noqa: BLE001 — 宿主业务取不到时只少这几行
+            return []
+
+    def _host_app_rows(self, data: dict[str, Any], harnesses: dict[str, dict[str, Any]],
+                       resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """宿主业务：现值以宿主为准；API 的模型、供应可选项按搭配表 API 那列（加上现值）。
+        harness 不是 API 时用本机 harness 自己的配置（local），不再选模型和供应。"""
+        rows = []
+        for app in self.host_apps():
+            hid, model, resource = app.get("harness") or API, app.get("model") or "", app.get("resource") or ""
+            row = {"id": app["id"], "label": app.get("label") or app["id"], "group": app.get("group") or "",
+                   "note": app.get("note") or "", "host": True, "harness": hid, "family": family_of(model) if model else "",
+                   "model": model, "resource": resource, "local": hid != API, "error": "",
+                   "chosen": {"harness": hid, "model": model, "resource": resource} if app.get("custom") else {},
+                   "options": {"harness": [h for h in app.get("harnesses") or [hid] if h in harnesses]}}
+            if hid == API:
+                api = harnesses[API]
+                models = sorted({*self._usable_models(api, data, resources), *([model] if model else [])})
+                cell = self._usable(data["routes"], model, api, resources) if model else []
+                row["options"] |= {"models": models, "model": models,
+                                   "resource": list(dict.fromkeys([*cell, *([resource] if resource else [])]))}
+                if not resource:
+                    row["error"] = f"{model or '没选模型'} 在 API 下没配供应"
+            rows.append(row)
         return rows
+
+    def _set_host_app(self, app: dict[str, Any], chosen: dict[str, str]) -> None:
+        """补全再交宿主：选 API 没给模型取 API 列默认模型（或第一个能用的），没给供应取那格排第一的。"""
+        if not self._save_host_app:
+            raise LingnetError("宿主不支持改业务设置")
+        if not chosen:
+            return self._save_host_app(app["id"], {})
+        hid = chosen.get("harness") or app.get("harness") or API
+        if hid not in (app.get("harnesses") or [hid]):
+            raise LingnetError(f"{app.get('label')} 不能用 {hid}")
+        if hid != API:
+            return self._save_host_app(app["id"], {"harness": hid, "model": chosen.get("model") or "", "resource": ""})
+        data, resources = self._data(), self.resources()[0]
+        api = next(h for h in self.harnesses() if h["id"] == API)
+        usable = self._usable_models(api, data, resources)
+        model = chosen.get("model") or (app.get("model") if app.get("harness") == API else "") \
+            or (data["defaults"].get(API) if data["defaults"].get(API) in usable else "") or (sorted(usable)[0] if usable else "")
+        if not model:
+            raise LingnetError("搭配表 API 那列还没配模型")
+        cell = self._usable(data["routes"], model, api, resources)
+        resource = chosen.get("resource") or ""
+        if resource not in cell:
+            resource = cell[0] if cell else resource
+        if not resource:
+            raise LingnetError(f"{model} 在 API 下没配供应")
+        self._save_host_app(app["id"], {"harness": API, "model": model, "resource": resource})
 
     def _usable_models(self, harness: dict[str, Any], data: dict[str, Any], resources: list[dict[str, Any]]) -> list[str]:
         names = {m for r in resources for m in r["models"]} | {m for m in data["routes"] if not m.startswith(FAMILY_PREFIX)}
@@ -552,7 +621,10 @@ class Combos:
     def set_app(self, app_id: str, chosen: dict[str, str]) -> None:
         """改一个应用的设置。改上一级时，下面几级若不再适用由调用方清空（页面按 harness → 家族 → 模型 → 供应 逐级清）。"""
         if not any(a["id"] == app_id for a in APPS):
-            raise LookupError(f"没有应用 {app_id}")
+            host_app = next((a for a in self.host_apps() if a["id"] == app_id), None)
+            if not host_app:
+                raise LookupError(f"没有应用 {app_id}")
+            return self._set_host_app(host_app, chosen)
         with self._lock:
             data = self._data()
             clean = {k: str(chosen.get(k) or "") for k in ("harness", "family", "model", "resource") if chosen.get(k)}
@@ -932,7 +1004,8 @@ def for_node(directory: Path, platform: Platform, host: Any, config_store: Any) 
     if host.list_resources() is not None:
         return Combos(directory, platform, resources=host.list_resources,
                       secret=lambda rid: host.get_resource(rid) or {}, source_label=host.name,
-                      save=host.save_resource, delete=host.delete_resource, reorder=host.reorder_resources)
+                      save=host.save_resource, delete=host.delete_resource, reorder=host.reorder_resources,
+                      host_apps=host.list_apps, save_host_app=host.save_app)
     from lingnet.peers import PeerClient
 
     cache: dict[str, Any] = {}

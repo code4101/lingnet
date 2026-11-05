@@ -322,3 +322,23 @@ def test_combo_session_with_account_picked_falls_back_to_api_channel(client, lin
     assert not any(e["type"] == "error" for e in events)
     args = fake_codex.read_text(encoding="utf-8").splitlines()[0]
     assert "https://example.invalid/v1" in args
+
+
+def test_goal_continue_yields_to_queued_message(lingnet, tmp_path, monkeypatch):
+    """目标进行中、灵网队列里排着用户的消息：自动续跑让路，先发用户的；队列暂停时照常续。"""
+    import asyncio
+    from types import SimpleNamespace
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path / "codex-home")
+    monkeypatch.setattr(codex_module, "GOAL_CONTINUE_DELAY", 0)
+    make_goal(tmp_path / "codex-home", "th-q")
+    chat = lingnet.chats["codex"]
+    started = []
+    monkeypatch.setattr(chat, "start_run", lambda prompt, *a, **k: started.append(prompt) or SimpleNamespace(auto_rounds=0))
+    store = lingnet.node.store
+    store.add_outbox(ai="codex", session_id="th-q", channel="chat", text="用户排的", attachments=[], steer=False, options={}, pid=0)
+    prev = SimpleNamespace(session_id="th-q", permission_mode="danger-full-access", model="", effort="", cwd="", auto_rounds=0)
+    asyncio.run(chat._continue_goal(prev))
+    assert started == []
+    store.pause_outbox("codex", "th-q", True)
+    asyncio.run(chat._continue_goal(prev))
+    assert len(started) == 1 and started[0].startswith(codex_module.GOAL_CONTINUE_HEAD)

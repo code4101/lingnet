@@ -570,6 +570,11 @@ class CodexChat(ChatBackend):
         # 等的这会儿用户可能发了新消息（占住了会话）、暂停或清除了目标：这次就不续了
         if not goal or goal["status"] != "active" or session_id in self.active_runs():
             return
+        store = getattr(self.node, "store", None)
+        if store is not None and not store.outbox_paused("codex", session_id) and any(
+                row["state"] == "pending" for row in store.list_outbox("codex", session_id)):
+            # 灵网队列里有用户排的消息：先发用户的（发件箱开下一轮），那一轮跑完目标还在进行再接着续，不抢在前面
+            return
         prompt = GOAL_CONTINUE.format(objective=goal["objective"], tokens_used=goal["tokens_used"],
                                       token_budget=goal["token_budget"] or "none")
         try:

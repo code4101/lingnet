@@ -221,3 +221,40 @@ def test_api_channel_skips_accounts(combos):
     combos.set_route("@Claude", {"claude-code": ["account:claude-code"]})
     assert combos.api_channel("session-cc", "claude-opus-5-5") is None
     assert combos.api_channel("session-cc", "没配过的模型") is None
+
+
+def test_host_apps_listed_and_completed(tmp_path, monkeypatch):
+    monkeypatch.setattr("lingnet.combos.account_logged_in", lambda hid: True)
+    secrets = {r["id"]: {**r, "api_key": "k"} for r in RESOURCES}
+    saved = {}
+    host_apps = [
+        {"id": "note-taxonomy", "label": "笔记分类", "group": "星图笔记", "harnesses": ["api", "codex"],
+         "harness": "codex", "model": "", "resource": "", "custom": False},
+        {"id": "precheck", "label": "问卷预检", "group": "考勤", "harnesses": ["claude-code"],
+         "harness": "claude-code", "model": "", "resource": "", "custom": False},
+    ]
+    combos = Combos(tmp_path, Installed(), resources=lambda: RESOURCES, secret=secrets.__getitem__,
+                    host_apps=lambda: host_apps, save_host_app=lambda i, c: saved.__setitem__(i, c))
+    rows = {a["id"]: a for a in combos.apps()}
+    assert rows["note-taxonomy"]["local"] and rows["note-taxonomy"]["group"] == "星图笔记"
+    assert rows["precheck"]["options"]["harness"] == ["claude-code"]
+    combos.set_route("deepseek-v4-flash", {"api": ["deepseek"]})
+    # 只换到 API：模型取 API 列能用的，供应取那格排第一的
+    combos.set_app("note-taxonomy", {"harness": "api"})
+    assert saved["note-taxonomy"] == {"harness": "api", "model": "deepseek-v4-flash", "resource": "deepseek"}
+    combos.set_app("note-taxonomy", {})
+    assert saved["note-taxonomy"] == {}
+    with pytest.raises(LingnetError, match="不能用"):
+        combos.set_app("precheck", {"harness": "api"})
+
+
+def test_sibling_key_and_disable_pass_through(tmp_path):
+    calls = []
+    combos = Combos(tmp_path, Installed(), resources=lambda: RESOURCES, secret=lambda r: {},
+                    save=lambda rid, f: calls.append((rid, f)) or {"id": rid or "new"})
+    combos.save_channel("", {"sibling": "custom-hahamodel-claude", "label": "gpt", "api_key": "sk", "models": ["gpt-5"]})
+    combos.save_channel("deepseek", {"disabled": True, "sibling": "x"})
+    assert calls[0] == ("", {"sibling": "custom-hahamodel-claude", "label": "gpt", "api_key": "sk", "models": ["gpt-5"]})
+    assert calls[1] == ("deepseek", {"disabled": True})
+    with pytest.raises(LingnetError, match="要填 Key"):
+        combos.save_channel("", {"sibling": "deepseek", "label": "b"})

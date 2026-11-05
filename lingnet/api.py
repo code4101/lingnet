@@ -835,6 +835,16 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             combos.sync_models(item.get("id") or "")
         return item
 
+    @router.post("/combos/channels/{rid}/sync-models")
+    async def sync_channel_models(rid: str):
+        """问这个供应自己的模型列表接口，有变化就写回资源宿主。"""
+        rows = await run_in_threadpool(combos.sync_models, rid)
+        if not rows:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "这个供应在本机连不到或已停用，取不了模型列表")
+        if rows[0].get("error"):
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, rows[0]["error"])
+        return rows[0]
+
     @router.delete("/combos/channels/{rid}")
     def delete_channel(rid: str):
         _call(combos.delete_channel, rid)

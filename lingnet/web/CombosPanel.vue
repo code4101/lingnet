@@ -257,14 +257,52 @@ const resourceTree = computed(() => providers.value.map(([id, label]) => {
 
 // ---------- 改供应：经资源宿主（CodeYun）保存，再取回本机显示 ----------
 const KINDS: Record<string, string> = { openai_compatible: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama' }
-const editing = ref<{ id: string; label: string; base_url: string; kind: string; models: string; default_model: string; key: string }>()
+const editing = ref<{ id: string; label: string; base_url: string; kind: string; models: string; default_model: string; key: string
+  disabled: boolean; sibling: string }>()
 const saving = ref(false)
 /** 编辑框里的表单，只在 editing 有值时渲染 */
 const form = computed(() => editing.value!)
 function editChannel(r?: ComboResource) {
   editing.value = r
-    ? { id: r.id, label: r.label, base_url: r.base_url, kind: r.kind, models: r.models.join('\n'), default_model: r.default_model, key: '' }
-    : { id: '', label: '', base_url: '', kind: 'openai_compatible', models: '', default_model: '', key: '' }
+    ? { id: r.id, label: r.label, base_url: r.base_url, kind: r.kind, models: r.models.join('\n'), default_model: r.default_model, key: '',
+        disabled: !!r.disabled, sibling: '' }
+    : { id: '', label: '', base_url: '', kind: 'openai_compatible', models: '', default_model: '', key: '', disabled: false, sibling: '' }
+}
+/** 给同一服务商再加一把 Key（如 hahamodel 按模型分组的几把）：名字是 Key 的名字，模型是它能调的 */
+function addSiblingKey() {
+  const e = editing.value
+  if (!e?.id) return
+  editing.value = { id: '', label: '', base_url: e.base_url, kind: e.kind, models: '', default_model: '', key: '', disabled: false, sibling: e.id }
+}
+const siblingReason = computed(() => resources.value.find(r => r.id === editing.value?.id)?.disabled_reason ?? '')
+const siblingOf = computed(() => resources.value.find(r => r.id === editing.value?.sibling))
+/** 停用即时生效；启用可能产生费用，要用户本人确认 */
+async function toggleDisabled(on: boolean) {
+  const e = editing.value
+  if (!e?.id) return
+  if (!on) {
+    try {
+      await ElMessageBox.confirm('启用后各设备会开始取用它，可能产生费用。确认是你本人同意启用？', `启用 ${e.label}`, { confirmButtonText: '启用' })
+    } catch { return }
+  }
+  try {
+    await api.saveChannel(e.id, { disabled: on })
+    e.disabled = on
+    await load()
+  } catch (error) { ElMessage.error(errorMessage(error)) }
+}
+const syncing = ref(false)
+async function syncModels() {
+  const e = editing.value
+  if (!e?.id) return
+  syncing.value = true
+  try {
+    const row = await api.syncChannelModels(e.id)
+    await load()
+    const fresh = resources.value.find(r => r.id === e.id)
+    if (fresh && editing.value === e) e.models = fresh.models.join('\n')
+    ElMessage.success(row.saved ? `模型清单已更新：${row.before} → ${row.after} 个` : `没有变化，共 ${row.after ?? row.before} 个`)
+  } catch (error) { ElMessage.error(errorMessage(error)) } finally { syncing.value = false }
 }
 async function saveChannel() {
   const e = editing.value
@@ -272,9 +310,9 @@ async function saveChannel() {
   saving.value = true
   try {
     const key_box = e.key ? await sealKey(await api.openKeywire(await publicKey()), e.key) : undefined
-    await api.saveChannel(e.id, {
-      label: e.label.trim(), base_url: e.base_url.trim(), kind: e.kind, default_model: e.default_model.trim(),
-      models: [...new Set(e.models.split(/[\s,，]+/).filter(Boolean))], key_box,
+    const models = [...new Set(e.models.split(/[\s,，]+/).filter(Boolean))]
+    await api.saveChannel(e.id, e.sibling ? { sibling: e.sibling, label: e.label.trim(), models, key_box } : {
+      label: e.label.trim(), base_url: e.base_url.trim(), kind: e.kind, default_model: e.default_model.trim(), models, key_box,
     })
     editing.value = undefined
     ElMessage.success('已保存到资源宿主')
@@ -313,8 +351,8 @@ function familiesOf(models: string[]) {
   const rank = (f: string) => f === OTHER ? 1e9 : familyOrder.value.indexOf(f)
   return [...by.entries()].sort(([a], [b]) => rank(a) - rank(b)).map(([family, items]) => ({ family, items }))
 }
-// ---------- 应用：本机各个用 AI 的地方，逐级 harness → 家族 → 模型 → 供应，没改的级取默认 ----------
-const APP_LEVELS = ['harness', 'family', 'model', 'resource'] as const
+// ---------- 应用：本机各个用 AI 的地方，逐级 harness → 模型 → 供应，没改的级取默认；家族不单列，模型下拉按家族分组 ----------
+const APP_LEVELS = ['harness', 'model', 'resource'] as const
 type AppLevel = typeof APP_LEVELS[number]
 const harnessLabel = (id: string) => harnesses.value.find(h => h.id === id)?.label ?? id
 function appText(level: AppLevel, value: string) {
@@ -322,6 +360,16 @@ function appText(level: AppLevel, value: string) {
   if (level === 'resource') return resources.value.find(r => r.id === value)?.label ?? value
   return value
 }
+/** 灵网自己的应用在前，宿主业务按宿主给的分组 */
+const appGroups = computed(() => {
+  const groups = new Map<string, ComboApp[]>()
+  for (const a of view.value?.apps ?? []) {
+    const g = a.host ? a.group || (view.value?.source ?? '宿主') : '灵网'
+    groups.set(g, [...groups.get(g) ?? [], a])
+  }
+  return [...groups.entries()].map(([group, items]) => ({ group, items }))
+})
+const appOptions = (a: ComboApp, l: AppLevel) => (l === 'model' ? a.options.models ?? a.options.model : a.options[l]) ?? []
 /** 改某一级：它下面的级清空，重新取默认 */
 async function setApp(app: ComboApp, level: AppLevel, value: string) {
   const chosen: Record<string, string> = {}
@@ -344,30 +392,37 @@ function shortLabel(label: string, provider: string) {
     <p v-for="e in view?.errors ?? []" :key="e" class="error">{{ e }}</p>
 
     <section class="card">
-      <header>
-        <h3>应用</h3>
-        <span class="muted">本机用 AI 的地方；灰字是默认，改过的是黑字</span>
-      </header>
+      <!-- 一行一个用 AI 的地方；淡色是默认，深色是改过的（说明在页面「?」里） -->
       <div class="apps">
-        <div class="res-head first">应用</div>
+        <h3 class="apps-title">应用</h3>
         <div class="res-head">Harness</div>
-        <div class="res-head">模型家族</div>
         <div class="res-head">模型</div>
         <div class="res-head">供应</div>
-        <template v-for="a in view?.apps ?? []" :key="a.id">
-          <div class="app-name">{{ a.label }}<span v-if="a.error" class="bad"> {{ a.error }}</span></div>
+        <template v-for="g in appGroups" :key="g.group">
+          <div v-if="appGroups.length > 1" class="app-group">{{ g.group }}</div>
+          <template v-for="a in g.items" :key="a.id">
+          <div class="app-name" :title="a.note">{{ a.label }}</div>
           <div v-for="l in APP_LEVELS" :key="l" class="app-cell">
-            <el-dropdown v-if="(a.options[l]?.length ?? 0) > 1 || a.chosen[l]" trigger="click" max-height="360px" @command="(v: string) => setApp(a, l, v)">
-              <span class="pick" :class="{ chosen: a.chosen[l] }">{{ a[l] ? appText(l, a[l]) : '—' }} ▾</span>
+            <span v-if="a.local && l !== 'harness'" class="pick fixed">{{ l === 'model' ? (a.model || '本机默认') : '本机配置' }}</span>
+            <el-dropdown v-else-if="(appOptions(a, l).length > 1) || a.chosen[l]" trigger="click" max-height="360px" @command="(v: string) => setApp(a, l, v)">
+              <span class="pick" :class="{ chosen: a.chosen[l] }">{{ a[l] ? appText(l, a[l]) : '—' }}<span class="caret">▾</span></span>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item v-if="a.chosen[l]" command="" class="muted">恢复默认</el-dropdown-item>
-                  <el-dropdown-item v-for="o in a.options[l]" :key="o" :command="o" :class="{ picked: o === a[l] }">{{ appText(l, o) }}</el-dropdown-item>
+                  <template v-if="l === 'model'">
+                    <template v-for="(g, i) in groupByFamily(appOptions(a, l), a.harness)" :key="g.family">
+                      <div class="menu-family" :class="{ divided: i > 0 || a.chosen[l] }">{{ g.family }}</div>
+                      <el-dropdown-item v-for="o in g.items" :key="o" :command="o" :class="{ picked: o === a[l] }">{{ o }}</el-dropdown-item>
+                    </template>
+                  </template>
+                  <el-dropdown-item v-for="o in appOptions(a, l)" v-else :key="o" :command="o" :class="{ picked: o === a[l] }">{{ appText(l, o) }}</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <span v-else class="muted">{{ a[l] ? appText(l, a[l]) : '—' }}</span>
+            <span v-else class="pick fixed">{{ a[l] ? appText(l, a[l]) : '—' }}</span>
           </div>
+          <div v-if="a.error" class="app-error bad">{{ a.error }}</div>
+          </template>
         </template>
       </div>
     </section>
@@ -496,7 +551,8 @@ function shortLabel(label: string, provider: string) {
                    @dragover.prevent="p.items.length === 1 ? dragOver('providers', p.id) : dragOver('channels', r.id)"
                    @drop="p.items.length === 1 ? dropAt('providers', p.id, resourceTree.map(x => x.id)) : dropAt('channels', r.id, p.items.map(x => x.id))">
                 <span v-if="r.kind === 'account'" :title="`本机登录的官方账号，没有 Key；给 ${r.patterns?.join('、')}`">{{ shortLabel(r.label, p.label) }}</span>
-                <span v-else class="link" @click="editChannel(r)">{{ p.items.length === 1 ? p.label : shortLabel(r.label, p.label) }}</span>
+                <span v-else class="link" :class="{ disabled: r.disabled }" :title="r.disabled ? `已停用${r.disabled_reason ? '：' + r.disabled_reason : ''}` : ''"
+                      @click="editChannel(r)">{{ p.items.length === 1 ? p.label : shortLabel(r.label, p.label) }}<span v-if="r.disabled" class="off-tag">停用</span></span>
               </div>
               <div v-if="r.kind === 'account'" class="res-key" />
               <div v-else class="res-key muted" title="双击复制 Key" @dblclick="copyKey(r)">•••</div>
@@ -536,22 +592,36 @@ function shortLabel(label: string, provider: string) {
           </div>
     </el-popover>
 
-    <el-dialog :model-value="!!editing" :title="editing?.id ? editing.label : '新供应'" width="min(520px, 92vw)" @close="editing = undefined">
+    <el-dialog :model-value="!!editing" :title="editing?.id ? editing.label : editing?.sibling ? `${siblingOf?.provider_label ?? ''} 新 Key` : '新供应'"
+               width="min(520px, 92vw)" @close="editing = undefined">
       <el-form v-if="editing" label-width="72px" size="small" class="ch-form">
-        <el-form-item label="名称"><el-input v-model="form.label" /></el-form-item>
-        <el-form-item label="地址"><el-input v-model="form.base_url" placeholder="https://…/v1" /></el-form-item>
-        <el-form-item label="协议">
-          <el-select v-model="form.kind"><el-option v-for="(t, k) in KINDS" :key="k" :label="t" :value="k" /></el-select>
-        </el-form-item>
+        <el-form-item :label="form.sibling ? 'Key 名' : '名称'"><el-input v-model="form.label" :placeholder="form.sibling ? '如 claude、gpt' : ''" /></el-form-item>
+        <template v-if="!form.sibling">
+          <el-form-item label="地址"><el-input v-model="form.base_url" placeholder="https://…/v1" /></el-form-item>
+          <el-form-item label="协议">
+            <el-select v-model="form.kind"><el-option v-for="(t, k) in KINDS" :key="k" :label="t" :value="k" /></el-select>
+          </el-form-item>
+        </template>
         <el-form-item label="Key">
           <el-input v-model="form.key" type="password" show-password autocomplete="new-password"
                     :placeholder="form.id ? '不填即不改' : 'sk-…'" />
         </el-form-item>
-        <el-form-item label="模型"><el-input v-model="form.models" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" placeholder="一行一个" /></el-form-item>
-        <el-form-item label="默认模型"><el-input v-model="form.default_model" /></el-form-item>
+        <el-form-item>
+          <template #label>
+            <span class="model-label">模型<button v-if="form.id && !form.disabled" class="link-btn" :disabled="syncing" title="问这个供应的模型列表接口，取全量写回"
+                                                  @click.prevent="syncModels">{{ syncing ? '取中…' : '从接口取' }}</button></span>
+          </template>
+          <el-input v-model="form.models" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" placeholder="一行一个；留空保存后自动从接口取" />
+        </el-form-item>
+        <el-form-item v-if="!form.sibling" label="默认模型"><el-input v-model="form.default_model" /></el-form-item>
+        <el-form-item v-if="form.id" label="启用">
+          <el-switch :model-value="!form.disabled" @change="(on: string | number | boolean) => toggleDisabled(!on)" />
+          <span v-if="form.disabled && siblingReason" class="muted switch-note">{{ siblingReason }}</span>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button v-if="editing?.id" text type="danger" class="ch-del" @click="deleteChannel">删除</el-button>
+        <el-button v-if="editing?.id && !editing.disabled" text class="ch-del" @click="addSiblingKey">加一把 Key</el-button>
         <el-button @click="editing = undefined">取消</el-button>
         <el-button type="primary" :loading="saving" :disabled="!view?.editable" @click="saveChannel">保存</el-button>
       </template>
@@ -568,12 +638,19 @@ function shortLabel(label: string, provider: string) {
 /* 跨整行的供应商行、添加按钮：内容钉在左边 */
 .stick, .add-row > .add-btn, .add-row > :deep(.add-btn), .res-add > .add-btn { position: sticky; left: 0; }
 .stick { display: inline-block; }
-.apps { display: grid; grid-template-columns: repeat(5, max-content); column-gap: 24px; font-size: 13px; overflow-x: auto; }
-.app-name, .app-cell { padding: 5px 0; border-bottom: 1px solid #f2f3f5; white-space: nowrap; }
+.apps { display: grid; grid-template-columns: repeat(4, max-content); column-gap: 28px; align-items: end; font-size: 13px; overflow-x: auto; }
+.apps-title { margin: 0; padding: 0 0 4px; border-bottom: 1px solid #ebeef5; font-size: 15px; position: sticky; left: 0; background: #fff; }
+.apps > .res-head { color: #909399; font-weight: normal; font-size: 12px; }
+.app-name, .app-cell { display: flex; align-items: center; min-height: 20px; padding: 6px 0; border-bottom: 1px solid #f2f3f5; white-space: nowrap; }
 .app-name { position: sticky; left: 0; z-index: 1; background: #fff; }
+.app-group { grid-column: 1 / -1; padding: 10px 0 2px; color: #909399; font-size: 12px; position: sticky; left: 0; }
+.app-error { grid-column: 2 / -1; padding: 0 0 6px; }
+/* 淡色是默认，深色是手改过的；能改的悬停变蓝 */
 .pick { cursor: pointer; color: #909399; font-size: 13px; }
 .pick.chosen { color: #303133; }
 .pick:hover { color: #409eff; }
+.caret { margin-left: 3px; font-size: 10px; color: #c0c4cc; }
+.pick.fixed { cursor: default; color: #909399; }
 .fam-list { display: flex; flex-direction: column; max-height: 360px; overflow-y: auto; }
 .fam-list :deep(.el-checkbox) { margin-right: 0; height: 24px; }
 .fam-list :deep(.el-checkbox__label) { font-weight: normal; font-size: 13px; }
@@ -589,6 +666,12 @@ function shortLabel(label: string, provider: string) {
 .col.drag.over, .res-head.drag.over { box-shadow: inset 2px 0 0 #409eff; }
 .link { cursor: pointer; }
 .link:hover { color: #409eff; }
+.link.disabled { color: #c0c4cc; }
+.off-tag { margin-left: 6px; padding: 0 4px; border: 1px solid #e4e7ed; border-radius: 3px; color: #909399; font-size: 11px; font-weight: normal; }
+.model-label { display: inline-flex; align-items: baseline; gap: 4px; }
+.link-btn { border: 0; background: none; padding: 0; color: #409eff; font: inherit; font-size: 12px; cursor: pointer; }
+.link-btn:disabled { color: #c0c4cc; cursor: default; }
+.switch-note { margin-left: 10px; }
 .res-key { cursor: copy; user-select: none; }
 .res-add { padding-top: 8px; }
 .ch-form :deep(.el-select) { width: 160px; }

@@ -59,8 +59,20 @@ class Host(ABC):
 
     def save_resource(self, resource_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
         """新建（resource_id 为空串）或修改一条资源。fields 只含要改的键：label、base_url、kind、models、default_model、
-        api_key（明文，空串或缺省=不改）。返回保存后的条目（不含 Key）；None 表示本宿主不提供资源。"""
+        api_key（明文，空串或缺省=不改）、disabled（停用/启用，启用即用户本人同意）。
+        新建时带 sibling（已有资源 id）表示给同一服务商再加一把 Key：label 是这把 Key 的名字，models 是它的模型清单。
+        返回保存后的条目（不含 Key）；None 表示本宿主不提供资源。"""
         return None
+
+    def list_apps(self) -> list[dict[str, Any]] | None:
+        """宿主自己用 AI 的地方（业务），在灵网「应用」里统一看和改；None 表示没有。每项：
+        id、label、group（分组名）、note（用途，一句话）、harnesses（可选的 harness：api / codex / claude-code）、
+        harness、model（空串=跟 harness 本机默认）、resource（api 时是资源 id）、custom（是否改过默认）。"""
+        return None
+
+    def save_app(self, app_id: str, chosen: dict[str, str]) -> None:
+        """改宿主业务用的 AI：chosen 含 harness、model、resource（已补全）；空 dict 即恢复默认。"""
+        raise NotImplementedError
 
     def reorder_resources(self, ids: list[str]) -> bool:
         """按 ids 重排资源（宿主管理页也跟着变）；不提供资源时返回 False。"""

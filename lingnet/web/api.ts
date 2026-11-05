@@ -302,19 +302,27 @@ export interface ComboResource {
   balance?: { text: string; observed_at: number; url?: string; low?: boolean } | null
   /** kind 为 account：harness 自带的官方账号，没有 Key，只能放进这个 harness 那列 */
   harness?: string; patterns?: string[]
+  /** 资源宿主上停用了（如须用户同意才可用）：照常显示，不给 Key、不参与路由 */
+  disabled?: boolean; disabled_reason?: string
 }
 export interface ComboCheck { status: 'ok' | 'no-protocol' | 'missing'; protocol?: string }
 export interface ComboOption extends ComboCheck { resource: string }
 export interface ComboRoute { cells: Record<string, string[]> }
 export interface ComboTry { ok: boolean; detail: string; seconds: number; at: number }
-export interface ChannelFields { label?: string; base_url?: string; kind?: string; models?: string[]; default_model?: string }
+export interface ChannelFields {
+  label?: string; base_url?: string; kind?: string; models?: string[]; default_model?: string
+  /** 停用/启用；sibling：新建时给这个供应的服务商再加一把 Key */
+  disabled?: boolean; sibling?: string
+}
 export interface KeyBox { sid: string; nonce: string; data: string; tag: string }
 
 /** 本机一个用 AI 的地方：chosen 是手动改过的级，没改的取默认；harness/family/model/resource 是实际生效的 */
 export interface ComboApp {
   id: string; label: string; harness: string; family: string; model: string; resource: string; error: string
+  /** 宿主业务（如 CodeYun 的笔记分类）：设置存在宿主；local 为跟本机 harness 自己的配置，不选模型和供应 */
+  host?: boolean; group?: string; note?: string; local?: boolean
   chosen: Partial<Record<'harness' | 'family' | 'model' | 'resource', string>>
-  options: Record<'harness' | 'family' | 'model' | 'resource', string[]>
+  options: Record<'harness' | 'family' | 'model' | 'resource', string[]> & { models?: string[] }
 }
 export interface CombosView {
   harnesses: Harness[]; resources: ComboResource[]; models: string[]
@@ -457,6 +465,8 @@ export function createApi(binding: LingnetHostBinding) {
     /** 改供应（写回资源宿主）；id 为空即新建。新 Key 只放加密的 key_box。 */
     saveChannel: (id: string, fields: ChannelFields & { key_box?: KeyBox }) =>
       data(http.put<ComboResource>(`${ADMIN}/combos/channels/${encodeURIComponent(id || '_new')}`, fields, { timeout: 60_000 })),
+    syncChannelModels: (id: string) =>
+      data(http.post<{ before: number; after?: number; saved?: boolean }>(`${ADMIN}/combos/channels/${encodeURIComponent(id)}/sync-models`, {}, { timeout: 120_000 })),
     deleteChannel: (id: string) => http.delete(`${ADMIN}/combos/channels/${encodeURIComponent(id)}`, { timeout: 60_000 }),
     channelKey: (id: string, publicKey: JsonWebKey) =>
       data(http.post<{ parts: string[] }>(`${ADMIN}/combos/channels/${encodeURIComponent(id)}/key`, { public_key: publicKey }, { timeout: 60_000 })),
