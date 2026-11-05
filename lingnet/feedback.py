@@ -82,6 +82,19 @@ CREATE TABLE IF NOT EXISTS favorites (
     PRIMARY KEY (ai, session_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS favorites_created ON favorites(created_at);
+-- 排队中的消息上写的评论：消息还没进会话记录，先挂在发件箱那条（outbox_id）上；
+-- 发出去后按正文在会话记录里找到这条提问，再正式存成它的评论（bind_queued），这里删掉。
+CREATE TABLE IF NOT EXISTS queued_comments (
+    id TEXT PRIMARY KEY,
+    outbox_id TEXT NOT NULL,
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    remark TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queued_comments_outbox ON queued_comments(outbox_id);
 """
 JSON_FIELDS = ("categories", "snapshot", "derived")
 #: 评论的分类标签默认值；用户可以改写成任意标签
@@ -158,6 +171,14 @@ def codex_items(session_id: str, codex_home: Path) -> tuple[list[dict[str, Any]]
                 cwd = str((record.get("payload") or {}).get("cwd") or "")
                 break
     return rollout_items(path), cwd
+
+
+def _comparable(text: str, limit: int | None = 60) -> str:
+    """比对排队消息和会话记录里的提问：去掉图片标签、附件说明和空白，取开头一段（终端发出的图片会换成路径等，只比文字开头）。"""
+    text = re.split(r"\n\n附件（已保存在本机）：|\n?📎 ", text or "")[0]
+    text = re.sub(r"\[Image #\d+\]", "", text)
+    text = re.sub(r"\s+", "", text)
+    return text[:limit] if limit else text
 
 
 def message_context(items: list[dict[str, Any]], message_id: str) -> dict[str, Any]:
@@ -256,6 +277,72 @@ class Feedback:
                 yield db
         finally:
             db.close()
+
+    # ---------- 排队消息上的评论 ----------
+
+    def queue_comment(self, outbox_id: str, ai: str, session_id: str, text: str, remark: str, tag: str = "") -> dict[str, Any]:
+        remark = remark.strip()
+        if not remark or len(remark) > TEXT_LIMIT:
+            raise LingnetError(f"评论不能为空，最多 {TEXT_LIMIT} 字")
+        row = {"id": f"q-{uuid.uuid4().hex[:12]}", "outbox_id": outbox_id, "ai": ai, "session_id": session_id,
+               "text": text, "remark": remark, "tag": ",".join(split_tags(tag))[:TAG_LIMIT], "created_at": time.time()}
+        with self._lock, self._connect() as db:
+            db.execute(f"INSERT INTO queued_comments ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        return row
+
+    def queued_comments(self, outbox_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """发件箱各条上挂着的评论，先写的在前。"""
+        if not outbox_ids:
+            return {}
+        with self._connect() as db:
+            rows = db.execute(f"SELECT * FROM queued_comments WHERE outbox_id IN ({', '.join('?' * len(outbox_ids))})"
+                              " ORDER BY created_at", outbox_ids).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(row["outbox_id"], []).append(dict(row))
+        return grouped
+
+    def delete_queued(self, comment_id: str = "", outbox_id: str = "") -> None:
+        """删一条排队评论；给 outbox_id 删这条排队消息上的全部（消息被删掉时）。"""
+        with self._lock, self._connect() as db:
+            if comment_id:
+                db.execute("DELETE FROM queued_comments WHERE id = ?", (comment_id,))
+            if outbox_id:
+                db.execute("DELETE FROM queued_comments WHERE outbox_id = ?", (outbox_id,))
+
+    def bind_queued(self, outbox: dict[str, dict[str, Any]]) -> int:
+        """把已发出的排队消息上的评论绑到会话记录里那条提问上。outbox：发件箱现有各条（id → 行）。
+        还在排队的跟着它更新会话（接替挪了会话）和正文（改过）；发出去了就按正文在会话记录里找最近那条提问，
+        找到就存成它的正式评论；三天还找不到（会话没了）就丢掉。返回绑上的条数。"""
+        with self._connect() as db:
+            pending = [dict(row) for row in db.execute("SELECT * FROM queued_comments ORDER BY created_at")]
+        bound, records = 0, {}
+        for row in pending:
+            current = outbox.get(row["outbox_id"])
+            if current is not None:
+                if (current["ai"], current["session_id"], current["text"]) != (row["ai"], row["session_id"], row["text"]):
+                    with self._lock, self._connect() as db:
+                        db.execute("UPDATE queued_comments SET ai = ?, session_id = ?, text = ? WHERE id = ?",
+                                   (current["ai"], current["session_id"], current["text"], row["id"]))
+                continue
+            key = (row["ai"], row["session_id"])
+            if key not in records:
+                try:
+                    records[key] = self.resolve(*key)[0]
+                except (LookupError, OSError):
+                    records[key] = []
+            want = _comparable(row["text"])
+            since = (row["created_at"] - 60) * 1000  # 评论写下时这条还在排队：只认那之后发出的提问（「继续」这类短句不会挂到更早的同名消息上）
+            mid = next((item["mid"] for item in reversed(records[key])
+                        if item.get("kind") == "user" and item.get("mid") and want and float(item.get("ts") or 0) >= since
+                        and want in _comparable(item.get("text", ""), None)), "")
+            if mid:
+                self.save(row["ai"], row["session_id"], mid, remark=row["remark"], tag=row["tag"] or None)
+                self.delete_queued(row["id"])
+                bound += 1
+            elif time.time() - row["created_at"] > 3 * 86400:
+                self.delete_queued(row["id"])
+        return bound
 
     def resolve(self, ai: str, session_id: str) -> tuple[list[dict[str, Any]], str]:
         if self._resolver:

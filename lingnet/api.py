@@ -164,6 +164,11 @@ class OutboxOrder(BaseModel):
     ids: list[str] = Field(max_length=500)
 
 
+class QueuedComment(BaseModel):
+    remark: str = Field(min_length=1, max_length=20_000)
+    tag: str = ""
+
+
 class OutboxPlan(BaseModel):
     #: 网页会话页面上当前所选的模型、供应、思考强度；终端会话不传，照会话记录里的模型
     model: str = ""
@@ -1138,7 +1143,22 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.get("/outbox/{ai}/{session_id}")
     async def outbox_view(ai: str, session_id: str):
         view = await run_in_threadpool(outbox.view, ai, session_id)
-        return {**view, "plan": node.planner.view(ai, session_id)}
+        comments = node.feedback.queued_comments([item["id"] for item in view["items"]])
+        items = [{**item, "comments": comments.get(item["id"], [])} for item in view["items"]]
+        return {**view, "items": items, "plan": node.planner.view(ai, session_id)}
+
+    @router.post("/outbox/{ai}/{session_id}/{item_id}/comments")
+    def outbox_comment(ai: str, session_id: str, item_id: str, payload: QueuedComment):
+        """排队中的消息上写评论：先挂在这条上，发出去进了会话记录后自动存成那条提问的正式评论。"""
+        row = next((r for r in node.store.list_outbox(ai, session_id) if r["id"] == item_id), None)
+        if row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "这条已经不在队列里了")
+        return _call(node.feedback.queue_comment, item_id, ai, session_id, row["text"], payload.remark, payload.tag)
+
+    @router.delete("/outbox/{ai}/{session_id}/{item_id}/comments/{comment_id}")
+    def outbox_comment_delete(ai: str, session_id: str, item_id: str, comment_id: str):
+        node.feedback.delete_queued(comment_id)
+        return {"ok": True}
 
     @router.post("/outbox/{ai}/{session_id}/plan")
     def outbox_plan(ai: str, session_id: str, payload: OutboxPlan):
@@ -1190,6 +1210,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
     @router.delete("/outbox/{ai}/{session_id}/{item_id}")
     def outbox_remove(ai: str, session_id: str, item_id: str):
         _call(outbox.remove, ai, session_id, item_id)
+        node.feedback.delete_queued(outbox_id=item_id)  # 消息删了，挂在上面的评论一起删
         return {"ok": True}
 
     @router.get("/chat")

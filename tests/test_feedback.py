@@ -318,3 +318,26 @@ def test_rename_tag_everywhere_and_merge(store):
     # 改成已有标签即合并，不重复
     assert store.rename_tag("创新", "版式") == 1
     assert store.counts()["tags"] == [{"tag": "版式", "count": 2}]
+
+
+def test_queued_comment_binds_after_message_is_sent(tmp_path):
+    """排队中的消息上写评论：还在排队时跟着它改会话、改正文；发出去进了会话记录后存成那条提问的正式评论。"""
+    import time as _time
+    from lingnet.feedback import Feedback
+    now = _time.time() * 1000
+    records = {("claude-code", "s2"): [
+        {"kind": "user", "text": "继续", "ts": str(now - 3_600_000), "mid": "old"},   # 评论之前就有的同名消息：不挂
+        {"kind": "user", "text": "[Image #1] 把这里的按钮改圆一点", "ts": str(now + 1000), "mid": "m-new"},
+        {"kind": "text", "text": "好的", "ts": str(now + 2000), "mid": "a1"},
+    ]}
+    fb = Feedback(tmp_path / "f.db", resolver=lambda ai, sid: (records.get((ai, sid), []), "/w"))
+    row = {"id": "o1", "ai": "claude-code", "session_id": "s1", "text": "[Image #1] 把这里的按钮改圆一点"}
+    fb.queue_comment("o1", "claude-code", "s1", row["text"], "这条是我随手提的，优先级低")
+    # 还在排队、被接替挪到 s2：跟过去，不绑
+    assert fb.bind_queued({"o1": {**row, "session_id": "s2"}}) == 0
+    assert fb.queued_comments(["o1"])["o1"][0]["session_id"] == "s2"
+    # 发出去了（发件箱里没了）：在 s2 的会话记录里找到这条提问，存成正式评论
+    assert fb.bind_queued({}) == 1
+    assert fb.queued_comments(["o1"]) == {}
+    [saved] = fb.list_for("claude-code", "s2", "m-new")
+    assert (saved["message_id"], saved["remark"]) == ("m-new", "这条是我随手提的，优先级低")

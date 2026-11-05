@@ -18,6 +18,7 @@ import { TerminalReadGate } from './terminalReadGate'
 import { queuedAt, queuedTip } from './chat/time'
 import { useQueueDrag } from './chat/queueDrag'
 import QueuePlan from './chat/QueuePlan.vue'
+import QueuedComments from './chat/QueuedComments.vue'
 import { useStickToBottom } from './chat/stickToBottom'
 import { TerminalSessionCache } from './terminalSessionCache'
 
@@ -505,6 +506,7 @@ onBeforeUnmount(() => {
             :title="editable(item) ? '点击修改' : planTip(item)" @click="editItem(item)"
           ><QueuedText :text="item.text" :attachments="item.attachments" /></span>
           <span v-if="editable(item)" class="queued-tools">
+            <QueuedComments :item="item" @changed="pullOutbox" />
             <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
             <button v-if="item.state === 'uncertain'" title="确定没发出去，重新发送" @click="resendItem(item)">重发</button>
             <button title="删除" @click="removeItem(item)">✕</button>

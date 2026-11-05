@@ -119,6 +119,7 @@ class Node:
                                      for app, chat in (("session-cc", "claude-code"), ("session-cx", "codex"), ("codesync", "claude-code")) if chat in self.chats}
         self.memories = Memories(projects=projects)
         self.feedback = Feedback(self.dir / "feedback.db", claude_dir=self.terminals.claude_dir)
+        self.outbox.after_tick = self._bind_queued_comments
 
     # ---------- 配置与身份 ----------
 
@@ -443,6 +444,10 @@ class Node:
             self._cancels[turn["id"]] = threading.Event()
             self.start_turn(turn["id"])
         return len(turns) + self.messenger.reconcile()
+
+    def _bind_queued_comments(self) -> None:
+        """排队消息上写的评论：消息发出、进了会话记录后，正式存成那条提问的评论。"""
+        self.feedback.bind_queued({row["id"]: row for row in self.store.list_outbox()})
 
     def _resume_chats(self, interrupted: list[dict[str, Any]]) -> None:
         """本机对话（网页会话的 CC / Codex）被重启打断的轮次：给那个会话排一条续跑消息，由发件箱照原设置开一轮。

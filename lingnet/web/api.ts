@@ -155,7 +155,10 @@ export interface OutboxAttachment extends Partial<Attachment> { path: string; na
 export interface OutboxItem {
   id: string; ai: string; session_id: string; channel: 'terminal' | 'chat'; text: string; attachments: OutboxAttachment[]
   steer: boolean; state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain'; error: string; created_at: number; updated_at: number; sent_at: number
+  /** 排队时写在这条上的评论：发出去进了会话记录后自动存成那条提问的正式评论 */
+  comments?: QueuedComment[]
 }
+export interface QueuedComment { id: string; remark: string; tag: string; created_at: number }
 /** failed_turn：这一轮因 API 报错停下（终端会话看会话记录，网页会话看红灯），排队的等续流「继续」跑完再发；holding：灵网更新等着重启，本机对话排队的重启后再发。 */
 /** AI 排程的状态：running 分析中；done 已照结果重排、并行的已另开会话；failed 失败（队列照旧） */
 export interface QueuePlan {
@@ -437,6 +440,10 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`, change, { timeout: 30_000 })),
     resendOutbox: (ai: string, id: string, itemId: string) =>
       data(http.post<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/resend`, undefined, { timeout: 30_000 })),
+    commentQueued: (ai: string, id: string, itemId: string, remark: string) =>
+      data(http.post<QueuedComment>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments`, { remark })),
+    deleteQueuedComment: (ai: string, id: string, itemId: string, commentId: string) =>
+      data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/comments/${commentId}`)),
     planOutbox: (ai: string, id: string, settings: { model?: string; resource?: string; effort?: string } = {}) =>
       data(http.post<QueuePlan>(`${ADMIN}/outbox/${ai}/${id}/plan`, settings, { timeout: 30_000 })),
     dismissPlan: (ai: string, id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/plan`)),

@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 CHANNELS = ("terminal", "chat")
 #: 后台检查间隔（有新消息、会话停下会立刻唤醒）
 TICK = 1.0
+#: 每这么多次循环绑一次排队评论（约 10 秒）
+BIND_EVERY = 10
 #: 终端投递失败（肯定没进终端）后隔这么久自动重试
 RETRY_AFTER = 5.0
 #: 发出后 CC 状态一直没变、会话记录也没出现：判为不确定，不再挡后面的消息
@@ -81,6 +83,9 @@ class Outbox:
         #: 更新等着重启时先不开新的本机对话轮次（重启会把它杀掉，CC 下次只补一句 No response requested.），到点自动放开
         self.hold_until = 0.0
         self._loop: asyncio.AbstractEventLoop | None = None
+        #: 宿主挂的定期任务（节点挂上排队评论的绑定），约每 BIND_EVERY 秒在线程里调一次
+        self.after_tick: Any = None
+        self._ticks = 0
         self._wake: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
         #: 后台循环和页面触发的即时派发不能同时跑（否则同一条可能开两轮）
@@ -229,6 +234,12 @@ class Outbox:
             except asyncio.TimeoutError:
                 pass
             self._wake.clear()
+            self._ticks += 1
+            if self.after_tick and self._ticks % BIND_EVERY == 0:
+                try:  # 排队消息上的评论：发出去后绑到会话记录里那条提问上（读会话记录，放到线程里）
+                    await asyncio.to_thread(self.after_tick)
+                except Exception:  # noqa: BLE001
+                    log.exception("绑定排队评论出错")
             try:
                 await self.tick()
             except asyncio.CancelledError:

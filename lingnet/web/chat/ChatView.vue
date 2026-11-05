@@ -29,6 +29,7 @@ import { useStickToBottom } from './stickToBottom'
 import { keepVisualLineArrows } from './visualLines'
 import { usePriorityShrink } from './composerShrink'
 import QueuePlan from './QueuePlan.vue'
+import QueuedComments from './QueuedComments.vue'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -986,6 +987,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
                 <QueuedImage v-for="p in item.attachments" :key="p.path" :attachment="p" />
               </span>
               <span class="queued-tools">
+                <QueuedComments :item="item" @changed="pullOutbox" />
                 <button
                   class="queued-icon" :title="item.state === 'failed' ? '就地修改，改完点重新发送' : '编辑：取回输入框修改，再发重新排队'"
                   @click="item.state === 'failed' ? startQueuedEdit(item) : editQueued(item)"
