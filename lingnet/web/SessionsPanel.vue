@@ -11,6 +11,7 @@ import BtwPanel from './chat/BtwPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
 import TerminalView from './TerminalView.vue'
 import { useLongPress } from './longPress'
+import { SPIN_TOKENS_DEFAULT, setSpinTokens, spinTokens } from './spinSpeed'
 
 /** 「会话」：本机 AI 会话分网页 / 终端 / 自动 / 历史四组，一个会话只在一组里，最终都归入历史。
  *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。
@@ -630,6 +631,12 @@ onBeforeUnmount(() => {
         <el-radio-group :model-value="spanKind" size="small" @update:model-value="(v) => setSpanKind(v as SpanKind)">
           <el-radio-button v-for="k in SPAN_KINDS" :key="k.value" :value="k.value" :title="k.tip">{{ k.label }}</el-radio-button>
         </el-radio-group>
+      </div>
+      <div class="setting">
+        <span class="setting-label" title="运行中的会话转圈的快慢：按最近一分钟平均吐 token 的速度，每这么多个 token 转一圈（每圈最快 0.3 秒、最慢 4 秒）；数越小转得越快">转速</span>
+        <el-input-number :model-value="spinTokens" :min="1" :max="1000" size="small" controls-position="right"
+                         @change="(v: number | undefined) => setSpinTokens(v ?? SPIN_TOKENS_DEFAULT)" />
+        <span class="unit">token/圈</span>
       </div>
       <template v-if="chatSettings">
         <div class="setting">

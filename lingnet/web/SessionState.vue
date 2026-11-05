@@ -2,11 +2,12 @@
 /** 会话右侧状态格：运行中转圈、等审批闪红点、未读数，其余显示最后活动时间（前缀红点=API 报错中断，蓝点=跑完没看）。
  *  电脑侧栏和会话下拉共用。颜色取外层 --ai 变量。 */
 import type { Session } from './api'
+import { spinTokens } from './spinSpeed'
 
 defineProps<{ s: Session }>()
 
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
-/** 转圈：固定留白半圈，另外半圈按代理数 n 等分成 n 段弧；转速按平均吐 token 速度，约 10 个 token 一圈（0.3～4 秒）。 */
+/** 转圈：固定留白半圈，另外半圈按代理数 n 等分成 n 段弧；转速按平均吐 token 速度，每 spinTokens 个 token 一圈（会话栏设置，0.3～4 秒）。 */
 const SPIN_R = 4.25
 const SPIN_C = 2 * Math.PI * SPIN_R
 function spinDash(s: Session) {
@@ -17,10 +18,10 @@ function spinStyle(s: Session) {
   const rate = s.tokens_per_sec ?? 0
   // 最近一分钟没出 token 就停住不转，弧段还在表示仍在运行
   if (rate <= 0) return { animationPlayState: 'paused' }
-  return { animationDuration: `${Math.min(4, Math.max(0.3, 10 / rate)).toFixed(2)}s` }
+  return { animationDuration: `${Math.min(4, Math.max(0.3, spinTokens.value / rate)).toFixed(2)}s` }
 }
 const spinTip = (s: Session) => [`${s.agents ?? 1} 个代理在跑（${s.agents ?? 1} 段弧）`,
-  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，约 10 个 token 转一圈` : '最近一分钟没出 token，暂停不转'].join('\n')
+  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，每 ${spinTokens.value} 个 token 转一圈` : '最近一分钟没出 token，暂停不转'].join('\n')
 /** 今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
 function shortStamp(ms: number) {
   if (!ms) return ''
