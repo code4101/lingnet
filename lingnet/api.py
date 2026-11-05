@@ -164,6 +164,13 @@ class OutboxOrder(BaseModel):
     ids: list[str] = Field(max_length=500)
 
 
+class OutboxPlan(BaseModel):
+    #: 网页会话页面上当前所选的模型、供应、思考强度；终端会话不传，照会话记录里的模型
+    model: str = ""
+    resource: str = ""
+    effort: str = ""
+
+
 class OutboxPause(BaseModel):
     paused: bool
 
@@ -284,6 +291,8 @@ class ChatRunRequest(BaseModel):
     cwd: str = Field(default="", max_length=1000)
     #: 显式选的供应（AI 搭配的资源 id），空为按搭配表自动选
     resource: str = Field(default="", max_length=200)
+    #: 嵌在宿主页面里的会话栏发的（如读论文的讨论）：会话不进网页组，留在历史
+    embedded: bool = False
 
 
 class ChatSteerRequest(BaseModel):
@@ -1118,7 +1127,18 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
 
     @router.get("/outbox/{ai}/{session_id}")
     async def outbox_view(ai: str, session_id: str):
-        return await run_in_threadpool(outbox.view, ai, session_id)
+        view = await run_in_threadpool(outbox.view, ai, session_id)
+        return {**view, "plan": node.planner.view(ai, session_id)}
+
+    @router.post("/outbox/{ai}/{session_id}/plan")
+    def outbox_plan(ai: str, session_id: str, payload: OutboxPlan):
+        """AI 排程：另起一个同 harness、同模型的只读 AI 分析排队的消息，重排顺序、挑能并行的另开会话去做。"""
+        return _call(node.planner.start, ai, session_id, payload.model, payload.resource, payload.effort)
+
+    @router.delete("/outbox/{ai}/{session_id}/plan")
+    def outbox_plan_dismiss(ai: str, session_id: str):
+        node.planner.dismiss(ai, session_id)
+        return {"ok": True}
 
     @router.post("/outbox/{ai}/{session_id}")
     async def outbox_add(ai: str, session_id: str, payload: OutboxAdd):
@@ -1295,7 +1315,7 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
                 raise ChatError("灵网正在更新，重启后（几分钟内）再发")
             run = backend(ai).start_run(payload.prompt, payload.session_id, payload.permission_mode,
                                         [a.model_dump() for a in payload.attachments], payload.model, payload.effort,
-                                        payload.cwd, payload.resource)
+                                        payload.cwd, payload.resource, payload.embedded)
         except ChatError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         return run.summary()

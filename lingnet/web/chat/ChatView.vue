@@ -8,7 +8,7 @@ import 'x-markdown-vue/style'
 import {
   errorMessage, useApi,
   type Attachment, type ChatInfo, type ChatItem, type PermissionAnswer, type PermissionMode, type PermissionRequest,
-  type Goal, type OutboxAttachment, type OutboxItem, type OutboxResult, type RunEvent, type RunSummary, type SessionChannel,
+  type Goal, type OutboxAttachment, type OutboxItem, type OutboxResult, type QueuePlan as QueuePlanState, type RunEvent, type RunSummary, type SessionChannel,
 } from '../api'
 import type { DisplayItem } from './display'
 import MessageItem from './MessageItem.vue'
@@ -28,12 +28,14 @@ import { useQueueDrag } from './queueDrag'
 import { useStickToBottom } from './stickToBottom'
 import { keepVisualLineArrows } from './visualLines'
 import { usePriorityShrink } from './composerShrink'
+import QueuePlan from './QueuePlan.vue'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
 export interface Quote { text: string; source?: string }
-const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null; cwd?: string }>()
+/** embedded：嵌在宿主页面里的会话栏（如读论文的讨论），发起的会话不进灵网会话页的网页组，留在历史。 */
+const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null; cwd?: string; embedded?: boolean }>()
 /** session：新会话拿到 id（外层刷新列表并选中它）；changed：一轮开始或结束，外层可提前刷新状态。 */
 const emit = defineEmits<{ session: [id: string]; changed: [] }>()
 const api = useApi()
@@ -559,6 +561,17 @@ const queueFailedTurn = ref(false)
 /** 报错停下时只在队首（下一条要发的）标出来，后面的照常显示排队中 */
 const heldId = computed(() => queueFailedTurn.value ? queued.value.find(item => item.state === 'pending' && !item.steer)?.id : undefined)
 let outboxTicket = 0
+/** AI 排程：右键排队列表发起，跟这个会话同一个模型和供应 */
+const queuePlan = ref<QueuePlanState | null>(null)
+const startPlan = () => outboxAction(async () => {
+  queuePlan.value = await api.planOutbox(ai, sessionId.value!, { model: model.value, resource: resource.value, effort: effort.value })
+})
+const dismissPlan = () => outboxAction(() => api.dismissPlan(ai, sessionId.value!))
+/** 排队消息的悬停提示：原文，排过程的再附上为什么排在这 */
+const planTip = (item: OutboxItem) => {
+  const reason = queuePlan.value?.reasons?.[item.id]
+  return reason ? `${item.text}\n\nAI 排程：${reason}` : item.text
+}
 async function pullOutbox() {
   const id = sessionId.value
   if (!id) { queued.value = []; queuePaused.value = false; queueFailedTurn.value = false; return }
@@ -571,6 +584,7 @@ async function pullOutbox() {
     queuePaused.value = view.paused
     queueHolding.value = !!view.holding
     queueFailedTurn.value = !!view.failed_turn
+    queuePlan.value = view.plan ?? null
     // 发件箱在后台开起了下一轮：接上它（从头读事件，第一条就是发的那条消息）
     if (!run.value && !starting.value) {
       const active = (await api.listRuns(ai)).find(r => r.session_id === id && !r.done)
@@ -648,7 +662,7 @@ async function enqueue(input: { text: string; ready: Pending[] }, steer = false)
     const result = await api.addOutbox(ai, id, {
       id: crypto.randomUUID().replace(/-/g, ''), channel: 'chat', text: input.text, steer,
       attachments: input.ready.map(p => p.uploaded!),
-      options: { permission_mode: permissionMode.value, model: model.value, effort: effort.value, cwd: runCwd(), resource: resource.value },
+      options: { permission_mode: permissionMode.value, model: model.value, effort: effort.value, cwd: runCwd(), resource: resource.value, embedded: props.embedded ? '1' : '' },
     })
     acknowledgeInput(snapshot, input.ready)
     adoptOutbox(id, result)
@@ -684,7 +698,7 @@ async function send(text: string, ready: Pending[], fromInput = false) {
   suggestion.value = ''
   try {
     const summary = await api.startRun(ai, text, sessionId.value, permissionMode.value, ready.map(p => p.uploaded!),
-      model.value, effort.value, runCwd(), resource.value)
+      model.value, effort.value, runCwd(), resource.value, props.embedded)
     if (!savedDraft.isCurrent(snapshot)) return true
     // 新会话的 HTTP 成功只代表任务已排上；SDK 初始化失败时仍要保留原文。
     echoSent(text, ready)
@@ -946,6 +960,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '这一轮没正常跑完，队列已暂停' }}</span>
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
+          <QueuePlan :plan="queuePlan" :movable="queued.filter(queueDrag.movable).length" @start="startPlan" @dismiss="dismissPlan">
           <div class="queue-list">
             <div
               v-for="item in queued" :key="item.id" class="queued"
@@ -961,7 +976,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
                 @keydown="onQueuedEditKey($event, item)" @blur="saveQueuedEdit(item)"
               />
               <span
-                v-else class="queued-text" :title="item.state === 'failed' ? '点击修改' : item.text"
+                v-else class="queued-text" :title="item.state === 'failed' ? '点击修改' : planTip(item)"
                 @click="item.state === 'failed' && startQueuedEdit(item)"
               >{{ item.text || (item.attachments.length ? '' : '（空）') }}</span>
               <span v-if="item.attachments.length" class="queued-files">
@@ -991,6 +1006,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
               >立即发送</button>
             </div>
           </div>
+          </QueuePlan>
         </div>
         <XSender
           ref="sender" variant="updown" :submit-type="narrow ? 'shiftEnter' : 'enter'" :loading="starting || !!awaitingInput || (running && !draft && !pending.length)" :auto-focus="false"

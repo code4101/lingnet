@@ -94,6 +94,8 @@ class Run(ABC):
         self.effort = effort
         #: 本轮显式选的供应（AI 搭配里的资源 id，含 account:<harness>）；空为按搭配表自动选
         self.resource = ""
+        #: 嵌在别的页面里发起的（宿主页面的会话栏），会话不进网页组
+        self.embedded = False
         #: 本轮的工作目录，由 start_run 定下（页面指定的，或会话原来的 / 节点默认的）。
         self.cwd = ""
         #: 用户点了停止（不再自动续跑目标）；auto_rounds：目标自动续跑到第几轮（用户发起的为 0）。
@@ -124,7 +126,7 @@ class Run(ABC):
     def emit(self, event: dict[str, Any]) -> None:
         if event.get("type") == "session" and event.get("session_id"):
             # 新会话一拿到 id 就登记进「会话」的网页组
-            self.backend.claim(event["session_id"])
+            self.backend.claim(event["session_id"], self.embedded)
             store = getattr(self.backend.node, "store", None)
             if store is not None:  # 重启后续跑按会话找：在跑的轮次跟着记新 id
                 try:
@@ -311,11 +313,11 @@ class ChatBackend(ABC):
     def after_run(self, run: Run) -> None:
         """一轮结束后的收尾（如目标还没完成时自动续跑），默认什么也不做。"""
 
-    def claim(self, session_id: str) -> None:
-        """把会话登记进「会话」的网页组（已在则不动顺序）。"""
+    def claim(self, session_id: str, embedded: bool = False) -> None:
+        """把会话登记进「会话」的网页组（已在则不动顺序）；embedded 是嵌在别的页面里发起的，不进网页组。"""
         sessions = getattr(self.node, "sessions", None)
         if sessions is not None:
-            sessions.add_web(self.id, session_id)
+            sessions.add_web(self.id, session_id, embedded)
 
     def succeed(self, old: str, new: str) -> None:
         """新会话接替旧会话（API 连续报错后的接替）：网页组里顶替旧会话、沿用名字。"""
@@ -375,7 +377,7 @@ class ChatBackend(ABC):
 
     def start_run(self, prompt: str, session_id: str | None, permission_mode: str | None,
                   attachments: list[dict[str, Any]] | None = None, model: str = "", effort: str = "",
-                  cwd: str = "", resource: str = "") -> Run:
+                  cwd: str = "", resource: str = "", embedded: bool = False) -> Run:
         self._prune()
         permission_mode = permission_mode or self.default_mode
         if permission_mode not in self.permission_modes:
@@ -397,9 +399,10 @@ class ChatBackend(ABC):
                              model, effort)
         run.cwd = workdir
         run.resource = resource
+        run.embedded = embedded
         self.runs[run.id] = run
         if session_id:
-            self.claim(session_id)  # 恢复已有会话：立即移入网页组
+            self.claim(session_id, embedded)  # 恢复已有会话：立即移入网页组
         store = getattr(self.node, "store", None)
         if store is not None:  # 宿主热重载前会查（busy_in），有在跑的就推迟，免得把这一轮杀掉
             try:

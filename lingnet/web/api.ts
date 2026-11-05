@@ -157,7 +157,12 @@ export interface OutboxItem {
   steer: boolean; state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain'; error: string; created_at: number; updated_at: number; sent_at: number
 }
 /** failed_turn：这一轮因 API 报错停下（终端会话看会话记录，网页会话看红灯），排队的等续流「继续」跑完再发；holding：灵网更新等着重启，本机对话排队的重启后再发。 */
-export interface OutboxView { items: OutboxItem[]; paused: boolean; failed_turn?: boolean; holding?: boolean }
+/** AI 排程的状态：running 分析中；done 已照结果重排、并行的已另开会话；failed 失败（队列照旧） */
+export interface QueuePlan {
+  state: 'running' | 'done' | 'failed'; count?: number; started_at?: number; finished_at?: number; error?: string
+  summary?: string; reasons?: Record<string, string>; parallel?: { ids: string[]; run_id: string; task: string; texts: string[] }[]
+}
+export interface OutboxView { items: OutboxItem[]; paused: boolean; failed_turn?: boolean; holding?: boolean; plan?: QueuePlan | null }
 /** 改动发件箱后立刻派发一次：开起了新的一轮本机对话就带回 run，页面直接接上。 */
 export interface OutboxResult { item?: OutboxItem; run: RunSummary | null }
 export interface PermissionAnswer { allow: boolean; message?: string; interrupt?: boolean; updated_input?: Record<string, unknown> }
@@ -424,6 +429,9 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`, change, { timeout: 30_000 })),
     resendOutbox: (ai: string, id: string, itemId: string) =>
       data(http.post<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/resend`, undefined, { timeout: 30_000 })),
+    planOutbox: (ai: string, id: string, settings: { model?: string; resource?: string; effort?: string } = {}) =>
+      data(http.post<QueuePlan>(`${ADMIN}/outbox/${ai}/${id}/plan`, settings, { timeout: 30_000 })),
+    dismissPlan: (ai: string, id: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/plan`)),
     reorderOutbox: (ai: string, id: string, ids: string[]) =>
       data(http.put<{ items: OutboxItem[] }>(`${ADMIN}/outbox/${ai}/${id}/order`, { ids }, { timeout: 30_000 })),
     removeOutbox: (ai: string, id: string, itemId: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`)),
@@ -521,9 +529,9 @@ export function createApi(binding: LingnetHostBinding) {
     },
     listRuns: (ai: string) => data(http.get<RunSummary[]>(`${ADMIN}/chat/${ai}/runs`)),
     startRun: (ai: string, prompt: string, sessionId: string | null, permissionMode: PermissionMode, attachments: Attachment[] = [],
-      model = '', effort = '', cwd = '', resource = '') =>
+      model = '', effort = '', cwd = '', resource = '', embedded = false) =>
       data(http.post<RunSummary>(`${ADMIN}/chat/${ai}/runs`,
-        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd, resource })),
+        { prompt, session_id: sessionId, permission_mode: permissionMode, attachments, model, effort, cwd, resource, embedded })),
     /** auto：没显式选供应时各模型会走哪个供应（空串为 AI 自己的配置） */
     chatChannels: (ai: string) => data(http.get<{ channels: SessionChannel[]; auto: Record<string, string> }>(`${ADMIN}/chat/${ai}/channels`)),
     uploadFiles: (files: File[]) => {

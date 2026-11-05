@@ -126,6 +126,19 @@ def test_web_run_registers_and_close_moves_to_history(client, local, fake_claude
     assert client.post(f"{S}/gemini/s1/close", headers=ADMIN).status_code == 404
 
 
+def test_embedded_run_stays_out_of_web_group(client, local, fake_claude):
+    """嵌在宿主页面里发起的会话（如读论文的讨论栏）不进网页组，续问、接替也不进。"""
+    run = client.post(f"{CHAT}/runs", headers=ADMIN, json={"prompt": "论文问题", "permission_mode": "bypassPermissions",
+                                                          "embedded": True}).json()
+    list(events(client, run["run_id"]))
+    assert client.get(S, headers=ADMIN).json()["web"] == []
+    local.node.sessions.add_web("claude-code", "s1")  # 普通登记（续问）也不进
+    assert client.get(S, headers=ADMIN).json()["web"] == []
+    local.node.sessions.succeed("claude-code", "s1", "s2")  # 接替者同样是嵌入会话
+    local.node.sessions.add_web("claude-code", "s2")
+    assert client.get(S, headers=ADMIN).json()["web"] == []
+
+
 def test_resume_registers_immediately_and_uses_session_cwd(client, local, fake_claude, tmp_path, monkeypatch):
     project = tmp_path / "other-project"
     project.mkdir()

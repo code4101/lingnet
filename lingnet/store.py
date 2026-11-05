@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS web_sessions (
     created_at REAL NOT NULL,
     PRIMARY KEY (ai, session_id)
 );
+-- 嵌在别的页面里的会话（如 CodeHub 读论文的讨论栏）：不进网页组，留在历史里，接替、续跑也不进。
+CREATE TABLE IF NOT EXISTS embedded_sessions (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (ai, session_id)
+);
 -- 网页组的自定义分组：只是界面上分开放，会话本身都是网页组的；web_sessions.folder 为空即默认「网页」组。
 CREATE TABLE IF NOT EXISTS web_folders (
     id TEXT PRIMARY KEY,
@@ -311,6 +318,15 @@ class Store:
             conn.execute('INSERT OR IGNORE INTO web_sessions(ai, session_id, position, created_at, folder) '
                          'SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ?, ? FROM web_sessions',
                          (ai, session_id, time.time(), folder))
+
+    def mark_embedded(self, ai: str, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute('INSERT OR IGNORE INTO embedded_sessions(ai, session_id, created_at) VALUES (?, ?, ?)',
+                         (ai, session_id, time.time()))
+            conn.execute('DELETE FROM web_sessions WHERE ai=? AND session_id=?', (ai, session_id))
+
+    def is_embedded(self, ai: str, session_id: str) -> bool:
+        return bool(self._all('SELECT 1 FROM embedded_sessions WHERE ai=? AND session_id=?', ai, session_id))
 
     def move_web_session(self, ai: str, session_id: str, folder: str) -> None:
         """挪到另一个分组的最后；没登记的先登记。"""

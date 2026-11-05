@@ -74,7 +74,7 @@ class FakeChat:
     def check_attachments(self, attachments):
         return attachments
 
-    def start_run(self, prompt, sid, mode, attachments, model, effort, cwd, resource):
+    def start_run(self, prompt, sid, mode, attachments, model, effort, cwd, resource, embedded=False):
         if self.fail:
             raise self.fail
         run = FakeRun(self, prompt, sid, self.steerable)

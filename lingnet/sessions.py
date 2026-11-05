@@ -100,8 +100,12 @@ class Sessions:
         """会话正在终端组里（活着的 iTerm2 标签）。"""
         return ai == TERMINAL_AI and any(item["session_id"] == session_id for item in self._live()[0])
 
-    def add_web(self, ai: str, session_id: str) -> None:
-        self.store.add_web_session(ai, session_id)
+    def add_web(self, ai: str, session_id: str, embedded: bool = False) -> None:
+        """登记进网页组；嵌在别的页面里发起的会话（embedded）只记下来，不进网页组，留在历史。"""
+        if embedded:
+            self.store.mark_embedded(ai, session_id)
+        elif not self.store.is_embedded(ai, session_id):
+            self.store.add_web_session(ai, session_id)
 
     def overview(self, span_kind: str = "turn") -> dict[str, Any]:
         names = self.store.session_names()
@@ -282,7 +286,10 @@ class Sessions:
                 name = (self.chats[ai].lookup(old) or {}).get("name") or ""
             except Exception:  # noqa: BLE001
                 name = ""
-        self.store.replace_web_session(ai, old, new)
+        if self.store.is_embedded(ai, old):  # 嵌入会话的接替者也是嵌入会话
+            self.store.mark_embedded(ai, new)
+        else:
+            self.store.replace_web_session(ai, old, new)
         if name:
             self.store.rename_session(ai, new, name)
         self.invalidate()

@@ -43,7 +43,7 @@ CONFIRM_TIMEOUT = 60.0
 #: 发出后会话记录里没对上，但 CC 已经跑完一轮回到空闲：这么久后也算送达（如被当成命令执行了）
 SETTLE_AFTER = 15.0
 EDITABLE = ("pending", "failed", "uncertain")
-OPTION_KEYS = ("permission_mode", "model", "effort", "cwd", "resource")
+OPTION_KEYS = ("permission_mode", "model", "effort", "cwd", "resource", "embedded")
 _IMAGE_TAG = re.compile(r"\[Image #\d+\]")
 
 
@@ -403,7 +403,7 @@ class Outbox:
         try:
             run = chat.start_run(row["text"], sid, options.get("permission_mode"), row["attachments"],
                                  options.get("model", ""), options.get("effort", ""), options.get("cwd", ""),
-                                 options.get("resource", ""))
+                                 options.get("resource", ""), bool(options.get("embedded")))
         except Exception as exc:  # noqa: BLE001  没开起来：留在原位标未能发送，队列停在这里
             self.store.update_outbox(row["id"], state="failed", error=str(exc) or type(exc).__name__)
             return None
