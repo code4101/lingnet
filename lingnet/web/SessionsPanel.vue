@@ -4,6 +4,8 @@ import { ElMessage } from 'element-plus'
 
 import { errorMessage, useApi, type ChatInfo, type Conversation, type NodeConfig, type Session, type SpanKind, type WebFolder, type FolderSort } from './api'
 import ChatView from './chat/ChatView.vue'
+import SessionPicker from './SessionPicker.vue'
+import SessionState from './SessionState.vue'
 import { formatStamp } from './chat/time'
 import BtwPanel from './chat/BtwPanel.vue'
 import MessagesPanel from './MessagesPanel.vue'
@@ -417,24 +419,8 @@ async function headAction(command: string, key: Key) {
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const title = (s: Session) => s.name || s.id.slice(0, 8)
 const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
-/** 右侧状态列：运行中转圈、等审批亮点，其余显示最后活动时间：今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
+/** 运行中（转圈）：状态格见 SessionState.vue。 */
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
-/** 运行中的转圈：固定留白半圈，另外半圈按代理数 n 等分成 n 段弧，弧和间隔一样长、等间距摆开。
- *  1 个是半圈；2 个是两段 1/4、间隔各 1/4；4 个是四段 1/8、间隔各 1/8。
- *  转速按这些代理的平均吐 token 速度，约 10 个 token 转一圈（最快 0.3 秒、最慢 4 秒一圈）。 */
-const SPIN_R = 4.25
-const SPIN_C = 2 * Math.PI * SPIN_R
-function spinDash(s: Session) {
-  const n = Math.max(1, s.agents ?? 1)
-  const seg = (SPIN_C / (2 * n)).toFixed(2)
-  return `${seg} ${seg}`
-}
-function spinStyle(s: Session) {
-  const rate = s.tokens_per_sec ?? 0
-  // 最近一分钟没出 token（等工具、等子代理、空转）就停住不转，弧段还在表示仍在运行
-  if (rate <= 0) return { animationPlayState: 'paused' }
-  return { animationDuration: `${Math.min(4, Math.max(0.3, 10 / rate)).toFixed(2)}s` }
-}
 /** 生命周期：每组从组里最早的记录到现在共用一条轴，每个会话在工作的时段画细线、颜色随 AI，空闲处不画；
  *  画哪种时间由「统计」决定（默认每次回复从提问到停下一段）。
  *  后端每分钟才更新一次时段，轴的终点也每分钟走一次；正在运行的会话最后一段接到现在。 */
@@ -482,27 +468,10 @@ function segments(s: Session, axis: Axis) {
 }
 
 /** 悬停说明：弧段数 = 并发代理数，转速 ≈ 每 10 个 token 一圈。 */
-const spinTip = (s: Session) => [`${s.agents ?? 1} 个代理在跑（${s.agents ?? 1} 段弧）`,
-  s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，约 10 个 token 转一圈` : '最近一分钟没出 token，暂停不转'].join('\n')
-function shortStamp(ms: number) {
-  if (!ms) return ''
-  const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.toDateString() === now.toDateString()) return time
-  // 本周（周一到周日）内的写星期几，更早的写日期，免得上周一和本周一混淆
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getDay() + 6) % 7)
-  if (d >= monday) return `周${'日一二三四五六'[d.getDay()]}${time}`
-  const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
-  return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}-${day}`
-}
 const rowTip = (s: Session) => s.ai === DEVICE ? `和 ${s.name} 互发的消息与文件（不经 AI）` : [AI_LABEL[s.ai] || s.ai, STATUS[s.status], s.created_at ? `创建 ${formatStamp(s.created_at)}` : '', s.updated_at ? `最近 ${formatStamp(s.updated_at)}` : '', s.cwd].filter(Boolean).join('\n')
 
 /** 手机下拉：value 用 ai/id。 */
 const mobileValue = computed(() => selected.value.id ? `${selected.value.ai}/${selected.value.id}` : '')
-function onMobilePick(value: string) {
-  const [ai = '', ...rest] = value.split('/')
-  select({ ai, id: rest.join('/') })
-}
 
 const narrow = ref(false)
 /** 旁问栏：整页够宽（侧栏 230 + 对话区 952 + 旁问 340）且选中的是 CC 会话时，紧贴对话区右边，余下空白留在最右；窄屏、手机不显示。 */
@@ -625,12 +594,7 @@ onBeforeUnmount(() => {
                   @click.prevent.stop @keydown="onRenameKey($event, s)" @blur="saveName(s)"
                 >
                 <span v-else class="name">{{ title(s) }}</span>
-                <span class="state" :class="s.status">
-                  <svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg>
-                  <span v-else-if="s.status === 'waiting'" class="ask" />
-                  <span v-else-if="s.unread" class="badge">{{ s.unread }}</span>
-                  <template v-else><span v-if="s.failed" class="failed" title="最近一轮因 API 报错中断，等「继续」" /><span v-else-if="s.unseen" class="unseen" title="跑完了还没看" />{{ shortStamp(s.updated_at) }}</template>
-                </span>
+                <SessionState :s="s" />
                 <span v-if="g.axis && s.spans?.length" class="timeline">
                   <i v-for="(seg, n) in segments(s, g.axis)" :key="n" :style="seg" />
                 </span>
@@ -678,21 +642,12 @@ onBeforeUnmount(() => {
     </el-dialog>
 
     <section class="main">
-      <div v-if="narrow" class="picker">
-        <el-select :model-value="mobileValue" placeholder="新会话" class="picker-select" popper-class="sessions-picker" fit-input-width filterable @update:model-value="onMobilePick" @visible-change="(v: boolean) => v && !historyList.length && loadHistory(true)">
-          <el-option-group v-for="g in groups" :key="g.key" :label="g.label">
-            <el-option v-for="s in g.items" :key="keyOf(s)" :value="keyOf(s)" :label="title(s)">
-              <span class="option" :class="`ai-${s.ai}`"><span class="name">{{ title(s) }}</span><span class="state" :class="s.status"><svg v-if="running(s)" class="spin" viewBox="0 0 12 12" :style="spinStyle(s)"><title>{{ spinTip(s) }}</title><circle cx="6" cy="6" :r="SPIN_R" :stroke-dasharray="spinDash(s)" /></svg><span v-else-if="s.status === 'waiting'" class="ask" /><span v-else-if="s.unread" class="badge">{{ s.unread }}</span><template v-else><span v-if="s.failed" class="failed" /><span v-else-if="s.unseen" class="unseen" />{{ shortStamp(s.updated_at) }}</template></span></span>
-            </el-option>
-          </el-option-group>
-        </el-select>
-        <!-- 与侧栏一致：按 AI 各一个新建按钮 -->
-        <button
-          v-for="b in backends" :key="b.id" class="new-ai" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
-          :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
-        >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
+      <SessionPicker
+        v-if="narrow" class="picker-row" :groups="groups" :value="mobileValue" :backends="backends" :new-ai="currentInfo?.id"
+        @pick="(ai: string, id: string) => select({ ai, id })" @new="startNew" @open="!historyList.length && loadHistory(true)"
+      >
         <button class="new-ai gear" title="会话栏设置" @click="openSettings"><svg class="gear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg></button>
-      </div>
+      </SessionPicker>
       <MessagesPanel v-if="selected.ai === DEVICE && selected.id" :peer="selected.id" />
       <TerminalView v-else-if="mirror && current" :session="current" />
       <ChatView
@@ -758,31 +713,15 @@ onBeforeUnmount(() => {
 .row.drop, .group-head.drop { outline: 1px dashed #c0c4cc; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
-/* 右侧状态列定宽右对齐：时间、转圈、等审批共用一格；颜色区分 AI，标题保持黑色留给以后的业务分类。 */
-.state { flex: none; min-width: 34px; white-space: nowrap; display: flex; justify-content: flex-end; align-items: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ai, #a8abb2); }
 .ai-claude-code { --ai: #d97757; }
 .ai-codex { --ai: #4a7fd1; }
 .ai-device { --ai: #529b2e; }
 .unread { display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 3px; border-radius: 50%; background: #f56c6c; vertical-align: middle; }
-.unseen { flex: none; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: #409eff; }
-.failed { flex: none; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: #f56c6c; }
-.badge { min-width: 14px; padding: 0 4px; border-radius: 7px; background: #f56c6c; color: #fff; font-size: 10px; line-height: 14px; text-align: center; }
-.state.closed { opacity: .55; }
-.spin { width: 11px; height: 11px; animation: spin 4s linear infinite; }
-.spin circle { fill: none; stroke: var(--ai, #409eff); stroke-width: 1.5; }
-.ask { width: 7px; height: 7px; border-radius: 50%; background: #f56c6c; animation: pulse 1.2s ease-in-out infinite; }
 .hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }
 .with-btw .main { flex: 0 1 952px; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .main > :last-child { flex: 1; min-height: 0; }
-.picker { flex: none; display: flex; gap: 6px; padding: 8px 12px 0; }
-.picker-select { flex: 1; min-width: 0; }
+.picker-row { padding: 8px 12px 0; }
 .new-ai { flex: none; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 35%, #fff); border-radius: 4px; background: #fff; color: var(--ai, #606266); font: inherit; font-size: 13px; cursor: pointer; }
-.new-ai.on { background: color-mix(in srgb, var(--ai, #409eff) 10%, #fff); font-weight: 600; }
-.new-ai:disabled { color: #dcdfe6; border-color: #ebeef5; cursor: default; }
 .new-ai.gear { display: inline-flex; align-items: center; padding: 0 8px; color: #909399; }
-/* 手机下拉：弹层与选择框同宽，长名省略，右侧状态列和电脑侧栏一致（时间 / 转圈 / 等审批 / 未读 / 待阅读蓝点）。 */
-.option { display: flex; align-items: center; gap: 6px; width: 100%; }
-@keyframes pulse { 50% { opacity: .35 } }
-@keyframes spin { to { transform: rotate(360deg) } }
 </style>
