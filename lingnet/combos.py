@@ -39,7 +39,8 @@ HARNESSES: dict[str, dict[str, Any]] = {
     "codex": {"label": "Codex", "executable": "codex", "protocols": ["openai"],
               "account": {"label": "ChatGPT 账号", "models": ["gpt-*", "codex-*"]}},
     "opencode": {"label": "OpenCode", "executable": "opencode", "protocols": ["anthropic", "openai", "gemini"]},
-    "dsh": {"label": "DeepSeek Harness", "executable": "dsh", "protocols": ["openai"]},
+    "dsh": {"label": "DeepSeek Harness", "executable": "dsh", "protocols": ["openai"],
+            "account": {"label": "dsh 自带 Key", "models": ["deepseek-*"]}},
     # API：不经 agent，脚本直接按协议调接口；combo run 把地址、Key、模型放进环境变量交给后面的命令
     API: {"label": "API", "executable": "", "protocols": ["openai", "anthropic", "gemini"], "group": "api"},
 }
@@ -162,6 +163,8 @@ def account_logged_in(hid: str) -> bool:
         except (OSError, ValueError):
             return False
         return bool(auth.get("tokens")) and auth.get("auth_mode") != "apikey"
+    if hid == "dsh":  # dsh 自己存的服务商 Key（DeepSeek 官方等）
+        return (Path(os.environ.get("DSH_HOME") or home / ".dsh") / ".credentials.yaml").is_file()
     return False
 
 
