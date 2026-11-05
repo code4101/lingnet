@@ -431,7 +431,9 @@ let axisTimer = 0
 /** 轴最长回看多久（小时，0 = 不限，从组里最早的记录画起）；在「设置」里改，按浏览器记住。 */
 const AXIS_RANGE_KEY = 'lingnet:sessions:axis-hours'
 const AXIS_RANGES = [{ hours: 0, label: '不限' }, { hours: 168, label: '最近 7 天' }, { hours: 24, label: '最近 24 小时' }, { hours: 6, label: '最近 6 小时' }]
-const axisHours = ref(Number(readStorage(AXIS_RANGE_KEY)) || 0)
+/** 没选过默认最近 24 小时；选过「不限」存的是 0，照样认 */
+const savedAxis = readStorage(AXIS_RANGE_KEY)
+const axisHours = ref(savedAxis && AXIS_RANGES.some(r => String(r.hours) === savedAxis) ? Number(savedAxis) : 24)
 function setAxisHours(hours: number) {
   axisHours.value = hours
   writeStorage(AXIS_RANGE_KEY, String(hours))

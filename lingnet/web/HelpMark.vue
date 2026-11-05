@@ -1,10 +1,10 @@
 <script setup lang="ts">
-/** 设置项旁的问号：点开看这一项是什么意思（悬停不弹，免得挡住旁边的控件）。text 里换行照原样分段。 */
+/** 设置项旁的问号：鼠标悬停显示这一项是什么意思（手机上点一下）。text 里换行照原样分段。 */
 defineProps<{ text: string }>()
 </script>
 
 <template>
-  <el-popover trigger="click" placement="bottom-start" :width="320" popper-class="help-mark-pop">
+  <el-popover trigger="hover" :show-after="150" placement="bottom-start" :width="320" popper-class="help-mark-pop">
     <template #reference>
       <button type="button" class="help-mark" aria-label="说明">?</button>
     </template>

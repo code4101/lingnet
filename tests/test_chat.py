@@ -323,7 +323,8 @@ class FlakyClient(FakeClient):
 
 
 @pytest.fixture
-def flaky(monkeypatch):
+def flaky(monkeypatch, lingnet):
+    lingnet.node.save_config({"chat_retry_max": 5})  # 下面按连续 5 次「继续」写的，与出厂默认无关
     monkeypatch.setattr(chat_module, "ClaudeSDKClient", FlakyClient)
     monkeypatch.setattr(chat_module, "RETRY_DELAYS", (0, 0, 0, 0, 0))
     monkeypatch.setattr(chat_module, "SUGGEST_GRACE", 0.05)
