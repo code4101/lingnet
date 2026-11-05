@@ -12,6 +12,7 @@ import MessagesPanel from './MessagesPanel.vue'
 import TerminalView from './TerminalView.vue'
 import { useLongPress } from './longPress'
 import { SPIN_TOKENS_DEFAULT, setSpinTokens, spinTokens } from './spinSpeed'
+import HelpMark from './HelpMark.vue'
 
 /** 「会话」：本机 AI 会话分网页 / 终端 / 自动 / 历史四组，一个会话只在一组里，最终都归入历史。
  *  网页组、历史组和新会话用本机对话（SDK）显示；终端组、自动组镜像本机 CC 进程。选中项记在地址 #sessions/<ai>/<id>。
@@ -437,6 +438,13 @@ function setAxisHours(hours: number) {
 }
 /** 统计口径：回复（提问到这一轮结束，默认）、模型输出（只算模型在生成）；按浏览器记住。 */
 const SPAN_KIND_KEY = 'lingnet:sessions:span-kind'
+/** 会话栏设置各项的说明（点标签旁的问号看） */
+const HELP = {
+  axis: '会话名字下面那条细线是生命周期：这个会话在哪些时段工作。\n这里定从多久以前画起：取组里最早创建的会话，但最多往回看这么久；「不限」从最早创建的会话画起。范围越长，早先的时段挤得越窄。',
+  kind: '生命周期的线上每段代表什么时间：\n· 回复：从提问到这一轮回复结束。中途 API 报错、等「继续」的时间不算；相隔很近的几段连成一条线。\n· 模型输出：只画模型在生成的时段（含等接口），跑工具、等命令的时间不算，线会更碎。',
+  spin: '运行中的会话右边会转圈，这里定转多快：按最近一分钟平均吐 token 的速度，每这么多个 token 转一圈。数越小转得越快；每圈最快 0.3 秒、最慢 4 秒。最近一分钟没出 token 就停住不转。只记在这个浏览器里。',
+  retry: 'Claude Code 会话（网页上的和 iTerm2 终端里的都算）这一轮因 API 报错停下时，自动在同一个会话里发「继续」，最多连续这么多次（网页会话依次等 15、30、60 秒再发，终端会话每次等 60 秒）。\n连续这么多次「继续」都还失败：自动写一份交接文件（这个会话的任务和进度摘录），新开一个会话读它接着做原来的任务（终端会话在同一个 iTerm2 标签里接上）。接替不限次数；会话栏会跟到新会话，没发出的草稿和排队的消息一起带过去。\n设成 0：一报错就直接新开会话接替。',
+}
 const SPAN_KINDS: { value: SpanKind; label: string; tip: string }[] = [
   { value: 'turn', label: '回复', tip: '每次回复从提问到这一轮结束画一段' },
   { value: 'model', label: '模型输出', tip: '只画模型在生成的时段（含等接口），跑工具的时间不算' },
@@ -627,26 +635,26 @@ onBeforeUnmount(() => {
     </aside>
     <el-dialog v-model="settingsOpen" title="会话栏设置" width="min(360px, 92vw)" append-to-body>
       <div class="setting">
-        <span class="setting-label" title="每组的生命周期从多久以前画起：取组里最早创建的会话，但最多回看到这里；不限 = 从最早创建的会话画起">生命周期</span>
+        <span class="setting-label">生命周期<HelpMark :text="HELP.axis" /></span>
         <el-radio-group :model-value="axisHours" size="small" @update:model-value="(v) => setAxisHours(Number(v))">
           <el-radio-button v-for="r in AXIS_RANGES" :key="r.hours" :value="r.hours">{{ r.label.replace('最近 ', '') }}</el-radio-button>
         </el-radio-group>
       </div>
       <div class="setting">
-        <span class="setting-label" title="生命周期每段画的是什么时间">统计</span>
+        <span class="setting-label">统计<HelpMark :text="HELP.kind" /></span>
         <el-radio-group :model-value="spanKind" size="small" @update:model-value="(v) => setSpanKind(v as SpanKind)">
           <el-radio-button v-for="k in SPAN_KINDS" :key="k.value" :value="k.value" :title="k.tip">{{ k.label }}</el-radio-button>
         </el-radio-group>
       </div>
       <div class="setting">
-        <span class="setting-label" title="运行中的会话转圈的快慢：按最近一分钟平均吐 token 的速度，每这么多个 token 转一圈（每圈最快 0.3 秒、最慢 4 秒）；数越小转得越快">转速</span>
+        <span class="setting-label">转速<HelpMark :text="HELP.spin" /></span>
         <el-input-number :model-value="spinTokens" :min="1" :max="1000" size="small" controls-position="right"
                          @change="(v: number | undefined) => setSpinTokens(v ?? SPIN_TOKENS_DEFAULT)" />
         <span class="unit">token/圈</span>
       </div>
       <template v-if="chatSettings">
         <div class="setting">
-          <span class="setting-label" title="Claude Code 会话（网页和 iTerm2 终端里的都算）中途 API 报错时，在同一会话自动发「继续」，最多连续几次；用完仍失败就写交接文件、新开会话接着做，接替不限次数">自动继续</span>
+          <span class="setting-label">自动继续<HelpMark :text="HELP.retry" /></span>
           <el-input-number :model-value="chatSettings.chat_retry_max" :min="0" :max="20" size="small" controls-position="right"
                            @change="(v: number | undefined) => saveChatSetting('chat_retry_max', v ?? 0)" />
           <span class="unit">次</span>
@@ -709,7 +717,7 @@ onBeforeUnmount(() => {
 .group > .row-menu { flex: none; }
 .setting { display: flex; align-items: center; gap: 12px; }
 .setting + .setting { margin-top: 12px; }
-.setting-label { width: 72px; flex: none; color: #606266; font-size: 13px; cursor: help; }
+.setting-label { width: 84px; flex: none; display: flex; align-items: center; color: #606266; font-size: 13px; }
 .setting .el-input-number { width: 96px; }
 .unit { margin-left: -6px; color: #909399; font-size: 12px; }
 .side-settings { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin: 0 0 8px 6px; padding: 5px 10px; border: 0; border-radius: 6px; background: transparent; color: #909399; font: inherit; font-size: 13px; cursor: pointer; }
