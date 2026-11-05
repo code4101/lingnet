@@ -110,6 +110,8 @@ class Node:
         projects = lambda: [self.config()["cwd"], *_session_cwds()]
         self.skills = Skills(projects=projects)
         self.combos = for_node(self.dir, self.platform, host, self.config_store)
+        from lingnet.planner import Planner
+        self.planner = Planner(self)  # AI 排程：分析排队的消息，重排顺序、挑能并行的另开会话
         self.combos.app_harness["peer"] = lambda: self.config()["runtime"]
         self.combos.app_defaults["peer"] = lambda: self.config()["model"] or (
             self.chats[self.config()["runtime"]].default_model() if self.config()["runtime"] in self.chats else "")

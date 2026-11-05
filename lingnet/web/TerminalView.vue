@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'x-markdown-vue/style'
 
-import { errorMessage, useApi, type Attachment, type OutboxItem, type Session, type TerminalKey } from './api'
+import { errorMessage, useApi, type Attachment, type OutboxItem, type QueuePlan as QueuePlanState, type Session, type TerminalKey } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
 import { ComposerDraft } from './chat/composerDraft'
@@ -17,6 +17,7 @@ import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
 import { queuedAt, queuedTip } from './chat/time'
 import { useQueueDrag } from './chat/queueDrag'
+import QueuePlan from './chat/QueuePlan.vue'
 import { useStickToBottom } from './chat/stickToBottom'
 import { TerminalSessionCache } from './terminalSessionCache'
 
@@ -240,10 +241,18 @@ async function pullOutbox() {
   const ticket = ++outboxSeq
   try {
     const view = await api.outbox('claude-code', session.id)
-    if (ticket === outboxSeq && session.id === current.value.id) { outbox.value = view.items; failedTurn.value = !!view.failed_turn }
+    if (ticket === outboxSeq && session.id === current.value.id) { outbox.value = view.items; failedTurn.value = !!view.failed_turn; plan.value = view.plan ?? null }
   } catch { /* 下次轮询再取 */ }
 }
-watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; void pullOutbox() })
+watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; plan.value = null; void pullOutbox() })
+/** AI 排程：右键排队列表发起；终端会话不传模型，后端按会话记录里正在用的模型 */
+const plan = ref<QueuePlanState | null>(null)
+const startPlan = () => outboxAction(async () => { plan.value = await api.planOutbox('claude-code', current.value.id) })
+const dismissPlan = () => outboxAction(() => api.dismissPlan('claude-code', current.value.id))
+const planTip = (item: OutboxItem) => {
+  const reason = plan.value?.reasons?.[item.id]
+  return reason ? `${item.text}\n\nAI 排程：${reason}` : item.text
+}
 
 /** 报错停下时只在队首（下一条要发的）标出来，后面的照常显示排队中 */
 const heldId = computed(() => failedTurn.value ? outbox.value.find(item => item.state === 'pending' && !item.steer)?.id : undefined)
@@ -477,6 +486,8 @@ onBeforeUnmount(() => {
 
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
+        <QueuePlan :plan="plan" :movable="outbox.filter(queueDrag.movable).length" @start="startPlan" @dismiss="dismissPlan">
+        <div class="queue-rows">
         <div
           v-for="item in outbox" :key="item.id" class="queued"
           :class="[item.state, { movable: queueDrag.movable(item) && outbox.length > 1, lifted: queueDrag.dragging.value === item.id }, queueDrag.side(item) && `drop-${queueDrag.side(item)}`]"
@@ -491,7 +502,7 @@ onBeforeUnmount(() => {
           />
           <span
             v-else class="queued-text" :class="{ editable: editable(item) }"
-            :title="editable(item) ? '点击修改' : item.text" @click="editItem(item)"
+            :title="editable(item) ? '点击修改' : planTip(item)" @click="editItem(item)"
           ><QueuedText :text="item.text" :attachments="item.attachments" /></span>
           <span v-if="editable(item)" class="queued-tools">
             <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
@@ -499,6 +510,8 @@ onBeforeUnmount(() => {
             <button title="删除" @click="removeItem(item)">✕</button>
           </span>
         </div>
+        </div>
+        </QueuePlan>
       </div>
       <div v-if="images.length" class="images">
         <span v-for="image in images" :key="image.tag" class="image-chip" :title="image.file.name">
@@ -541,6 +554,7 @@ onBeforeUnmount(() => {
 .choice-option:hover { border-color: #409eff; color: #409eff; }
 .choice-option.selected { border-color: #409eff; }
 .queue { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
+.queue-rows { display: flex; flex-direction: column; gap: 2px; }
 .queued { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: #f5f7fa; font-size: 13px; color: #606266; }
 .queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-text.editable { cursor: text; }
