@@ -118,14 +118,16 @@ class Planner:
         return frozenset((row["id"], row["text"]) for row in rows if row["state"] == "pending" and not row["steer"])
 
     def auto_gate(self, ai: str, session_id: str, rows: list[dict[str, Any]]) -> bool:
-        """发件箱每次检查会话时调：开了 AI 调度、队列变了就后台重新排程。返回 True 表示排程还没出结果，下一条先别发。"""
+        """发件箱每次检查会话时调：开了 AI 调度、队列变了就后台重新排程。返回 True 表示排程还没出结果，下一条先别发。
+        rows 只是发件箱手上的快照，不拿来判断（见下）。"""
         settings = self.node.store.outbox_autoplan(ai, session_id)
         if settings is None or self.node.store.outbox_paused(ai, session_id):
             return False
         key = (ai, session_id)
         if (self.plans.get(key) or {}).get("state") == "running":
             return True
-        shape = self._shape(rows)
+        # 现读队列：发件箱传来的是这次检查开头的快照，排程恰好在这期间结束的话，快照里还有已分出去并行的那几条
+        shape = self._shape(self.node.store.list_outbox(ai, session_id))
         if len(shape) < AUTO_MIN or self.planned.get(key) == shape:
             return False
         try:

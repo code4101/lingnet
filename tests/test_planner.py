@@ -83,3 +83,19 @@ def test_auto_gate_replans_when_queue_changes(tmp_path):
     assert gate() is False and len(started) == 2  # 只剩一条：没得排
     planner.set_auto("claude-code", "s1", False)
     assert store.outbox_autoplan("claude-code", "s1") is None
+
+
+def test_auto_gate_ignores_stale_snapshot(tmp_path):
+    """排程刚结束、发件箱手上还是排程前的快照（含已分出去并行的）：不该再排一次。"""
+    store = Store(tmp_path / "l.db")
+    planner = Planner(SimpleNamespace(store=store, outbox=Outbox(store, SimpleNamespace(list=lambda: []), {})))
+    started = []
+    planner.start = lambda *a, **k: started.append(a)
+    for t in "abc":
+        store.add_outbox(ai="claude-code", session_id="s1", channel="chat", text=t, attachments=[], steer=False, options={}, pid=0)
+    planner.set_auto("claude-code", "s1", True)
+    stale = store.list_outbox("claude-code", "s1")
+    store.remove_outbox(stale[2]["id"])  # c 分出去并行了
+    planner._settled(("claude-code", "s1"))
+    planner.plans[("claude-code", "s1")] = {"state": "done"}
+    assert planner.auto_gate("claude-code", "s1", stale) is False and not started
