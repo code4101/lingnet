@@ -563,7 +563,7 @@ onBeforeUnmount(() => {
 .queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-text.editable { cursor: text; }
 .queued-edit { flex: 1; min-width: 0; font: inherit; border: 1px solid #409eff; border-radius: 4px; padding: 2px 6px; outline: none; resize: vertical; }
-.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #e9ecf1; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
+.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #e9ecf1; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .queued-state.held { background: #fdf6ec; color: #e6a23c; }
 .queued.failed, .queued.uncertain { background: #fef0f0; }
 .queued.movable { cursor: grab; }

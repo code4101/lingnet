@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortStamp } from './chat/time'
 /** 会话右侧状态格：运行中转圈、等审批闪红点、未读数，其余显示最后活动时间（前缀红点=API 报错中断，蓝点=跑完没看）。
  *  电脑侧栏和会话下拉共用。颜色取外层 --ai 变量。 */
 import type { Session } from './api'
@@ -22,18 +23,6 @@ function spinStyle(s: Session) {
 }
 const spinTip = (s: Session) => [`${s.agents ?? 1} 个代理在跑（${s.agents ?? 1} 段弧）`,
   s.tokens_per_sec ? `平均约 ${s.tokens_per_sec} tokens/秒，每 ${spinTokens.value} 个 token 转一圈` : '最近一分钟没出 token，暂停不转'].join('\n')
-/** 今天 时:分，本周内 周一16:40，更早 月-日 时:分，跨年再加年。 */
-function shortStamp(ms: number) {
-  if (!ms) return ''
-  const d = new Date(ms), now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.toDateString() === now.toDateString()) return time
-  // 本周（周一到周日）内的写星期几，更早的写日期，免得上周一和本周一混淆
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getDay() + 6) % 7)
-  if (d >= monday) return `周${'日一二三四五六'[d.getDay()]}${time}`
-  const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
-  return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}-${day}`
-}
 </script>
 
 <template>

@@ -1176,7 +1176,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .queued-files { flex: none; display: flex; align-items: center; gap: 3px; max-width: 40%; overflow: hidden; }
 .queued-files img { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; border: 1px solid #ebeef5; }
 .queued-file { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; }
-.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
+.queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #f2f3f5; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .queued-state.failed { background: #fde2e2; color: #f56c6c; }
 .queued-state.held { background: #fdf6ec; color: #e6a23c; }
 .queued.sending .queued-text { color: #a8abb2; }

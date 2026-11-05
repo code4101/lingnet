@@ -18,9 +18,20 @@ export function formatStamp(ms: number) {
   return `${day} ${time}`
 }
 
+/** 短时间（会话栏、排队消息共用）：今天 21:44；往前 6 天内 周三21:44（星期几不会重复）；更早 11/5；跨年 25/11/5。 */
+export function shortStamp(ms: number, now = new Date()) {
+  if (!ms) return ''
+  const d = new Date(ms), pad = (n: number) => String(n).padStart(2, '0')
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (d.toDateString() === now.toDateString()) return time
+  if (d >= new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)) return `周${'日一二三四五六'[d.getDay()]}${time}`
+  const day = `${d.getMonth() + 1}/${d.getDate()}`
+  return d.getFullYear() === now.getFullYear() ? day : `${String(d.getFullYear()).slice(2)}/${day}`
+}
+
 /** 排队消息的时间标签：最后编辑（或加入队列）的时间，格式同会话栏；悬停看完整时间。时间戳是秒。 */
 export function queuedAt(item: { created_at: number; updated_at?: number }) {
-  return formatStamp((item.updated_at || item.created_at) * 1000)
+  return shortStamp((item.updated_at || item.created_at) * 1000)
 }
 export function queuedTip(item: { created_at: number; updated_at?: number }) {
   const at = new Date((item.updated_at || item.created_at) * 1000)
