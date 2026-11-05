@@ -31,6 +31,7 @@ import { usePriorityShrink } from './composerShrink'
 import QueuePlan from './QueuePlan.vue'
 import QueuedComments from './QueuedComments.vue'
 import { queuedAt, queuedTip } from './time'
+import { claim, drop, isRestarting, localItems, sameSession, stash } from './localOutbox'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
@@ -667,15 +668,17 @@ async function enqueue(input: { text: string; ready: Pending[] }, steer = false)
   onDraftChange()
   const snapshot = savedDraft.snapshot()
   starting.value = true
+  const item = {
+    id: crypto.randomUUID().replace(/-/g, ''), channel: 'chat' as const, text: input.text, steer,
+    attachments: input.ready.map(p => p.uploaded!), options: runOptions(),
+  }
   try {
-    const result = await api.addOutbox(ai, id, {
-      id: crypto.randomUUID().replace(/-/g, ''), channel: 'chat', text: input.text, steer,
-      attachments: input.ready.map(p => p.uploaded!),
-      options: { permission_mode: permissionMode.value, model: model.value, effort: effort.value, cwd: runCwd(), resource: resource.value, embedded: props.embedded ? '1' : '' },
-    })
+    const result = await api.addOutbox(ai, id, item)
     acknowledgeInput(snapshot, input.ready)
     adoptOutbox(id, result)
   } catch (error) {
+    // 灵网在重启：先存在浏览器里排着，回来后补发
+    if (isRestarting(error)) { stash({ ...item, ai, session_id: id }); acknowledgeInput(snapshot, input.ready); return }
     ElMessage.error(errorMessage(error))
   } finally {
     starting.value = false
@@ -698,6 +701,44 @@ function onComposerKeydown(event: KeyboardEvent) {
   acceptSuggestion(event)
 }
 
+/** 这一轮的设置（发件箱条目、浏览器暂存都用） */
+const runOptions = () => ({ permission_mode: permissionMode.value, model: model.value, effort: effort.value, cwd: runCwd(), resource: resource.value, embedded: props.embedded ? '1' : '' })
+/** 灵网重启期间存在浏览器里的（localOutbox.ts）：这个会话的照样排在队列里；新对话的只在发起它的页面显示 */
+const mine = new Set<string>()
+const localQueued = computed(() => localItems.value.filter(item => sameSession(item, ai, sessionId.value) && (item.session_id || mine.has(item.id))))
+let flushing = false
+/** 灵网回来后按顺序补发；还在重启就等下一次（约 3 秒一次） */
+async function flushLocal() {
+  if (flushing) return
+  flushing = true
+  try {
+    for (const id of mine) claim(id, true)  // 这个页面还开着：续上认领，别的页面别接手
+    for (const item of localItems.value.filter(i => i.ai === ai)) {
+      try {
+        if (item.session_id) {
+          const result = await api.addOutbox(ai, item.session_id, { id: item.id, channel: 'chat', text: item.text, steer: item.steer, attachments: item.attachments, options: item.options })
+          drop(item.id)
+          adoptOutbox(item.session_id, result)
+        } else {
+          if (!claim(item.id, mine.has(item.id))) continue
+          const o = item.options
+          const summary = await api.startRun(ai, item.text, null, o.permission_mode as PermissionMode, item.attachments, o.model, o.effort, o.cwd, o.resource, !!o.embedded)
+          drop(item.id)
+          if (mine.delete(item.id) && !sessionId.value && !attachedRun) { echoSent(item.text, []); attach(summary, 0) }
+          emit('changed')
+        }
+      } catch (error) {
+        if (isRestarting(error)) return
+        drop(item.id)  // 别的错误：不再重试，原文放进提示里
+        ElMessage.error(`暂存的消息没能发出（${errorMessage(error)}）：${item.text.slice(0, 40)}`)
+      }
+    }
+  } finally {
+    flushing = false
+  }
+}
+const removeLocal = (id: string) => { drop(id); mine.delete(id) }
+
 /** 开始新的一轮；fromInput：确认接收后，仅清理提交时的那一版草稿。 */
 async function send(text: string, ready: Pending[], fromInput = false) {
   onDraftChange()
@@ -719,6 +760,14 @@ async function send(text: string, ready: Pending[], fromInput = false) {
     emit('changed')
     return true
   } catch (error) {
+    // 灵网在重启：新对话也先存在浏览器里，回来后开起来
+    if (fromInput && isRestarting(error)) {
+      const id = crypto.randomUUID().replace(/-/g, '')
+      mine.add(id)  // 先记下再存：存进去时队列就要显示它
+      stash({ id, ai, session_id: null, text, attachments: ready.map(p => p.uploaded!), steer: false, options: runOptions() })
+      acknowledgeInput(snapshot, ready)
+      return true
+    }
     // 没发出去：原文和附件还在输入框里，改了再发
     ElMessage.error(errorMessage(error))
     return false
@@ -878,12 +927,14 @@ watch(() => props.runId, (next, previous) => {
 // 发件箱按会话从灵网取：切会话、新会话拿到 id 时取一次，之后定时取（后台派发、别的页面改动都跟得上）
 watch(sessionId, () => { queued.value = []; queuePaused.value = false; void pullOutbox() })
 let outboxTimer = 0
+let localTimer = 0
 onMounted(() => {
   // 上下键按屏幕上折出来的行移动光标（XSender 自带的是按段落跳）
   ;(sender.value?.$el as HTMLElement | undefined)?.addEventListener('keydown', keepVisualLineArrows, true)
   void openSession(sessionId.value)
   void pullOutbox()
   outboxTimer = window.setInterval(() => { if (document.visibilityState === 'visible') void pullOutbox() }, 1500)
+  localTimer = window.setInterval(() => { if (localItems.value.some(i => i.ai === ai)) void flushLocal() }, 3000)
   // 不用输入框自带的自动聚焦：切换会话时本组件会重建，自带的聚焦会抢走侧栏重命名框等别处的焦点。
   // 等编辑器就绪后，只在页面上没有别的焦点时才聚焦输入框。
   let tries = 0
@@ -895,7 +946,7 @@ onMounted(() => {
   }
   setTimeout(focusWhenReady, 100)
 })
-onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval(outboxTimer) })
+onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval(outboxTimer); clearInterval(localTimer) })
 </script>
 
 <template>
@@ -965,7 +1016,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           </div>
         </div>
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
-        <div v-if="queued.length" class="queue">
+        <div v-if="queued.length || localQueued.length" class="queue">
           <div v-if="queuePaused && !running" class="queue-paused">
             <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '这一轮没正常跑完，队列已暂停' }}</span>
             <button class="queue-resume" @click="resumeQueue">继续</button>
@@ -1018,6 +1069,20 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             </div>
           </div>
           </QueuePlan>
+          <div v-if="localQueued.length" class="queue-list">
+            <div v-for="item in localQueued" :key="item.id" class="queued local">
+              <span class="queued-state held" title="灵网正在重启，这条先存在浏览器里，回来后自动发出">等灵网重启</span>
+              <span class="queued-text" :title="item.text">{{ item.text || (item.attachments.length ? '' : '（空）') }}</span>
+              <span v-if="item.attachments.length" class="queued-files">
+                <QueuedImage v-for="p in item.attachments" :key="p.path" :attachment="p" />
+              </span>
+              <span class="queued-tools">
+                <button class="queued-icon" title="删除这条（不再发）" @click="removeLocal(item.id)">
+                  <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg>
+                </button>
+              </span>
+            </div>
+          </div>
         </div>
         <XSender
           ref="sender" variant="updown" :submit-type="narrow ? 'shiftEnter' : 'enter'" :loading="starting || !!awaitingInput || (running && !draft && !pending.length)" :auto-focus="false"

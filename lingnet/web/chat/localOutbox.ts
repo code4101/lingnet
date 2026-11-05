@@ -6,7 +6,7 @@ import { ref } from 'vue'
 import type { Attachment } from '../api'
 
 const KEY = 'lingnet:local-outbox'
-/** 新对话的补发会真的开一轮：某个标签页认领后这么久内别的标签页不再发 */
+/** 新对话的补发会真的开一轮，只能一个页面发：认领后这么久内别的页面不发 */
 const CLAIM_MS = 30_000
 
 export interface LocalItem {
@@ -33,14 +33,14 @@ function write(items: LocalItem[]) {
 export const localItems = ref<LocalItem[]>(read())
 try { window.addEventListener('storage', event => { if (event.key === KEY) localItems.value = read() }) } catch { /* 无窗口 */ }
 
-export const stash = (item: Omit<LocalItem, 'created_at'>) => write([...read(), { ...item, created_at: Date.now() / 1000 }])
+export const stash = (item: Omit<LocalItem, 'created_at'>) => write([...read(), { ...item, created_at: Date.now() / 1000, claimed_at: Date.now() }])
 export const drop = (id: string) => write(read().filter(item => item.id !== id))
 export const sameSession = (item: LocalItem, ai: string, sessionId: string | null) => item.ai === ai && item.session_id === sessionId
 
-/** 认领一条新对话的补发；别的标签页刚认领过就返回 false */
-export function claim(id: string): boolean {
+/** 认领一条新对话的补发：发起它的页面（own）每次补发都续上认领；别的页面只在它关掉 CLAIM_MS 以后才接手 */
+export function claim(id: string, own: boolean): boolean {
   const items = read(), item = items.find(i => i.id === id)
-  if (!item || (item.claimed_at && Date.now() - item.claimed_at < CLAIM_MS)) return false
+  if (!item || (!own && item.claimed_at && Date.now() - item.claimed_at < CLAIM_MS)) return false
   item.claimed_at = Date.now()
   write(items)
   return true
