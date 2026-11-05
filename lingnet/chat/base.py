@@ -85,7 +85,7 @@ class Run(ABC):
         #: yellow 正在跑；red 因 API 报错停着（等续流「继续」、接替新会话，或已放弃）；green 这一轮正常出了结果或正常结束。
         #: 只看显式的灯，不从「空闲」「出过结果」去猜：报错时 CC 也会出一个结果、进程也会空闲。
         self.light = "yellow"
-        #: 为了发引导的消息被打断（Codex 不能执行中追加）：停下时只提示一句，不算报错
+        #: 为了发引导的消息被打断（不能执行中追加的 AI）：停下时只提示一句，不算报错
         self.steered_off = False
         self.started_at = int(time.time() * 1000)
         self.events: list[dict[str, Any]] = []

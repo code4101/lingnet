@@ -2,7 +2,7 @@
 
 页面上回车后消息先落进灵网库，由后台一条一条派发：
 - 排队的一次只发一条：会话空闲才发，每条各成一轮，这一轮跑完再发下一条。
-- 「引导」：这一条不等。能执行中追加的（Claude Code）立刻并入正在跑的这一轮；不能的（Codex）先打断这一轮，
+- 「引导」：这一条不等。能执行中追加的（Claude Code、Codex app-server 的 turn/steer）立刻并入正在跑的这一轮；不能的先打断这一轮，
   停下后第一个发它（不暂停队列）。
 - 一轮因 API 报错停下时不算跑完：队列原样等着，续流的「继续」（或手动发的）正常跑完一轮才往下发。
 - 队列跟着会话走，不跟页面条目：/clear 换 id 按进程跟；续流接替、换新按新会话首条提问里的交接文件跟到新会话，
@@ -375,7 +375,7 @@ class Outbox:
                 if busy.steerable:
                     await self._steer(chat, busy, row)
                 elif busy.id not in self.forced_runs:
-                    # 不能执行中追加（Codex）：打断这一轮，停下后第一个发这条，不暂停队列
+                    # 不能执行中追加的 AI：打断这一轮，停下后第一个发这条，不暂停队列
                     self.forced_runs.add(busy.id)
                     busy.steered_off = True
                     await busy.interrupt()

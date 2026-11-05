@@ -541,7 +541,7 @@ function onDrop(event: DragEvent) {
 /** 发消息一律先进灵网发件箱（见 lingnet/outbox.py，所有会话、所有 AI 同一套）：存在灵网库里，刷新页面、灵网重启都不丢；
  *  灵网后台一条一条发，这一轮跑完才发下一条，每条各成一轮。没发出去的留在原位标「未能发送」，可就地改、重发。
  *  手动停止后队列暂停，点「继续」才往下发。「立即发送」（引导）：能执行中追加的（Claude Code）并入正在跑的这一轮，
- *  不能的（Codex）先打断这一轮再发这条；输入框里 ⌘/Ctrl+回车 同样是引导。还没有会话 id 的新会话，第一条直接开一轮。 */
+ *  不能的先打断这一轮再发这条；输入框里 ⌘/Ctrl+回车 同样是引导。还没有会话 id 的新会话，第一条直接开一轮。 */
 const queued = ref<OutboxItem[]>([])
 const queuePaused = ref(false)
 const queueHolding = ref(false)
@@ -967,7 +967,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
               >立即发送</button>
               <button
                 v-else-if="run" class="queued-steer" :disabled="item.state === 'sending'"
-                title="立即发送：Codex 不能插进正在跑的一轮，先打断它再发这条" @click="steerQueued(item)"
+                title="立即发送：这个 AI 不能插进正在跑的一轮，先打断它再发这条" @click="steerQueued(item)"
               >立即发送</button>
             </div>
           </div>

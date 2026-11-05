@@ -5,7 +5,7 @@ import pytest
 
 from lingnet.chat import codex as codex_module
 from lingnet.chat.codex import CodexChat, message_items, tool_call
-from lingnet.runtime.codex import codex_command
+from lingnet.runtime.codex import codex_app_server_command, codex_command
 from tests.test_lingnet import ADMIN, client, lingnet, runs  # noqa: F401  复用节点与应用夹具
 
 URL = "/api/lingnet/admin/chat/codex"
@@ -76,19 +76,55 @@ def test_history_sessions_and_items(lingnet, tmp_path, monkeypatch):
         chat.session_items("missing")
 
 
+#: app-server 里同一轮的通知（v2 协议，字段驼峰），turn/start 之后依次发出
+V2_NOTIFICATIONS = [
+    {"method": "turn/started", "params": {"turn": {"id": "turn-1", "status": "inProgress"}}},
+    {"method": "item/completed", "params": {"item": {"id": "u0", "type": "userMessage", "content": [{"type": "text", "text": "看看根目录"}]}}},
+    {"method": "item/completed", "params": {"item": {"id": "i0", "type": "reasoning", "summary": ["先看看"], "content": []}}},
+    {"method": "item/started", "params": {"item": {"id": "i1", "type": "commandExecution", "command": "/bin/zsh -lc 'ls / | head -1'",
+                                                   "aggregatedOutput": None, "exitCode": None, "status": "inProgress"}}},
+    {"method": "item/completed", "params": {"item": {"id": "i1", "type": "commandExecution", "command": "/bin/zsh -lc 'ls / | head -1'",
+                                                     "aggregatedOutput": "Applications\n", "exitCode": 0, "status": "completed"}}},
+    {"method": "item/completed", "params": {"item": {"id": "i2", "type": "agentMessage", "text": "根目录第一项是 Applications"}}},
+    {"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": {"inputTokens": 10, "outputTokens": 5}}}},
+    {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}},
+]
+
+FAKE_APP_SERVER = """
+import json, sys
+from pathlib import Path
+log = Path(sys.argv[1])
+log.write_text(" ".join(sys.argv[2:]) + "\\n", encoding="utf-8")
+notes = json.loads(sys.argv[-1])
+for line in sys.stdin:
+    msg = json.loads(line)
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(msg, ensure_ascii=False) + "\\n")
+    method, rid = msg.get("method"), msg.get("id")
+    if rid is None:
+        continue
+    result = {}
+    if method in ("thread/start", "thread/resume"):
+        result = {"thread": {"id": msg["params"].get("threadId") or "th-1"}}
+    elif method == "turn/start":
+        result = {"turn": {"id": "turn-1", "status": "inProgress"}}
+    print(json.dumps({"id": rid, "result": result}), flush=True)
+    if method == "turn/start":
+        for note in notes:
+            print(json.dumps(note, ensure_ascii=False), flush=True)
+"""
+
+
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
-    """假的 codex：记录参数和 stdin，按 LIVE_EVENTS 输出事件。"""
-    script = tmp_path / "codex"
+    """假的 codex app-server：记录命令行和收到的 JSON-RPC，turn/start 后按 V2_NOTIFICATIONS 发通知。"""
+    script = tmp_path / "fake_app_server.py"
     log = tmp_path / "codex.log"
-    script.write_text(
-        "import sys\nfrom pathlib import Path\n"
-        f"Path({str(log)!r}).write_text(' '.join(sys.argv[1:]) + '\\n' + sys.stdin.read(), encoding='utf-8')\n"
-        f"print({chr(10).join(json.dumps(event, ensure_ascii=False) for event in LIVE_EVENTS)!r})\n",
-        encoding="utf-8")
-    monkeypatch.setattr(CodexChat, "executable", lambda self: str(script))
-    monkeypatch.setattr(codex_module, "codex_command", lambda executable, **kwargs:
-                        [sys.executable, *codex_command(executable, **kwargs)])
+    script.write_text(FAKE_APP_SERVER, encoding="utf-8")
+    monkeypatch.setattr(CodexChat, "executable", lambda self: "/bin/codex")
+    monkeypatch.setattr(codex_module, "codex_app_server_command", lambda executable, **kwargs:
+                        [sys.executable, str(script), str(log), *codex_app_server_command(executable, **kwargs)[1:],
+                         json.dumps(V2_NOTIFICATIONS, ensure_ascii=False)])
     return log
 
 
@@ -109,8 +145,11 @@ def test_run_streams_codex_events(client, fake_codex):
     assert [e["type"] for e in events] == ["session", "items", "items", "items", "items", "result", "done"]
     assert events[2]["items"][0]["name"] == "Bash" and events[3]["items"][0]["kind"] == "tool_result"
     assert events[-1]["session_id"] == "th-1"
-    args = fake_codex.read_text()
-    assert "exec --json" in args and 'sandbox_mode="danger-full-access"' in args and args.rstrip().endswith("看看根目录")
+    args, *calls = fake_codex.read_text(encoding="utf-8").splitlines()
+    assert args.startswith("app-server") and 'sandbox_mode="danger-full-access"' in args
+    turn = next(json.loads(c) for c in calls if json.loads(c).get("method") == "turn/start")
+    assert turn["params"]["threadId"] == "th-1" and turn["params"]["input"][0]["text"] == "看看根目录"
+    assert events[-2]["tokens"] == {"input": 10, "output": 5}
     assert client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "x", "permission_mode": "bypassPermissions"}).status_code == 409
 
 
@@ -164,7 +203,7 @@ def test_uploads_and_attachments(client, lingnet, fake_codex, tmp_path):
     run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "", "attachments": [image, text]}).json()
     list(stream(client, run["run_id"]))
     log = fake_codex.read_text()
-    assert f"--image={image['path']}" in log and text["path"] in log  # 图片走 --image，其他文件以路径写进消息
+    assert f'"type": "localImage", "path": "{image['path']}"' in log and text["path"] in log  # 图片走 localImage，其他文件以路径写进消息
     # 只能引用上传目录里的文件。
     outside = tmp_path / "secret.txt"
     outside.write_text("x")

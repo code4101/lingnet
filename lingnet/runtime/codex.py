@@ -1,4 +1,4 @@
-"""Codex 运行时：codex exec --json 单轮执行，exec resume 接续同一 Codex 会话。
+"""Codex 运行时（自动任务等）：codex exec --json 单轮执行；灵网会话里的 Codex 走 app-server（见 chat/codex.py）以便引导，exec resume 接续同一 Codex 会话。
 
 权限模式沿用节点的统一取值，映射到 Codex 的沙箱：default/plan → read-only，acceptEdits → workspace-write，
 bypassPermissions → danger-full-access。exec 是非交互模式，不会弹审批。
@@ -29,12 +29,10 @@ def _toml(value: Any) -> str:
 CODEX_RESOURCE_KEY_ENV = "LINGNET_CODEX_API_KEY"
 
 
-def codex_command(executable: str, *, sandbox: str, resume: str | None = None, model: str = "",
-                  mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
-                  images: list[str] | None = None, channel: dict[str, Any] | None = None) -> list[str]:
-    """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。
-    channel 是 AI 搭配给的渠道（Combos.session_channel）：自带账号或没给就用 Codex 自己的配置，否则接到那个供应。"""
-    command = [executable, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check"]
+def codex_config(*, sandbox: str, mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
+                 channel: dict[str, Any] | None = None) -> list[str]:
+    """exec 与 app-server 共用的 -c 覆盖项。channel 是 AI 搭配给的渠道（Combos.session_channel）：
+    自带账号或没给就用 Codex 自己的配置，否则接到那个供应。"""
     config = {"sandbox_mode": sandbox, **(extra_config or {})}
     if channel and not channel["account"]:
         config["model_provider"] = "lingnet_combo"
@@ -44,15 +42,31 @@ def codex_command(executable: str, *, sandbox: str, resume: str | None = None, m
         for key in ("command", "args", "env"):
             if key in server:
                 config[f"mcp_servers.{name}.{key}"] = server[key]
-        # 灵网工具在任何沙箱下都放行，否则非交互的 exec 会直接拒绝。
+        # 灵网工具在任何沙箱下都放行，否则非交互运行会直接拒绝。
         config[f"mcp_servers.{name}.default_tools_approval_mode"] = "approve"
+    args: list[str] = []
     for key, value in config.items():
-        command += ["-c", f"{key}={_toml(value)}"]
+        args += ["-c", f"{key}={_toml(value)}"]
+    return args
+
+
+def codex_command(executable: str, *, sandbox: str, resume: str | None = None, model: str = "",
+                  mcp_servers: dict[str, Any] | None = None, extra_config: dict[str, Any] | None = None,
+                  images: list[str] | None = None, channel: dict[str, Any] | None = None) -> list[str]:
+    """组装 codex exec 命令；提示词从 stdin 读入（参数 "-"），避免长文本和以 - 开头的内容出问题。"""
+    command = [executable, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check",
+               *codex_config(sandbox=sandbox, mcp_servers=mcp_servers, extra_config=extra_config, channel=channel)]
     if model:
         command += ["-m", model]
     # --image 可以接多个值，写成 --image=路径，避免把后面的会话 id 和 "-" 也当成图片。
     command += [f"--image={path}" for path in images or []]
     return [*command, *([resume] if resume else []), "-"]
+
+
+def codex_app_server_command(executable: str, *, sandbox: str, mcp_servers: dict[str, Any] | None = None,
+                             channel: dict[str, Any] | None = None) -> list[str]:
+    """codex app-server：stdio 上的 JSON-RPC，能在一轮进行中 turn/steer 追加消息（灵网会话的 Codex 用它）。"""
+    return [executable, "app-server", *codex_config(sandbox=sandbox, mcp_servers=mcp_servers, channel=channel)]
 
 
 def codex_env(executable: str, channel: dict[str, Any] | None = None) -> dict[str, str]:

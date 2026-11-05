@@ -15,7 +15,7 @@
 供应（人）        宿主页面：会话（含与其他设备的消息与文件）/ 技能 / 记忆 / 反馈 / 设备设置
 角色层            lingnet/roles.py      设备主体、秘书管家……（提示词 + 口吻）
 运行时适配层      lingnet/runtime/      Runtime 抽象基类：Claude Code、Codex（接待其他设备的请求）
-本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（exec --json）
+本机对话          lingnet/chat/         ChatBackend 抽象基类：Claude Code（agent-sdk，流式 + 网页审批）、Codex（app-server JSON-RPC，可引导）
 CC 终端           lingnet/terminals.py  公共会话、历史、名称和消息展示；terminal_backends/ 分离普通版与 iTerm2 联动版
 节点核心          lingnet/node.py       会话·轮次（自带 SQLite）、调用链、通知、系统提示词
 网络层            lingnet/api.py        节点接口（令牌）+ 管理接口（宿主管理员）

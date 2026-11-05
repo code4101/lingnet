@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from lingnet.runtime.codex import codex_command, codex_env
+from lingnet.runtime.codex import codex_app_server_command, codex_env
 
 from .base import ChatBackend, ChatError, Run, iso_ms, merge_thinking, message_id, with_file_note
 
@@ -195,13 +195,45 @@ def thread_provider(session_id: str | None, home: Path | None = None) -> str:
 
 # ---------- 运行 ----------
 
+def _camel_keys(value: Any) -> Any:
+    """app-server（v2 协议）的条目字段是驼峰，换成 exec / 会话记录的下划线写法，复用 tool_call / message_items。"""
+    if isinstance(value, list):
+        return [_camel_keys(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {_snake(key): _camel_keys(item) for key, item in value.items()}
+
+
+def v2_item(item: dict[str, Any]) -> dict[str, Any]:
+    """app-server 的 ThreadItem → exec 的条目格式。"""
+    item = _camel_keys(item)
+    if item.get("status") == "inProgress" or item.get("status") == "in_progress":
+        item["status"] = "in_progress"
+    kind = _snake(item.get("type") or "")
+    if kind == "file_change":
+        item["changes"] = [{"path": c.get("path", ""), "kind": (c.get("kind") or {}).get("type", "update")
+                            if isinstance(c.get("kind"), dict) else c.get("kind", "update")} for c in item.get("changes") or []]
+    elif kind == "reasoning":
+        item["text"] = "\n\n".join(item.get("summary") or item.get("content") or [])
+    return item
+
+
 class CodexRun(Run):
+    """一轮 = 一个 codex app-server 进程：thread/start 或 thread/resume 后 turn/start，跑完就退出。
+    跑的过程中能 turn/steer 追加消息（引导），停止用 turn/interrupt，不用杀进程。"""
     backend: CodexChat
+    steerable = True
 
     def __init__(self, *args: Any):
         super().__init__(*args)
         self.proc: asyncio.subprocess.Process | None = None
         self.failed = False
+        self.turn_id = ""
+        self._next_id = 0
+        self._calls: dict[int, asyncio.Future] = {}
+        self._turn_done: asyncio.Future | None = None
+        self._tokens: dict[str, Any] = {}
+        self._error = ""  # 最近一次不再重试的报错（turn/completed 失败时没带原因就用它）
 
     async def execute(self) -> None:
         command_match = _GOAL_COMMAND.match(self.prompt.strip()) if self.session_id else None
@@ -225,34 +257,163 @@ class CodexRun(Run):
         elif provider == "lingnet_combo" and (not channel or channel["account"]):
             self.emit({"type": "error", "message": "这个会话是用 AI 搭配的 API 渠道开的，Codex 不许中途换成自带账号；选回一个 API 渠道再发"})
             return
-        command = codex_command(executable, sandbox=self.permission_mode, resume=self.session_id, model=model,
-                                channel=channel,
-                                extra_config={"model_reasoning_effort": self.effort} if self.effort else None,
-                                mcp_servers=node.mcp_servers(node.new_trace()),
-                                images=[a["path"] for a in self.attachments if a["kind"] == "image"])
+        command = codex_app_server_command(executable, sandbox=self.permission_mode, channel=channel,
+                                           mcp_servers=node.mcp_servers(node.new_trace()))
+        cwd = self.cwd or self.backend.session_cwd(self.session_id)
         self.proc = await asyncio.create_subprocess_exec(
-            *node.platform.resolve_command(command), cwd=self.cwd or self.backend.session_cwd(self.session_id),
+            *node.platform.resolve_command(command), cwd=cwd or None,
             env=codex_env(executable, channel), limit=16 * 1024 * 1024, **node.platform.popen_kwargs(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        self.proc.stdin.write(with_file_note(self.prompt, self.attachments).encode("utf-8"))
-        await self.proc.stdin.drain()
-        self.proc.stdin.close()
-        started: set[str] = set()
-        failed = False
-        async for raw in self.proc.stdout:
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            failed = self.handle(event, started) or failed
-        stderr = (await self.proc.stderr.read()).decode("utf-8", "replace")
-        code = await self.proc.wait()
-        # 停止、引导打断时 Windows 上进程以 1 退出（Unix 是负数），stderr 只是 Codex 的日志，不当报错
-        if code and not failed and code > 0 and not self.interrupted:
-            self.emit({"type": "error", "message": f"Codex 退出码 {code}：{stderr.strip()[-500:]}"})
-        self.failed = failed or bool(code)
+        self._turn_done = asyncio.get_running_loop().create_future()
+        reader = asyncio.create_task(self._read())
+        stderr = asyncio.create_task(self.proc.stderr.read())
+        try:
+            await self._call("initialize", {"clientInfo": {"name": "lingnet", "title": "灵网", "version": "1"}, "capabilities": None})
+            self._send({"method": "initialized"})
+            thread = {"cwd": cwd or None, "approvalPolicy": "never", "sandbox": self.permission_mode, "model": model or None}
+            if self.session_id:
+                opened = await self._call("thread/resume", {"threadId": self.session_id, **thread})
+            else:
+                opened = await self._call("thread/start", thread)
+            self.session_id = (opened.get("thread") or {}).get("id") or self.session_id
+            self.emit({"type": "session", "session_id": self.session_id, "permission_mode": self.permission_mode})
+            turn = {"threadId": self.session_id, "input": self._input(self.prompt, self.attachments)}
+            if model:
+                turn["model"] = model
+            if self.effort:
+                turn["effort"] = self.effort
+            started = await self._call("turn/start", turn)
+            self.turn_id = self.turn_id or (started.get("turn") or {}).get("id") or ""
+            await asyncio.wait({self._turn_done, reader}, return_when=asyncio.FIRST_COMPLETED)
+        except ChatError as exc:
+            if not self.interrupted:
+                self.emit({"type": "error", "message": str(exc)})
+            self.failed = True
+        finally:
+            await self._close()
+            reader.cancel()
+        if not self._turn_done.done() and not self.interrupted:
+            # 进程没等到这一轮结束就退出了：stderr 末尾就是原因
+            text = (await stderr).decode("utf-8", "replace").strip()
+            self.emit({"type": "error", "message": f"Codex 意外退出：{text[-500:] or '没有输出'}"})
+            self.failed = True
+        stderr.cancel()
         if self.session_id and (goal := self.backend.goal(self.session_id)):
             self.emit({"type": "goal", "goal": goal})
+
+    @staticmethod
+    def _input(prompt: str, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        text = with_file_note(prompt, attachments)
+        return [{"type": "text", "text": text, "text_elements": []},
+                *({"type": "localImage", "path": a["path"]} for a in attachments if a["kind"] == "image")]
+
+    # ---------- JSON-RPC ----------
+
+    def _send(self, message: dict[str, Any]) -> None:
+        if self.proc and self.proc.stdin and not self.proc.stdin.is_closing():
+            self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    async def _call(self, method: str, params: dict[str, Any], timeout: float = 120) -> dict[str, Any]:
+        self._next_id += 1
+        future = asyncio.get_running_loop().create_future()
+        self._calls[self._next_id] = future
+        self._send({"id": self._next_id, "method": method, "params": params})
+        try:
+            message = await asyncio.wait_for(future, timeout)
+        except asyncio.TimeoutError:
+            raise ChatError(f"Codex 没有响应 {method}") from None
+        if "error" in message:
+            raise ChatError(f"{method} 失败：{(message['error'] or {}).get('message') or message['error']}")
+        return message.get("result") or {}
+
+    async def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        started: set[str] = set()
+        async for raw in self.proc.stdout:
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if "id" in message and "method" not in message:
+                future = self._calls.pop(message["id"], None)
+                if future and not future.done():
+                    future.set_result(message)
+            elif "id" in message:
+                # Codex 发来的请求（审批等）：approvalPolicy=never 本不该有，有也拒绝，免得它干等
+                self._send({"id": message["id"], "error": {"code": -32601, "message": "灵网不处理这个请求"}})
+            else:
+                self.notify(message.get("method") or "", message.get("params") or {}, started)
+        for future in self._calls.values():
+            if not future.done():
+                future.set_exception(ChatError("Codex 进程已退出"))
+
+    def notify(self, method: str, params: dict[str, Any], started: set[str]) -> None:
+        if method == "turn/started":
+            self.turn_id = (params.get("turn") or {}).get("id") or self.turn_id
+        elif method in ("item/started", "item/completed"):
+            item = v2_item(params.get("item") or {})
+            if _snake(item.get("type") or "") == "user_message":
+                return  # 提问和引导的消息页面自己显示（queued_prompt / steered）
+            self.handle({"type": method.replace("/", "."), "item": item}, started)
+        elif method == "thread/tokenUsage/updated":
+            self._tokens = ((params.get("tokenUsage") or {}).get("total")) or {}
+        elif method == "error":
+            error = params.get("error") or {}
+            text = error.get("message") or "Codex 出错"
+            if params.get("willRetry"):
+                self.emit({"type": "error", "message": f"Reconnecting… {text}"})
+            else:
+                self._error = text
+        elif method == "turn/completed":
+            turn = params.get("turn") or {}
+            status = turn.get("status")
+            if status == "completed":
+                self.emit({"type": "result", "is_error": False, "subtype": "success", "result": None,
+                           "duration_ms": 0, "num_turns": 1, "total_cost_usd": None,
+                           "tokens": {"input": self._tokens.get("inputTokens"), "output": self._tokens.get("outputTokens")}})
+            elif status == "failed":
+                self.failed = True
+                self.emit({"type": "error", "message": ((turn.get("error") or {}).get("message"))
+                           or self._error or "Codex 执行失败"})
+            if self._turn_done and not self._turn_done.done():
+                self._turn_done.set_result(status)
+
+    async def _close(self) -> None:
+        if not self.proc or self.proc.returncode is not None:
+            return
+        if self.proc.stdin and not self.proc.stdin.is_closing():
+            self.proc.stdin.close()
+        try:
+            await asyncio.wait_for(self.proc.wait(), 5)
+        except asyncio.TimeoutError:
+            self.backend.node.platform.kill_tree(self.proc.pid)
+            self.proc.kill()
+            await self.proc.wait()
+
+    # ---------- 引导与停止 ----------
+
+    async def steer(self, prompt: str, attachments: list[dict[str, Any]]) -> bool:
+        """并进正在跑的这一轮（turn/steer）；这一轮已结束或还没开始返回 False，由发件箱排到下一轮。"""
+        if self.done or not self.turn_id or not self.session_id or (self._turn_done and self._turn_done.done()):
+            return False
+        try:
+            await self._call("turn/steer", {"threadId": self.session_id, "expectedTurnId": self.turn_id,
+                                            "input": self._input(prompt, attachments)}, timeout=30)
+        except ChatError:
+            return False
+        return True
+
+    async def stop(self) -> bool:
+        if not self.proc or self.proc.returncode is not None:
+            return False
+        if self.turn_id and self.session_id and self._turn_done and not self._turn_done.done():
+            try:
+                await self._call("turn/interrupt", {"threadId": self.session_id, "turnId": self.turn_id}, timeout=5)
+            except ChatError:
+                pass
+        await self._close()
+        self.emit(self.stopped_event())
+        return True
 
     def handle(self, event: dict[str, Any], started: set[str]) -> bool:
         kind = event.get("type")
