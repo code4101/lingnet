@@ -130,11 +130,14 @@ async function appendText(text: string) {
   editor.focus('last')
   onDraftChange()
 }
-/** 引用：宿主（如读论文时选中的原文）挂到输入框上方，可挂多条、可删；发送时以引用块拼在消息前面。 */
+/** 引用：宿主（如读论文时选中的原文）挂到输入框上方，可挂多条、可删；发送时以引用块拼在消息前面。
+ *  挂上后光标进输入框末尾，接着就能打问题。 */
 const quotes = ref<Quote[]>([])
-function addQuote(q: Quote) {
+async function addQuote(q: Quote) {
   const text = q.text.trim()
   if (text && !quotes.value.some(x => x.text === text)) quotes.value = [...quotes.value, { ...q, text }]
+  await nextTick()
+  sender.value?.getSender()?.focus('last')
 }
 const quoteBlock = () => quotes.value.map(q => [
   ...q.text.split('\n').map(line => `> ${line}`), ...(q.source ? [`> —— ${q.source}`] : []),
