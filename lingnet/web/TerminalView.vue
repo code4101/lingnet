@@ -6,6 +6,7 @@ import 'x-markdown-vue/style'
 import { errorMessage, useApi, type Attachment, type OutboxItem, type Session, type TerminalKey } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
+import { ComposerDraft } from './chat/composerDraft'
 import PromptRail from './chat/PromptRail.vue'
 import QueuedText from './chat/QueuedText.vue'
 import StickyPrompt from './chat/StickyPrompt.vue'
@@ -18,6 +19,9 @@ import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
 const props = defineProps<{ session: Session }>()
+/** 终端会话草稿的存储键前缀，和网页会话（claude-code）分开 */
+const DRAFT_AI = 'terminal'
+const draftKey = (id: string) => `lingnet:chat:${DRAFT_AI}:draft:${id}`
 const api = useApi()
 const current = computed(() => props.session)
 // 终端里的 CC 会话就是 Claude Code 会话记录，消息同样可以点赞点踩。
@@ -28,6 +32,21 @@ const draft = ref('')
 const reads = new TerminalReadGate()
 /** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
 const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
+/** 草稿按会话各存一份（同网页会话）：文字落到本机浏览器，图片只在本页记着；切换会话换成那个会话的草稿。 */
+const savedDraft = new ComposerDraft({
+  getItem: key => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: key => localStorage.removeItem(key),
+})
+const draftImages = new Map<string, typeof images.value>()
+let draftSession = ''
+watch(() => current.value.id, id => {
+  if (draftSession) draftImages.set(draftSession, images.value)
+  draftSession = id
+  draft.value = savedDraft.activate(DRAFT_AI, id)
+  images.value = draftImages.get(id) ?? []
+}, { immediate: true, flush: 'sync' })
+watch(draft, text => savedDraft.update(text), { flush: 'sync' })
 const uploading = ref(false)
 const input = ref<{ textarea?: HTMLTextAreaElement }>()
 const screen = ref('')
@@ -243,7 +262,13 @@ async function send(steer = false): Promise<void> {
     if (row && current.value.id === session.id && !outbox.value.some(other => other.id === row.id)) outbox.value = [...outbox.value, row]
     for (const image of saved.images) URL.revokeObjectURL(image.preview)
   } catch (error) {
-    if (!draft.value) { draft.value = saved.draft; images.value = saved.images }
+    // 没存进灵网：草稿放回原会话（已切到别的会话就放进那个会话的草稿）
+    if (current.value.id === session.id) {
+      if (!draft.value) { draft.value = saved.draft; images.value = saved.images }
+    } else if (!draftImages.get(session.id)?.length) {
+      draftImages.set(session.id, saved.images)
+      try { if (!localStorage.getItem(draftKey(session.id))) localStorage.setItem(draftKey(session.id), saved.draft) } catch { /* 隐私模式 */ }
+    }
     ElMessage.error(errorMessage(error))
   }
 }
