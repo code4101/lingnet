@@ -1048,8 +1048,10 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
 /* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
 .composer :deep(.elx-x-sender::after) { display: none; }
-.composer :deep(.elx-x-sender__updown-action-list) { height: auto !important; min-height: 44px; }
-.composer :deep(.elx-x-sender__prefix) { height: auto !important; }
+/* 窄了一行放不下（手机、嵌在侧栏时）：权限、目录一行，模型、强度换到下一行靠右，底栏跟着长高 */
+.composer :deep(.elx-x-sender__updown-action-list),
+.composer :deep(.elx-x-sender__content--variant-updown) { height: auto !important; }
+.composer :deep(.elx-x-sender__prefix) { row-gap: 4px; height: auto !important; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
 .composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .model-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
@@ -1079,12 +1081,8 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .attach.el-button { width: 28px; height: 28px; margin-right: 2px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #606266; font-size: 18px; font-weight: 400; }
 .attach.el-button:hover { background: #f2f3f5; color: #303133; }
 .mode, .model, .effort, .cwd { flex: none; }
-/* 手机上一行放不下：权限、目录一行，模型、强度换到下一行靠右 */
 @media (max-width: 768px) {
   .composer { padding: 6px 12px 12px; }
-  .composer :deep(.elx-x-sender__prefix) { flex-wrap: wrap; row-gap: 4px; height: auto !important; }
-  .composer :deep(.elx-x-sender__updown-action-list),
-  .composer :deep(.elx-x-sender__content--variant-updown) { height: auto !important; }
 }
 .cwd { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border: 0; border-radius: 6px; background: none; color: #606266; font: inherit; font-size: 12px; cursor: pointer; }
 .cwd:hover { background: #f2f3f5; color: #303133; }
