@@ -212,8 +212,9 @@ def rollout_items(path: Path) -> list[dict[str, Any]]:
 def find_rollout(session_id: str, home: Path | None = None) -> Path | None:
     if not re.fullmatch(r"[\w-]{1,80}", session_id or ""):
         return None
-    found = [path for path in ((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}*.jsonl")
-             if rollout_thread(path) == session_id]
+    candidates = list(((home or CODEX_HOME) / "sessions").glob(f"**/rollout-*{session_id}*.jsonl"))
+    found = [path for path in candidates if rollout_thread(path) == session_id] \
+        or [path for path in candidates if path.stem.endswith(session_id)]  # 不是标准 UUID 的 id：照旧按文件名结尾找
     return max(found, key=_segment_order) if found else None
 
 
