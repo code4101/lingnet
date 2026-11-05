@@ -555,7 +555,7 @@ function onDrop(event: DragEvent) {
 
 /** 发消息一律先进灵网发件箱（见 lingnet/outbox.py，所有会话、所有 AI 同一套）：存在灵网库里，刷新页面、灵网重启都不丢；
  *  灵网后台一条一条发，这一轮跑完才发下一条，每条各成一轮。没发出去的留在原位标「未能发送」，可就地改、重发。
- *  手动停止后队列暂停，点「继续」才往下发。「立即发送」（引导）：能执行中追加的（Claude Code）并入正在跑的这一轮，
+ *  手动停止后队列暂停，点「继续」才往下发。「引导」：能执行中追加的（Claude Code）并入正在跑的这一轮，
  *  不能的先打断这一轮再发这条；输入框里 ⌘/Ctrl+回车 同样是引导。还没有会话 id 的新会话，第一条直接开一轮。 */
 const queued = ref<OutboxItem[]>([])
 const queuePaused = ref(false)
@@ -767,7 +767,7 @@ async function outboxAction(action: () => Promise<OutboxResult | { run: RunSumma
 /** 拖动调整排队顺序 */
 const queueDrag = useQueueDrag(queued, ids => outboxAction(() => api.reorderOutbox(ai, sessionId.value!, ids)))
 const resumeQueue = () => outboxAction(() => api.pauseOutbox(ai, sessionId.value!, false))
-/** 立即发送（引导）；未能发送的「重试」就是重发。 */
+/** 引导；未能发送的「重试」就是重发。 */
 function steerQueued(item: OutboxItem) {
   if (editingQueued.value === item.id) void saveQueuedEdit(item)
   if (item.state === 'failed') return outboxAction(() => api.resendOutbox(ai, item.session_id, item.id))
@@ -948,7 +948,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             <button class="remove" title="移除这条引用" @click="quotes.splice(i, 1)">✕</button>
           </div>
         </div>
-        <div v-if="pending.length" class="pending">
+        <div v-if="pending.length" class="pending-files">
           <div
             v-for="item in pending" :key="item.key" class="pending-item" :class="{ failed: item.failed }"
             :title="item.failed ? `${item.name}：上传失败，点击重传` : item.name" @click="retryUpload(item)"
@@ -1004,12 +1004,12 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
               >重试</button>
               <button
                 v-else-if="canSteer" class="queued-steer" :disabled="item.state === 'sending'"
-                title="立即发送：不打断，插进正在跑的这一轮（引导）" @click="steerQueued(item)"
-              >立即发送</button>
+                title="引导：不等这一轮结束，立刻插进去" @click="steerQueued(item)"
+              >引导</button>
               <button
                 v-else-if="run" class="queued-steer" :disabled="item.state === 'sending'"
-                title="立即发送：这个 AI 不能插进正在跑的一轮，先打断它再发这条" @click="steerQueued(item)"
-              >立即发送</button>
+                title="引导：这个 AI 不能插进正在跑的一轮，先打断它再发这条" @click="steerQueued(item)"
+              >引导</button>
             </div>
           </div>
           </QueuePlan>
@@ -1122,7 +1122,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .quote-text { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: #606266; }
 .quote-src { color: #b88230; font-size: 11.5px; }
 .quote-item .remove { top: 4px; right: 4px; }
-.pending { display: flex; flex-wrap: wrap; gap: 8px; }
+.pending-files { display: flex; flex-wrap: wrap; gap: 8px; }
 .pending-item { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 64px; max-width: 200px; height: 72px; padding: 4px; border: 1px solid #e4e7ed; border-radius: 8px; background: #fafbfc; font-size: 12px; }
 .pending-item img { max-width: 120px; max-height: 48px; border-radius: 4px; object-fit: cover; }
 .pending-item.failed { border-color: #f56c6c; cursor: pointer; }
