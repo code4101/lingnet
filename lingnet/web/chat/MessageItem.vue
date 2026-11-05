@@ -155,7 +155,7 @@ const meta = computed(() => {
 </script>
 
 <template>
-  <div v-if="user" class="msg user-msg">
+  <div v-if="user" class="msg user-msg" :data-at="userTs">
     <div v-if="looseImages.length || user.files.length" class="attachments">
       <div v-if="looseImages.length" class="thumbs">
         <img v-for="{ src, i } in looseImages" :key="i" :src="src" alt="" class="thumb" :title="`[Image #${i + 1}]`" @click="view(i)" />
@@ -199,7 +199,7 @@ const meta = computed(() => {
     </div>
     </div>
   </div>
-  <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }">
+  <div v-else-if="item.kind === 'text'" class="assistant" :class="{ msg: turnEnd }" :data-at="item.ts || undefined">
     <div ref="answerEl" @click="onAnswerClick"><MarkdownRenderer class="x-md-renderer lingnet-markdown" :markdown="fixCjkEmphasis(item.text)" :enable-animate="!!item.live" /></div>
     <div v-if="turnEnd" class="foot">
       <FeedbackBar v-if="mid" :mid="mid"><span class="meta">{{ meta }}</span></FeedbackBar>
