@@ -17,3 +17,12 @@ export function formatStamp(ms: number) {
     : date.toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' })
   return `${day} ${time}`
 }
+
+/** 排队消息的时间标签：最后编辑（或加入队列）的时间，格式同会话栏；悬停看完整时间。时间戳是秒。 */
+export function queuedAt(item: { created_at: number; updated_at?: number }) {
+  return formatStamp((item.updated_at || item.created_at) * 1000)
+}
+export function queuedTip(item: { created_at: number; updated_at?: number }) {
+  const at = new Date((item.updated_at || item.created_at) * 1000)
+  return `排队中，${item.updated_at && item.updated_at - item.created_at > 1 ? '最后编辑于' : '加入于'} ${at.toLocaleString()}`
+}

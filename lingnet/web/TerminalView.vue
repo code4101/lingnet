@@ -15,6 +15,7 @@ import { appendCompleted, buildBlocks, turnEndKeys } from './chat/transcript'
 import { provideFeedback } from './chat/feedback'
 import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
+import { queuedAt, queuedTip } from './chat/time'
 import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
@@ -243,7 +244,7 @@ function outboxState(item: OutboxItem): string {
     if (!current.value.control) return '等会话回到终端'
     if (waiting.value) return '等确认完再发'
     if (item.steer) return '正在引导…'
-    return item.id === heldId.value ? '报错停下，等继续' : '排队中'
+    return item.id === heldId.value ? '报错停下，等继续' : queuedAt(item)
   }
   return { sending: '正在发送…', sent: '已发出', failed: '未能发送，自动重试', uncertain: '不确定发没发出' }[item.state]
 }
@@ -467,7 +468,7 @@ onBeforeUnmount(() => {
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
         <div v-for="item in outbox" :key="item.id" class="queued" :class="item.state">
-          <span class="queued-state" :class="{ held: item.id === heldId }" :title="item.error || (item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : '')">{{ outboxState(item) }}</span>
+          <span class="queued-state" :class="{ held: item.id === heldId }" :title="item.error || (item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : item.state === 'pending' && !item.steer ? queuedTip(item) : '')">{{ outboxState(item) }}</span>
           <textarea
             v-if="editingItem === item.id" v-model="itemDraft" class="queued-edit" rows="3"
             @keydown="onItemKey($event, item)" @blur="saveItem(item)"

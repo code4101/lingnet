@@ -185,7 +185,7 @@ class Outbox:
 
     @staticmethod
     def _public(row: dict[str, Any]) -> dict[str, Any]:
-        keys = ("id", "ai", "session_id", "channel", "text", "attachments", "steer", "state", "error", "created_at", "sent_at")
+        keys = ("id", "ai", "session_id", "channel", "text", "attachments", "steer", "state", "error", "created_at", "updated_at", "sent_at")
         return {key: row[key] for key in keys}
 
     # ---------- 后台派发 ----------

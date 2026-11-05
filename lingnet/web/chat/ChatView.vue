@@ -24,6 +24,7 @@ import { provideFeedback } from './feedback'
 import { formatChineseCompactNumber } from '../numberFormat'
 import { currentStep, formatElapsed } from './progress'
 import { ComposerDraft } from './composerDraft'
+import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
@@ -935,7 +936,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           </div>
           <div class="queue-list">
             <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
-              <span class="queued-state" :class="[item.state, { held: item.id === heldId || (queueHolding && item.state === 'pending') }]" :title="item.error || (item.state !== 'pending' ? '' : item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : item.id === heldId ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
+              <span class="queued-state" :class="[item.state, { held: item.id === heldId || (queueHolding && item.state === 'pending') }]" :title="item.error || (item.state !== 'pending' ? '' : item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : queuedTip(item))">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : item.id === heldId ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : queuedAt(item) }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
