@@ -377,6 +377,7 @@ class Outbox:
                 elif busy.id not in self.forced_runs:
                     # 不能执行中追加（Codex）：打断这一轮，停下后第一个发这条，不暂停队列
                     self.forced_runs.add(busy.id)
+                    busy.steered_off = True
                     await busy.interrupt()
             return None
         if not pending or self.store.outbox_paused(ai, sid) or any(row["state"] == "failed" for row in rows):

@@ -247,7 +247,8 @@ class CodexRun(Run):
             failed = self.handle(event, started) or failed
         stderr = (await self.proc.stderr.read()).decode("utf-8", "replace")
         code = await self.proc.wait()
-        if code and not failed and code > 0:
+        # 停止、引导打断时 Windows 上进程以 1 退出（Unix 是负数），stderr 只是 Codex 的日志，不当报错
+        if code and not failed and code > 0 and not self.interrupted:
             self.emit({"type": "error", "message": f"Codex 退出码 {code}：{stderr.strip()[-500:]}"})
         self.failed = failed or bool(code)
         if self.session_id and (goal := self.backend.goal(self.session_id)):
@@ -294,7 +295,7 @@ class CodexRun(Run):
         except asyncio.TimeoutError:
             self.backend.node.platform.kill_tree(self.proc.pid)
             self.proc.kill()
-        self.emit({"type": "error", "message": "已停止"})
+        self.emit(self.stopped_event())
         return True
 
 

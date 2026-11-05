@@ -402,7 +402,7 @@ function onEvent(event: RunEvent) {
       const retry = /^\s*(Reconnecting|Retrying)\b/i.test(event.message)
       const last = items.value[items.value.length - 1]
       if (retry && last?.kind === 'error' && last.retry) last.text = event.message
-      else items.value.push({ key: nextKey(), kind: 'error', text: event.message, retry })
+      else items.value.push({ key: nextKey(), kind: 'error', text: event.message, retry, notice: event.notice })
       break
     }
     case 'settled':
@@ -1048,6 +1048,8 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
 /* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
 .composer :deep(.elx-x-sender::after) { display: none; }
+.composer :deep(.elx-x-sender__updown-action-list) { height: auto !important; min-height: 44px; }
+.composer :deep(.elx-x-sender__prefix) { height: auto !important; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
 .composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .model-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }

@@ -108,7 +108,7 @@ export type RunEvent = { seq: number; ts: number } & (
   | PermissionRequest
   | { type: 'permission_resolved'; request_id: string }
   | { type: 'result'; is_error: boolean; subtype: string; result?: string | null; duration_ms: number; num_turns: number; total_cost_usd?: number | null; tokens?: { input?: number; output?: number } }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; notice?: boolean }
   /** 目标（/goal）的最新状态；goal 为 null 表示已清除。 */
   | { type: 'goal'; goal: Goal | null }
   /** 这一轮到目前为止输出的 tokens（运行中更新）。 */

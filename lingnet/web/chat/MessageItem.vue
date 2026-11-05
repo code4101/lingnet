@@ -194,6 +194,7 @@ const meta = computed(() => {
   <div v-else-if="item.kind === 'result'" class="result-line" :class="{ error: item.error }">{{ item.text }}</div>
   <div v-else-if="item.kind === 'note'" class="retry-line" :class="{ 'api-retry': item.retry, 'retry-failed': item.gaveUp }" :role="item.gaveUp ? 'alert' : undefined">{{ item.text }}</div>
   <div v-else-if="item.kind === 'error' && item.retry" class="retry-line" :title="item.text">↻ {{ item.text }}</div>
+  <div v-else-if="item.kind === 'error' && item.notice" class="retry-line">{{ item.text }}</div>
   <el-alert v-else-if="item.kind === 'error'" :title="item.text" type="error" :closable="false" show-icon />
   <el-image-viewer
     v-if="viewing >= 0" :url-list="viewerUrls" :initial-index="viewing" teleported hide-on-click-modal

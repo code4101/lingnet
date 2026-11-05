@@ -290,7 +290,7 @@ def test_chat_steer_and_force(box):
     box.add("codex", "x1", "chat", "排着", [])
     box.add("codex", "x1", "chat", "马上发", [], steer=True)
     run(box.dispatch("codex", "x1"))
-    assert long.done
+    assert long.done and long.steered_off  # 引导打断：停下只提示一句，不算报错
     nxt = run(box.dispatch("codex", "x1"))
     assert nxt.prompt == "马上发" and cc is not cx
 

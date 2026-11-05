@@ -85,6 +85,8 @@ class Run(ABC):
         #: yellow 正在跑；red 因 API 报错停着（等续流「继续」、接替新会话，或已放弃）；green 这一轮正常出了结果或正常结束。
         #: 只看显式的灯，不从「空闲」「出过结果」去猜：报错时 CC 也会出一个结果、进程也会空闲。
         self.light = "yellow"
+        #: 为了发引导的消息被打断（Codex 不能执行中追加）：停下时只提示一句，不算报错
+        self.steered_off = False
         self.started_at = int(time.time() * 1000)
         self.events: list[dict[str, Any]] = []
         self.done = False
@@ -120,6 +122,12 @@ class Run(ABC):
         """尽量优雅地停止当前运行；做不到时返回 False，由 interrupt() 直接取消任务。"""
         return False
 
+    def stopped_event(self) -> dict[str, Any]:
+        """停下时告诉页面的那一句：引导打断的是灰色提示，手动停止照旧。"""
+        if self.steered_off:
+            return {"type": "error", "message": "已打断这一轮，先发引导的消息", "notice": True}
+        return {"type": "error", "message": "已停止"}
+
     async def steer(self, prompt: str, attachments: list[dict[str, Any]]) -> bool:
         """运行中追加一条消息；不支持或这一轮已在收尾时返回 False，由页面等这轮结束后再发。"""
         return False
@@ -129,7 +137,7 @@ class Run(ABC):
             await self.execute()
         except asyncio.CancelledError:
             if not self.settled:  # 收尾阶段被新一轮顶掉不算停止
-                self.emit({"type": "error", "message": "已停止"})
+                self.emit(self.stopped_event())
         except Exception as exc:  # noqa: BLE001 - 错误原样交给页面显示
             self.emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         finally:

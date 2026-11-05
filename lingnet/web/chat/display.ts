@@ -7,7 +7,7 @@ export type DisplayItem =
   /** 灰色单行提示，如目标自动续跑时发的那段提示（不当成用户消息显示）。 */
   | { key: string; kind: 'note'; text: string; ts?: number; retry?: boolean; gaveUp?: boolean }
   /** retry：AI 自己在重连（Reconnecting... n/5），连续几次合成一行、灰色显示，不当错误。 */
-  | { key: string; kind: 'error'; text: string; retry?: boolean }
+  | { key: string; kind: 'error'; text: string; retry?: boolean; notice?: boolean }
   // live：正在逐字输出，结束时就地替换为完整内容（不删除重建，避免插件改动 DOM 后内容丢失）；usage：本轮轮数与费用。
   | { key: string; kind: 'text'; text: string; live?: boolean; ts?: number; usage?: string; mid?: string }
   // startedAt：开始等待思考的时间，思考中计时；base：接续上一段思考时之前几段的文字。
