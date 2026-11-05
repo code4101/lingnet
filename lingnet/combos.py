@@ -787,6 +787,23 @@ class Combos:
         rid = self._first_resource(model, hid)
         return self._channel(hid, model, rid) if rid else None
 
+    def api_channel(self, app_id: str, model: str = "") -> dict[str, Any] | None:
+        """会话只能走 API 渠道时（例如 Codex 用 AI 搭配渠道开的会话，不许中途换成自带账号）：
+        这个模型那格里排第一个不是自带账号的供应；model 为空用会话默认模型。没有返回 None。"""
+        hid = SESSION_APPS.get(app_id, "")
+        model = model or self._session_model(app_id, hid)
+        if not hid or not model:
+            return None
+        try:
+            self.pick(model, hid)  # 校验这格配过
+            routes = self._data()["routes"]
+            harness_row = next((h for h in self.harnesses() if h["id"] == hid), {"id": hid})
+            cell = self._usable(routes, model, harness_row, self.resources()[0])
+        except LookupError:
+            return None
+        rid = next((r for r in cell if not is_account(r)), "")
+        return self._channel(hid, model, rid) if rid else None
+
     def _session_model(self, app_id: str, hid: str) -> str:
         own = self.app_defaults.get(app_id, lambda: "")()
         return own or self._data()["defaults"].get(hid, "")

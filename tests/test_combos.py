@@ -211,3 +211,13 @@ def test_account_row_position_kept_locally(combos):
     assert combos.resources()[0][0]["id"] == accounts[0]
     combos.reorder_channels([others[0], accounts[0], *others[1:], *accounts[1:]])
     assert [r["id"] for r in combos.resources()[0]][:2] == [others[0], accounts[0]]
+
+
+def test_api_channel_skips_accounts(combos):
+    """API 渠道开的会话不能换成自带账号：在模型那格里跳过账号，取第一个 API 供应；只有账号时为 None。"""
+    combos.set_route("@Claude", {"claude-code": ["account:claude-code", "custom-hahamodel-claude"]})
+    channel = combos.api_channel("session-cc", "claude-opus-5-5")
+    assert channel["resource"] == "custom-hahamodel-claude" and not channel["account"] and channel["model"] == "claude-opus-5-5"
+    combos.set_route("@Claude", {"claude-code": ["account:claude-code"]})
+    assert combos.api_channel("session-cc", "claude-opus-5-5") is None
+    assert combos.api_channel("session-cc", "没配过的模型") is None

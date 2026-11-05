@@ -306,3 +306,19 @@ def test_delete_session_drops_web_row(client, lingnet, tmp_path, monkeypatch):
     lingnet.node.store.add_web_session("codex", session_id)
     assert client.delete(f"{URL}/sessions/{session_id}", headers=ADMIN).status_code == 200
     assert all(row["session_id"] != session_id for row in lingnet.node.store.web_sessions())
+
+
+def test_combo_session_with_account_picked_falls_back_to_api_channel(client, lingnet, fake_codex, monkeypatch):
+    """AI 搭配渠道开的会话选了自带账号：不报错退回，自动换成这个模型那格里的 API 渠道接着跑，并提示一句。"""
+    api = {"model": "gpt-x", "resource": "custom-gpt", "account": False, "label": "某 API", "provider": "p",
+           "protocol": "openai", "base_url": "https://example.invalid/v1", "key": "sk-x"}
+    monkeypatch.setattr(codex_module, "thread_provider", lambda sid, home=None: "lingnet_combo")
+    monkeypatch.setattr(lingnet.node.combos, "session_channel", lambda *a, **k: {"model": "gpt-x", "resource": "account:codex", "account": True})
+    monkeypatch.setattr(lingnet.node.combos, "api_channel", lambda app, model="": api)
+    run = client.post(f"{URL}/runs", headers=ADMIN, json={"prompt": "接着做", "session_id": "th-1"}).json()
+    events = list(stream(client, run["run_id"]))
+    notes = [i["text"] for e in events if e["type"] == "items" for i in e["items"] if i.get("kind") == "result"]
+    assert any("改用「某 API / gpt-x」" in n for n in notes)
+    assert not any(e["type"] == "error" for e in events)
+    args = fake_codex.read_text(encoding="utf-8").splitlines()[0]
+    assert "https://example.invalid/v1" in args

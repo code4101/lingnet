@@ -295,8 +295,15 @@ class CodexRun(Run):
                        f"这个会话是 Codex 自带账号开的，只能接着用自带账号，这一轮没用所选的「{channel['label']}」"}]})
             channel, model = None, ""
         elif provider == "lingnet_combo" and (not channel or channel["account"]):
-            self.emit({"type": "error", "message": "这个会话是用 AI 搭配的 API 渠道开的，Codex 不许中途换成自带账号；选回一个 API 渠道再发"})
-            return
+            # API 渠道开的会话不能换成自带账号：自动换成这个模型那格里的 API 渠道接着跑
+            fallback = await asyncio.to_thread(node.combos.api_channel, "session-cx", model or self.model)
+            if not fallback:
+                self.emit({"type": "error", "message": "这个会话是用 AI 搭配的 API 渠道开的，Codex 不许中途换成自带账号；"
+                           f"「AI 搭配」里 {model or self.model or '默认模型'} 没有可用的 API 渠道，请选一个 API 渠道再发"})
+                return
+            self.emit({"type": "items", "items": [{"kind": "result", "error": False, "text":
+                       f"这个会话是用 AI 搭配的 API 渠道开的，Codex 不许中途换成自带账号，这一轮改用「{fallback['label']} / {fallback['model']}」"}]})
+            channel, model = fallback, fallback["model"]
         command = codex_app_server_command(executable, sandbox=self.permission_mode, channel=channel,
                                            mcp_servers=node.mcp_servers(node.new_trace()))
         cwd = self.cwd or self.backend.session_cwd(self.session_id)
