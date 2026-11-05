@@ -1102,7 +1102,9 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.el-select__wrapper:hover), .composer :deep(.el-select__wrapper.is-focused) { background: #f2f3f5; box-shadow: none; }
 .composer :deep(.el-select__selected-item), .composer :deep(.el-select__placeholder) { color: #606266; }
 /* 发送按钮：深色圆形，不可发送时浅灰。 */
-.composer :deep(.elx-x-sender__action-list-presets .el-button) { width: 32px; height: 32px; border: 0; background: #1f2329; color: #fff; }
+/* 和底栏其余控件一样高（28px）、同一条底边，整行上下对齐，不高出一截 */
+.composer :deep(.elx-x-sender__updown-action-list .elx-x-sender__action-list) { height: auto !important; min-height: 0; align-self: flex-end; display: flex; align-items: center; }
+.composer :deep(.elx-x-sender__action-list-presets .el-button) { width: 28px; height: 28px; border: 0; background: #1f2329; color: #fff; }
 .composer :deep(.elx-x-sender__action-list-presets .el-button:hover) { background: #3a3f47; }
 .composer :deep(.elx-x-sender__action-list-presets .el-button.is-disabled) { background: #e5e6eb; color: #fff; }
 .composer.dragging { background: #ecf5ff; outline: 2px dashed #409eff; outline-offset: -6px; }
