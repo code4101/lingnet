@@ -200,14 +200,6 @@ def _visible(item: dict[str, Any]) -> bool:
 
 # ---------- 运行 ----------
 
-#: 灵网网页对话：用户可能经公网访问页面，给用户看的图片和文件写成本机路径，页面经灵网取回显示（同 Codex）。
-SHOW_FILES_HINT = (
-    "你在灵网网页对话里，用户可能经公网访问这个页面，看不到本机的 localhost。"
-    "要给用户看图片或文件时，在回复正文里用 Markdown 写本机绝对路径：图片写 ![说明](/绝对路径.png)，会直接内嵌显示、可点开看大图；"
-    "其他文件写 [文件名](/绝对路径.pdf)，用户点开即可预览或下载。路径含空格时用尖括号包住：![说明](</a b/c.png>)。"
-    "不要给 localhost 链接，也不要只告诉用户路径让他自己去打开。截图等临时文件放 /tmp 下即可。"
-)
-
 class ClaudeRun(Run):
     backend: ClaudeChat
 
@@ -257,7 +249,7 @@ class ClaudeRun(Run):
             cwd=self.cwd or self.backend.session_cwd(self.session_id),
             cli_path=executable,
             # 使用 Claude Code 原生系统提示词与 user/project/local 设置，与终端里运行 claude 一致。
-            system_prompt={"type": "preset", "preset": "claude_code", "append": SHOW_FILES_HINT},
+            system_prompt={"type": "preset", "preset": "claude_code"},
             setting_sources=["user", "project", "local"],
             permission_mode=self.permission_mode,
             model=(getattr(self, "_channel", None) or {}).get("model") or self.model or None,

@@ -23,6 +23,16 @@ export const previewType = (name: string) =>
       : TEXT_EXT.test(name) ? 'text/plain;charset=utf-8' : undefined
 export const isImage = (name: string) => IMAGE_EXT.test(name)
 
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+/** AI 给的 localhost 地址：页面经公网域名打开时换成当前域名下的同一路径；页面本来就在本机打开、或地址不是 localhost 的不动（返回空串）。 */
+export function sameSite(href: string | null | undefined, here: { hostname: string; origin: string; href: string }) {
+  if (!href || LOOPBACK.has(here.hostname)) return ''
+  try {
+    const url = new URL(href, here.href)
+    return LOOPBACK.has(url.hostname) ? `${here.origin}${url.pathname}${url.search}${url.hash}` : ''
+  } catch { return '' }
+}
+
 export const fileName = (path: string) => path.split(/[\\/]/).pop() || 'file'
 
 function save(href: string, name: string) {

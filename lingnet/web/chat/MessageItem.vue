@@ -8,7 +8,7 @@ import './markdown.css'
 
 import { errorMessage, formatSize, useApi } from '../api'
 import type { DisplayItem, FileRef } from './display'
-import { fileName, isImage, localImageUrl, localPath, openBlob, previewType, saveHref } from './localFiles'
+import { fileName, isImage, localImageUrl, localPath, openBlob, previewType, sameSite, saveHref } from './localFiles'
 import FeedbackBar from './FeedbackBar.vue'
 import { useFeedback } from './feedback'
 import ThinkingBlock from './ThinkingBlock.vue'
@@ -83,6 +83,23 @@ async function openFile(file: FileRef, download = false) {
 const answerEl = ref<HTMLElement>()
 let observer: MutationObserver | null = null
 function linkLocalFiles(root: HTMLElement) {
+  // AI 给的 localhost 链接、图片：页面在本机打开就照用，经公网域名打开就换成当前域名下的同一路径
+  for (const el of root.querySelectorAll<HTMLImageElement | HTMLAnchorElement>('img[src]:not([data-host]), a[href]:not([data-host])')) {
+    const attr = el instanceof HTMLImageElement ? 'src' : 'href'
+    const moved = sameSite(el.getAttribute(attr), location)
+    el.dataset.host = '1'
+    if (moved) el.setAttribute(attr, moved)
+  }
+  // 行内代码里的本机路径（`/tmp/a.png`）：点开预览或下载，同 [a.png](/tmp/a.png)
+  for (const code of root.querySelectorAll<HTMLElement>(':not(pre) > code:not([data-local])')) {
+    const path = localPath(code.textContent)
+    if (!path || !/\.[A-Za-z0-9]{1,8}$/.test(path) || code.closest('a')) continue // 只认带扩展名的文件，目录点开没东西可看
+    code.dataset.local = path
+    const link = Object.assign(document.createElement('a'), { href: '#', title: previewType(fileName(path)) === undefined ? `下载 ${path}` : `预览 ${path}` })
+    link.dataset.local = path
+    code.replaceWith(link)
+    link.append(code)
+  }
   for (const img of root.querySelectorAll<HTMLImageElement>('img:not([data-local])')) {
     const path = localPath(img.getAttribute('src'))
     if (!path) continue

@@ -112,7 +112,7 @@ def test_run_streams_events_and_waits_for_approval(client, lingnet, fake_claude)
     assert client.get(f"{URL}/runs", headers=ADMIN).json() == []
     # 本机对话使用原生提示词，只追加「给用户看文件写本机路径」的说明，并挂上灵网工具。
     options = fake_claude[0].options
-    assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": chat_module.SHOW_FILES_HINT}
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code"}  # 不追加说明：localhost 链接、本机路径由页面处理
     assert "lingnet" in options.mcp_servers
 
 
