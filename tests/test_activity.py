@@ -159,3 +159,20 @@ def test_chain_spans_follow_handoff_and_renew(tmp_path):
     assert [p.stem for p in paths] == [c, b, a]
     assert len(spans) == 3 and spans[0][0] < spans[1][0] < spans[2][0]
     assert Activity().chain_spans(tmp_path / f"{a}.jsonl")[0] == spans[:1]
+
+
+def test_cc_open_turn_not_split_by_silence_and_errors_excluded(tmp_path):
+    """CC 一轮没结束时，主线长时间没记录（等子代理、跑长命令）也不断开；API 报错到续流「继续」之间不算。"""
+    path = tmp_path / "s.jsonl"
+    rows = [
+        {"type": "user", "message": {"content": "做事"}, "timestamp": "2026-11-03T01:00:00Z"},
+        {"type": "assistant", "message": {"content": []}, "timestamp": "2026-11-03T01:01:00Z"},
+        # 等子代理 20 分钟，主线没记录
+        {"type": "user", "message": {"content": [{"type": "tool_result"}]}, "timestamp": "2026-11-03T01:21:00Z"},
+        {"type": "assistant", "isApiErrorMessage": True, "message": {"content": []}, "timestamp": "2026-11-03T01:22:00Z"},
+        {"type": "user", "message": {"content": "继续"}, "timestamp": "2026-11-03T01:23:00Z"},
+        {"type": "assistant", "message": {"content": []}, "timestamp": "2026-11-03T01:30:00Z"},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    spans = Activity().spans(path)
+    assert [((a // 1000) % 3600 // 60, (b // 1000) % 3600 // 60) for a, b in spans] == [(0, 22), (23, 30)]

@@ -462,10 +462,16 @@ function segments(s: Session, axis: Axis) {
   const last = spans[spans.length - 1]
   // 正在跑的会话，回复口径的最后一段接到现在（模型、工具口径分不清此刻在哪一段，不接）
   if (last && running(s) && spanKind.value === 'turn') last[1] = axisNow.value
-  return spans.filter(([, b]) => b >= axis.from).map(([a, b]) => {
-    a = Math.max(a, axis.from)
-    return { left: pct((a - axis.from) / axis.span), width: `max(2px, calc(${pct((b - a) / axis.span)} - 1px))` }
-  })
+  // 相邻两段隔得比轴上约 1 像素还近（排队消息接着发的几秒、续流报错后等的一分钟）就画成一段：
+  // 一直在回复的会话应是一条连续的线，不该被一次次回复切成虚线
+  const join = axis.span / 300
+  const merged: [number, number][] = []
+  for (const [a, b] of spans.filter(([, b]) => b >= axis.from).sort((x, y) => x[0] - y[0])) {
+    const prev = merged[merged.length - 1]
+    if (prev && a - prev[1] <= join) prev[1] = Math.max(prev[1], b)
+    else merged.push([Math.max(a, axis.from), b])
+  }
+  return merged.map(([a, b]) => ({ left: pct((a - axis.from) / axis.span), width: `max(2px, ${pct((b - a) / axis.span)})` }))
 }
 
 /** 悬停说明：弧段数 = 并发代理数，转速 ≈ 每 10 个 token 一圈。 */

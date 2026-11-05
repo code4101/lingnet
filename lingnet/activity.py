@@ -1,7 +1,8 @@
 """会话的工作区间：会话栏每组下面的时间轴，在工作的时段画实线。
 
-工作区间 = 一次回复从提问到停下的整段，中间跑工具、等子代理没有新记录也算在内；每次回复单独一段，挨得再近也不连：
-- CC 每轮结束写一条 turn_duration（带 durationMs），整段 [结束 - durationMs, 结束]；
+工作区间 = 一次回复从提问到停下的整段，中间跑工具、等子代理没有新记录也算在内；每次回复单独一段（页面画时间轴时，隔得比约 1 像素还近的再并成一条线）：
+- CC 从提问算起，到这一轮结束（turn_duration）、API 报错或用户打断为止；报错到续流「继续」之间不算。
+  一轮还没结束时一直接到最新一条记录，主线多久没记录（跑长命令、等子代理）都不断开，页面上在跑的接到现在；
 - Codex 有 task_started / task_complete（中断为 turn_aborted），开始到结束整段，没结束的接到最新一条记录。
 没有轮次标记的（CC 中断的轮次、正在跑的这一轮）按记录时间兜底：相邻两条相隔不超过 GAP 连成一段，轮次结束时换成准确的整段。
 
@@ -38,6 +39,8 @@ MAX_CHAIN = 30
 _PARENT = re.compile(r"(?:接替会话|换新：你接着会话) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})".encode())
 _USER_TEXT = re.compile(rb'"content"\s*:\s*(?:"|\[\s*\{[^{}]*?"text"\s*:\s*")')
 _STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
+_SIDE_OR_META = re.compile(rb'"(?:isSidechain|isMeta)"\s*:\s*true')
+_API_ERROR = re.compile(rb'"isApiErrorMessage"\s*:\s*true')
 _DURATION = re.compile(rb'"durationMs"\s*:\s*(\d+)')
 #: 一行里前两个 "type"：CC 的 user / system 行第一个是记录类型，assistant 行第一个是 message；Codex 第一个是 response_item 等，第二个是 payload 的类型
 _TYPE = re.compile(rb'"type"\s*:\s*"([a-z_]+)"')
@@ -145,8 +148,11 @@ def _head(state: _State, line: bytes) -> None:
 def _scan(state: _State, line: bytes, ts: int) -> None:
     _scan_detail(state, line, ts)
     if b'"turn_duration"' in line and (match := _DURATION.search(line)):
-        state.pending = None  # 这一轮的兜底段换成准确的整段
-        _add(state.spans, ts - int(match.group(1)), ts)
+        start = ts - int(match.group(1))
+        if state.turn_from:  # 从提问算起（中途报错「继续」后的那段 durationMs 只算继续之后）
+            start = min(start, state.turn_from)
+        state.pending, state.turn_from = None, 0  # 这一轮的兜底段换成准确的整段
+        _add(state.spans, start, ts)
     elif b'"task_started"' in line:
         _close(state)
         state.turn_from = ts
@@ -155,11 +161,36 @@ def _scan(state: _State, line: bytes, ts: int) -> None:
         state.pending = None
         _add(state.spans, state.turn_from, ts)
         state.turn_from = 0
+    elif mark := _cc_mark(line):
+        if mark == b"prompt":
+            if state.turn_from and state.pending and ts - state.pending[1] <= GAP:
+                state.pending[1] = ts  # 运行中插进来的提问（引导）：还是这一轮
+            else:
+                _close(state)
+                state.turn_from, state.pending = ts, [ts, ts]
+        else:  # API 报错、用户打断：这一轮到此停下，到下一次提问（如续流的「继续」）之间不算
+            if state.pending:
+                state.pending[1] = ts
+            _close(state)
+            state.turn_from = 0
     elif state.pending and (state.turn_from or ts - state.pending[1] <= GAP):
         state.pending[1] = max(state.pending[1], ts)
     else:
         _close(state)
         state.pending = [ts, ts]
+
+
+def _cc_mark(line: bytes) -> bytes:
+    """CC 主线上一轮回复的起止：提问为 prompt，API 报错、用户打断为 stop，其余为空。"""
+    head = line[:4096]
+    if _SIDE_OR_META.search(head):
+        return b""
+    if _API_ERROR.search(line):
+        return b"stop"
+    first = _TYPE.search(head)
+    if not first or first.group(1) != b"user" or b'"tool_result"' in line:
+        return b""
+    return b"stop" if b"[Request interrupted by user" in line else b"prompt"
 
 
 def _scan_detail(state: _State, line: bytes, ts: int) -> None:
