@@ -108,6 +108,7 @@ def test_sessions_and_items(dsh, dsh_home):
     assert dsh.index()[0]["name"] == "缓存标题"
     dsh.remove_session(SESSION)
     assert dsh.sessions() == [] and not (cache / f"{SESSION}.json").exists()
+    assert not (dsh_home / "sessions" / "--tmp-work--").exists()
 
 
 FAKE_ACP = r'''

@@ -553,6 +553,10 @@ class DshChat(ChatBackend):
         if path is None:
             raise FileNotFoundError(session_id)
         shutil.rmtree(path.parent)
+        try:
+            path.parent.parent.rmdir()  # 这个工作目录下没有别的会话了，目录也删掉
+        except OSError:
+            pass
         (dsh_home() / "storages" / "session_projcache" / "sessions" / f"{session_id}.json").unlink(missing_ok=True)
 
     # ---------- 模型 ----------
