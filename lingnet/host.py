@@ -51,7 +51,10 @@ class Host(ABC):
         return None
 
     def get_resource(self, resource_id: str) -> dict[str, Any] | None:
-        """单个资源，含明文 api_key；只经令牌鉴权的节点接口返回给对端。不存在时返回 None。"""
+        """单个资源，含明文 api_key；只经令牌鉴权的节点接口返回给对端。不存在时返回 None。
+
+        宿主拒绝给出 Key（如资源已停用、须用户同意）时抛 LingnetError，接口以 403 带原因返回。
+        list_resources 里这类条目带 disabled: true，且不给模型清单，不参与路由。"""
         return None
 
     def save_resource(self, resource_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:

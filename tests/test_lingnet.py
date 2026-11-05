@@ -587,6 +587,8 @@ class ResourceHost(FakeHost):
     def get_resource(self, resource_id):
         if resource_id == "custom-demo":
             return {**self.list_resources()[0], "api_key": self.SECRET}
+        if resource_id == "custom-off":
+            raise LingnetError("百炼已停用，须用户同意")
         return None
 
 
@@ -604,6 +606,8 @@ def test_resources_require_token_and_host_support(client, lingnet, tmp_path):
         item = test_client.get("/api/lingnet/resources/custom-demo", headers=bearer(instance)).json()
         assert item["api_key"] == ResourceHost.SECRET
         assert test_client.get("/api/lingnet/resources/missing", headers=bearer(instance)).status_code == 404
+        refused = test_client.get("/api/lingnet/resources/custom-off", headers=bearer(instance))
+        assert refused.status_code == 403 and "须用户同意" in refused.json()["detail"]
 
 
 def test_render_and_run_fill_placeholders(tmp_path):

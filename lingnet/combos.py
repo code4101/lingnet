@@ -268,6 +268,8 @@ class Combos:
                          "models": item.get("models") or [], "default_model": item.get("default_model") or "",
                          "key_hint": item.get("key_hint") or "", "base_url": item.get("base_url") or "",
                          "kind": item.get("kind") or "openai_compatible",
+                         # 宿主停用的供应（如须用户同意才可用）：照常显示，但不取 Key、不同步模型
+                         "disabled": bool(item.get("disabled")),
                          # 资源宿主定时采的余额（每天至少一次），没有就不显示：{text, observed_at(秒), url?, low?}
                          "balance": item.get("balance") or None})
         return self._place_accounts(rows, self._account_rows(rows)), error
@@ -332,7 +334,7 @@ class Combos:
             if only and item["id"] != only:
                 continue
             row: dict[str, Any] = {"id": item["id"], "label": item["label"], "before": len(item["models"])}
-            if not item["protocols"]:  # 资源宿主本机上的服务，这里连不到
+            if not item["protocols"] or item.get("disabled"):  # 本机上的服务这里连不到；停用的不碰
                 continue
             try:
                 secret = self._secret(item["id"]) or {}
