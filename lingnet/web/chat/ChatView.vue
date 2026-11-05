@@ -26,6 +26,7 @@ import { currentStep, formatElapsed } from './progress'
 import { ComposerDraft } from './composerDraft'
 import { useQueueDrag } from './queueDrag'
 import { useStickToBottom } from './stickToBottom'
+import { keepVisualLineArrows } from './visualLines'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -843,6 +844,8 @@ watch(() => props.runId, (next, previous) => {
 watch(sessionId, () => { queued.value = []; queuePaused.value = false; void pullOutbox() })
 let outboxTimer = 0
 onMounted(() => {
+  // 上下键按屏幕上折出来的行移动光标（XSender 自带的是按段落跳）
+  ;(sender.value?.$el as HTMLElement | undefined)?.addEventListener('keydown', keepVisualLineArrows, true)
   void openSession(sessionId.value)
   void pullOutbox()
   outboxTimer = window.setInterval(() => { if (document.visibilityState === 'visible') void pullOutbox() }, 1500)
