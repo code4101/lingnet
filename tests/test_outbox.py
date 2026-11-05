@@ -82,6 +82,7 @@ class FakeChat:
 
     async def steer_run(self, run_id, prompt, attachments):
         self.runs[run_id].steers.append(prompt)
+        await asyncio.sleep(0.01)  # 真的引导要等 AI 回话：这期间别的派发可能在等锁
         return True
 
 
@@ -330,3 +331,19 @@ def test_chat_red_light_holds_queue(box):
     box.pause("codex", "r1", False)  # 人看过后点「继续」：不再反复暂停
     third = run(box.dispatch("codex", "r1"))
     assert third.prompt == "三" and len(chat.runs) == 3
+
+
+def test_dispatch_reads_queue_after_lock(box):
+    """后台循环正在引导时页面又触发派发：等锁之后按最新队列判断，同一条不会引导两次。"""
+    box.add("claude-code", "d1", "chat", "一", [])
+    first = run(box.dispatch("claude-code", "d1"))
+    box.add("claude-code", "d1", "chat", "引导", [], steer=True)
+
+    async def race():
+        async with box._guard():  # 后台循环正占着锁
+            waiting = asyncio.create_task(box.dispatch("claude-code", "d1"))  # 页面加了一条，派发在等锁
+            await asyncio.sleep(0)
+            await box._tick()  # 后台循环这一遍把引导发了
+        await waiting
+    run(race())
+    assert first.steers == ["引导"]

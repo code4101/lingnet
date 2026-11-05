@@ -331,7 +331,8 @@ class Node:
             self.store.update_turn(turn["id"], status="running", stage="running", started_at=now, heartbeat_at=now,
                                    stage_label="已并入正在执行的一轮")
             self._merged.setdefault(running[0], []).append(turn["id"])
-        return self.store.get_turn(turn["id"])
+            # 锁内读：出锁后那一轮可能马上结束、把这条一并结掉，返回的应是「已并入」时的状态
+            return self.store.get_turn(turn["id"])
 
     def _existing_turn(self, context: dict[str, Any] | None) -> dict[str, Any] | None:
         request_id = (context or {}).get(REQUEST_ID_KEY)

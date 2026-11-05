@@ -226,10 +226,11 @@ class Outbox:
 
     async def dispatch(self, ai: str, session_id: str) -> Any:
         """页面刚加了一条：立刻派发这个会话（不等下一次循环）；开起了新的一轮本机对话就返回它，页面直接接上。"""
-        rows = self.store.list_outbox(ai, session_id)
-        if not rows:
-            return None
         async with self._guard():
+            # 拿到锁再读队列：等锁时后台循环可能刚把这条引导发出去，用等锁前读的旧状态会再发一遍
+            rows = self.store.list_outbox(ai, session_id)
+            if not rows:
+                return None
             if rows[0]["channel"] == "terminal":
                 await asyncio.to_thread(self._terminal_tick, {("terminal", ai, session_id): rows})
                 return None
