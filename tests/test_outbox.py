@@ -52,6 +52,7 @@ class FakeRun:
         self.id, self.prompt, self.session_id, self.steerable = f"r{len(backend.runs)}", prompt, sid, steerable
         self.done, self.busy, self.events, self.steers = False, True, [], []
         self.red = False  # 因 API 报错停着
+        self.delivered, self.last_error = getattr(backend, "deliver", True), ""  # AI 收到了提问
 
     @property
     def light(self):
@@ -347,3 +348,19 @@ def test_dispatch_reads_queue_after_lock(box):
         await waiting
     run(race())
     assert first.steers == ["引导"]
+
+
+def test_chat_message_not_lost_when_run_ends_before_delivery(box):
+    """开起的一轮没让 AI 收到提问就结束了（如渠道不匹配直接报错）：这条退回原位标未能发送、带原因，不凭空消失。"""
+    chat = box.chats["codex"]
+    chat.deliver = False
+    box.add("codex", "n1", "chat", "一", [])
+    first = run(box.dispatch("codex", "n1"))
+    assert box.view("codex", "n1")["items"][0]["state"] == "sent"  # 开起了，等 AI 确认收到
+    first.last_error = "这个会话是用 AI 搭配的 API 渠道开的"
+    first.done, first.busy = True, False
+    run(box.tick())
+    [row] = box.view("codex", "n1")["items"]
+    assert row["text"] == "一" and row["state"] == "failed" and "API 渠道" in row["error"]
+    box.add("codex", "n1", "chat", "二", [])
+    assert run(box.dispatch("codex", "n1")) is None and len(chat.runs) == 1  # 未能发送的挡着，后面的不越过它

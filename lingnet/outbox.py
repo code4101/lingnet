@@ -89,6 +89,8 @@ class Outbox:
         self._last_sent: dict[str, float] = {}
         #: 为了「引导」而打断的那一轮（Codex）：它停下不算手动停止，不暂停队列
         self.forced_runs: set[str] = set()
+        #: 本机对话：已开起一轮、还没确认 AI 收到的那条（条目 id → 那一轮）。收到才删，没收到就结束的退回队列
+        self.inflight: dict[str, Any] = {}
         #: 已因红灯结束暂停过队列的轮次（每轮只暂停一次，人点「继续」后不再反复暂停）
         self.red_runs: set[str] = set()
 
@@ -358,6 +360,8 @@ class Outbox:
         chat = self.chats.get(ai)
         if chat is None:
             return None
+        if self._settle_sent(rows):
+            rows = self.store.list_outbox(ai, sid)
         # 正在接替这个会话的一轮（新会话还没拿到 id）也算占着它：排队的等接替跑完、转到新会话再发
         mine = [run for run in chat.runs.values() if run.session_id == sid or getattr(run, "replaces", None) == sid]
         runs = [run for run in mine if not run.done]
@@ -395,8 +399,32 @@ class Outbox:
             return None
         # 这一轮由发件箱开起：先告诉页面发的是哪条（页面据此显示这条消息，再接上事件流）
         run.emit({"type": "queued_prompt", "text": row["text"], "attachments": row["attachments"], "outbox_id": row["id"]})
-        self.store.remove_outbox(row["id"])
+        # 先不删：等这一轮确认 AI 收到了（_settle_sent），开头就报错结束的退回队列，消息不会凭空消失
+        self.store.update_outbox(row["id"], state="sent", sent_at=time.time())
+        self.inflight[row["id"]] = run
+        if run.delivered:
+            self._settle_sent([{**row, "state": "sent"}])
         return run
+
+    def _settle_sent(self, rows: list[dict[str, Any]]) -> bool:
+        """已开起一轮的那条：AI 收到了就删；没收到这一轮就结束了，退回原位标「未能发送」带上原因，队列停在这里。"""
+        changed = False
+        for row in rows:
+            if row["state"] != "sent" or row["channel"] != "chat":
+                continue
+            run = self.inflight.get(row["id"])
+            if run is None:  # 灵网重启前开起的：不知道 AI 收到没有
+                self.store.update_outbox(row["id"], state="failed",
+                                         error="灵网重启时这条正在发，没确认 AI 收到：会话里没有这条就点重试")
+            elif run.delivered:
+                self.store.remove_outbox(row["id"])
+            elif run.done:
+                self.store.update_outbox(row["id"], state="failed", error=run.last_error or "AI 没收到这条，这一轮就结束了")
+            else:
+                continue
+            self.inflight.pop(row["id"], None)
+            changed = True
+        return changed
 
     async def _steer(self, chat: Any, run: Any, row: dict[str, Any]) -> None:
         self.store.update_outbox(row["id"], state="sending")

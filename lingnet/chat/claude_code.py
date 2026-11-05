@@ -411,6 +411,7 @@ class ClaudeRun(Run):
             async with ClaudeSDKClient(self.options()) as client:
                 self.client = client
                 await client.query(prompt)
+                self.delivered = True
                 messages = _receive(client).__aiter__()
                 echoed = 0
                 suggesting = False  # 已出最终结果，只等「猜你下一句」

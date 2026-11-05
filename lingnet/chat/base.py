@@ -87,6 +87,11 @@ class Run(ABC):
         self.light = "yellow"
         #: 为了发引导的消息被打断（不能执行中追加的 AI）：停下时只提示一句，不算报错
         self.steered_off = False
+        #: AI 已经收到这一轮的提问（CC 发出了 query、Codex 的 turn/start 成功）。发件箱据此删掉这条；
+        #: 没收到就结束了（开头就报错、灵网重启）的，这条退回队列标「未能发送」，不会凭空消失。
+        self.delivered = False
+        #: 最近一条报错（不含重试提示），退回队列时当原因
+        self.last_error = ""
         self.started_at = int(time.time() * 1000)
         self.events: list[dict[str, Any]] = []
         self.done = False
@@ -100,6 +105,8 @@ class Run(ABC):
         if event.get("type") == "session" and event.get("session_id"):
             # 新会话一拿到 id 就登记进「会话」的网页组
             self.backend.claim(event["session_id"])
+        if event.get("type") == "error" and not event.get("notice") and event.get("message"):
+            self.last_error = str(event["message"])
         event["seq"] = len(self.events)
         event["ts"] = int(time.time() * 1000)
         self.events.append(event)

@@ -239,6 +239,7 @@ class CodexRun(Run):
         command_match = _GOAL_COMMAND.match(self.prompt.strip()) if self.session_id else None
         if command_match:
             # /goal pause|resume|clear：直接改目标状态，不用让模型跑一轮
+            self.delivered = True
             text = self.backend.goal_command(self.session_id or "", command_match.group(1).lower())
             self.emit({"type": "items", "items": [{"kind": "text", "text": text}]})
             self.emit({"type": "goal", "goal": self.backend.goal(self.session_id or "")})
@@ -283,6 +284,7 @@ class CodexRun(Run):
             if self.effort:
                 turn["effort"] = self.effort
             started = await self._call("turn/start", turn)
+            self.delivered = True
             self.turn_id = self.turn_id or (started.get("turn") or {}).get("id") or ""
             await asyncio.wait({self._turn_done, reader}, return_when=asyncio.FIRST_COMPLETED)
         except ChatError as exc:

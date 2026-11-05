@@ -557,7 +557,8 @@ async function pullOutbox() {
   try {
     const view = await api.outbox(ai, id)
     if (ticket !== outboxTicket || sessionId.value !== id) return
-    queued.value = view.items
+    // 已开起一轮、等 AI 确认收到的那条已经显示在对话里，不在队列里重复
+    queued.value = view.items.filter(item => item.state !== 'sent')
     queuePaused.value = view.paused
     queueHolding.value = !!view.holding
     queueFailedTurn.value = !!view.failed_turn
