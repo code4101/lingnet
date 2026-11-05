@@ -39,7 +39,7 @@ def test_apply_reorders_and_spawns_parallel(tmp_path):
     store.update_outbox(ids["f"], state="sent")  # 排程期间已发出：不动
     planner = Planner(SimpleNamespace(store=store, outbox=outbox))
     spawned = []
-    planner._spawn = lambda ai, task, attachments, settings: spawned.append(task) or "run-1"
+    planner._spawn = lambda ai, task, attachments, settings, source: spawned.append(task) or "run-1"
     plan = {"order": [ids["c"], ids["a"], ids["f"]], "parallel": [{"ids": [ids["b"], ids["f"]], "task": "独立做 b"}],
             "reasons": {ids["c"]: "被 a 依赖", "nope": "x"}, "summary": "c 先做，b 并行"}
     result = planner._apply(("claude-code", "s1"), plan, {"model": "", "resource": "", "effort": "", "cwd": ""})
@@ -99,3 +99,40 @@ def test_auto_gate_ignores_stale_snapshot(tmp_path):
     planner._settled(("claude-code", "s1"))
     planner.plans[("claude-code", "s1")] = {"state": "done"}
     assert planner.auto_gate("claude-code", "s1", stale) is False and not started
+
+
+def test_spawned_session_follows_source_group(tmp_path):
+    """拆出去并行做的会话不是人建的：源会话在网页组的哪个分组就进哪个，源会话不在网页组（终端、自动）就不进网页组。"""
+    import asyncio
+    import threading
+
+    from lingnet.sessions import Sessions
+
+    store = Store(tmp_path / "l.db")
+    folder = store.add_web_folder("分组B")
+    store.add_web_session("claude-code", "web-src", folder)
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    runs = []
+
+    class Chat:
+        id, default_mode = "claude-code", "default"
+
+        def start_run(self, *args):
+            runs.append(SimpleNamespace(id=f"run-{len(runs)}", embedded=False, folder=""))
+            return runs[-1]
+
+    node = SimpleNamespace(store=store, chats={"claude-code": Chat()}, outbox=SimpleNamespace(_loop=loop))
+    node.sessions = Sessions(SimpleNamespace(list=lambda: []), node.chats, store)
+    planner = Planner(node)
+    settings = {"model": "", "resource": "", "effort": "", "cwd": ""}
+    planner._spawn("claude-code", "t", [], settings, "web-src")
+    planner._spawn("claude-code", "t", [], settings, "terminal-src")
+    loop.call_soon_threadsafe(loop.stop)
+    assert (runs[0].embedded, runs[0].folder) == (False, folder)
+    assert (runs[1].embedded, runs[1].folder) == (True, "")
+    # 拿到会话 id 后按这两项登记：进源会话的分组 / 不进网页组
+    node.sessions.add_web("claude-code", "new-1", runs[0].embedded, runs[0].folder)
+    node.sessions.add_web("claude-code", "new-2", runs[1].embedded, runs[1].folder)
+    assert node.sessions.web_folder("claude-code", "new-1") == folder
+    assert node.sessions.web_folder("claude-code", "new-2") is None

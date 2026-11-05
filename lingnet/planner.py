@@ -213,7 +213,7 @@ class Planner:
             task = str(group.get("task") or "").strip() or "\n\n".join(current[i]["text"] for i in ids)
             attachments = [a for i in ids for a in current[i]["attachments"] if a.get("path")]
             texts = [current[i]["text"][:80] for i in ids]
-            run_id = self._spawn(ai, task, attachments, settings)
+            run_id = self._spawn(ai, task, attachments, settings, session_id)
             for i in ids:
                 self.node.store.remove_outbox(i)
                 current.pop(i)
@@ -225,10 +225,13 @@ class Planner:
             self.node.outbox.reorder(ai, session_id, order)
         return {"summary": str(plan.get("summary") or "")[:500], "reasons": reasons, "parallel": parallel}
 
-    def _spawn(self, ai: str, task: str, attachments: list[dict[str, Any]], settings: dict[str, str]) -> str:
-        """开一个新的网页会话去做并行的任务（同一 harness、模型、工作目录），返回这一轮的 run id。"""
+    def _spawn(self, ai: str, task: str, attachments: list[dict[str, Any]], settings: dict[str, str], source: str) -> str:
+        """开一个新会话去做并行的任务（同一 harness、模型、工作目录），返回这一轮的 run id。
+        不是人手动建的，跟着源会话放：源会话在网页组的哪个分组就进哪个；源会话在终端、自动组，就归自动组（跑完进历史）。"""
         import asyncio
         chat = self.node.chats["codex" if ai == "codex" else "claude-code"]
+        sessions = getattr(self.node, "sessions", None)
+        folder = sessions.web_folder(chat.id, source) if sessions is not None else None
         loop = self.node.outbox._loop
         if loop is None:
             raise LingnetError("灵网还没启动完，开不了并行会话")
@@ -240,5 +243,8 @@ class Planner:
             except Exception:  # noqa: BLE001 - 模型不在网页会话的可选列表里：用会话默认模型
                 run = chat.start_run(task, None, chat.default_mode, attachments, "", settings["effort"],
                                      settings["cwd"], settings["resource"])
+            # 会话 id 要等这一轮起来才有，到时按这两项登记（见 Run.emit）
+            run.embedded = folder is None
+            run.folder = folder or ""
             return run.id
         return asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=60)

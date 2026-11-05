@@ -96,6 +96,8 @@ class Run(ABC):
         self.resource = ""
         #: 嵌在别的页面里发起的（宿主页面的会话栏），会话不进网页组
         self.embedded = False
+        #: 新会话登记进网页组的哪个分组（分组 id，空为默认网页组）；AI 排程拆出的会话跟着源会话的分组
+        self.folder = ""
         #: 本轮的工作目录，由 start_run 定下（页面指定的，或会话原来的 / 节点默认的）。
         self.cwd = ""
         #: 用户点了停止（不再自动续跑目标）；auto_rounds：目标自动续跑到第几轮（用户发起的为 0）。
@@ -126,7 +128,7 @@ class Run(ABC):
     def emit(self, event: dict[str, Any]) -> None:
         if event.get("type") == "session" and event.get("session_id"):
             # 新会话一拿到 id 就登记进「会话」的网页组
-            self.backend.claim(event["session_id"], self.embedded)
+            self.backend.claim(event["session_id"], self.embedded, self.folder)
             store = getattr(self.backend.node, "store", None)
             if store is not None:  # 重启后续跑按会话找：在跑的轮次跟着记新 id
                 try:
@@ -315,11 +317,11 @@ class ChatBackend(ABC):
     def after_run(self, run: Run) -> None:
         """一轮结束后的收尾（如目标还没完成时自动续跑），默认什么也不做。"""
 
-    def claim(self, session_id: str, embedded: bool = False) -> None:
+    def claim(self, session_id: str, embedded: bool = False, folder: str = "") -> None:
         """把会话登记进「会话」的网页组（已在则不动顺序）；embedded 是嵌在别的页面里发起的，不进网页组。"""
         sessions = getattr(self.node, "sessions", None)
         if sessions is not None:
-            sessions.add_web(self.id, session_id, embedded)
+            sessions.add_web(self.id, session_id, embedded, folder)
 
     def succeed(self, old: str, new: str) -> None:
         """新会话接替旧会话（API 连续报错后的接替）：网页组里顶替旧会话、沿用名字。"""

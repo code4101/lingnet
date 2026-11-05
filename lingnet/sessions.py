@@ -100,12 +100,17 @@ class Sessions:
         """会话正在终端组里（活着的 iTerm2 标签）。"""
         return ai == TERMINAL_AI and any(item["session_id"] == session_id for item in self._live()[0])
 
-    def add_web(self, ai: str, session_id: str, embedded: bool = False) -> None:
-        """登记进网页组；嵌在别的页面里发起的会话（embedded）只记下来，不进网页组，留在历史。"""
+    def add_web(self, ai: str, session_id: str, embedded: bool = False, folder: str = "") -> None:
+        """登记进网页组（folder 为分组 id）；嵌在别的页面里发起的会话（embedded）只记下来，不进网页组，留在历史。"""
         if embedded:
             self.store.mark_embedded(ai, session_id)
         elif not self.store.is_embedded(ai, session_id):
-            self.store.add_web_session(ai, session_id)
+            self.store.add_web_session(ai, session_id, folder)
+
+    def web_folder(self, ai: str, session_id: str) -> str | None:
+        """会话在网页组的哪个分组（默认网页组为空）；不在网页组为 None。"""
+        return next((row["folder"] or "" for row in self.store.web_sessions()
+                     if row["ai"] == ai and row["session_id"] == session_id), None)
 
     def overview(self, span_kind: str = "turn") -> dict[str, Any]:
         names = self.store.session_names()
