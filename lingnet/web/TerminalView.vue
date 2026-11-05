@@ -47,7 +47,20 @@ watch(() => current.value.id, id => {
   draftSession = id
   draft.value = savedDraft.activate(DRAFT_AI, id)
   images.value = draftImages.get(id) ?? []
+  inheritDraft()
 }, { immediate: true, flush: 'sync' })
+/** 续流接替、换新后跟到了新会话：新会话还没写草稿，就把旧会话没发出的草稿（文字和图片）带过来。 */
+function inheritDraft() {
+  const replaces = current.value.replaces ?? []
+  if (!replaces.length || draft.value || images.value.length) return
+  const from = savedDraft.inherit(DRAFT_AI, replaces) || replaces.find(id => draftImages.get(id)?.length) || ''
+  if (!from) return
+  draft.value = savedDraft.text
+  images.value = draftImages.get(from) ?? []
+  draftImages.delete(from)
+}
+// 接替关系可能比会话 id 晚一步才从记录里认出来
+watch(() => current.value.replaces?.join(','), inheritDraft, { flush: 'sync' })
 watch(draft, text => savedDraft.update(text), { flush: 'sync' })
 const uploading = ref(false)
 const input = ref<{ textarea?: HTMLTextAreaElement }>()

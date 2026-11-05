@@ -140,15 +140,31 @@ function merge(old: Session[], next: Session[]): Session[] {
   return result
 }
 
+/** 正看着的会话被续流接替、换新（旧会话退出活组）：跟到接替它的新会话，终端会话的草稿也跟着带过去。 */
+let droppedId = ''
+function followReplacement(wasLive: boolean) {
+  const { ai, id } = selected.value
+  const items = [...live.value.web, ...live.value.terminal, ...live.value.auto]
+  if (!id || items.some(s => s.ai === ai && s.id === id)) { droppedId = ''; return }
+  // 只跟刚从活组掉出去的（新会话可能晚几秒才认出是接替）；从历史里点开的旧会话不跳走
+  if (wasLive) droppedId = id
+  if (droppedId !== id) return
+  const next = items.find(s => s.ai === ai && s.replaces?.includes(id))
+  if (next) { droppedId = ''; select({ ai: next.ai, id: next.id }) }
+}
+
 async function refresh() {
   try {
     const view = await api.sessions(spanKind.value)
+    const wasLive = [...live.value.web, ...live.value.terminal, ...live.value.auto]
+      .some(s => s.ai === selected.value.ai && s.id === selected.value.id)
     terminalLabel.value = view.terminal_label
     folders.value = view.folders ?? []
     folderSorts.value = view.folder_sorts ?? {}
     live.value = { web: merge(live.value.web, view.web), terminal: merge(live.value.terminal, view.terminal),
       auto: merge(live.value.auto, view.auto) }
     historyCounts.value = view.history_counts ?? {}
+    followReplacement(wasLive)
     markSeen()
     conversations.value = await api.conversations().catch(() => conversations.value)
     // 从活组落入历史的会话：历史已加载过就重拉第一页，保证选中项还在列表里。

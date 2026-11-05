@@ -36,6 +36,26 @@ export class ComposerDraft {
     this.persist()
   }
 
+  /**
+   * 会话被接替（续流、换新）后：新会话自己还没写草稿，就把它接替的前几个会话里最近的那份草稿搬过来（旧的删掉）。
+   * 返回搬过来的那个旧会话 id，没有为空。
+   */
+  inherit(ai: string, predecessors: string[]) {
+    if (this.text) return ''
+    for (const id of predecessors) {
+      const key = `lingnet:chat:${ai}:draft:${id}`
+      let text = ''
+      try { text = this.storage.getItem(key) || '' } catch { /* 隐私模式 */ }
+      if (!text) continue
+      try { this.storage.removeItem(key) } catch { /* 隐私模式 */ }
+      this.text = text
+      this.revision++
+      this.persist()
+      return id
+    }
+    return ''
+  }
+
   snapshot() { return { generation: this.generation, revision: this.revision } }
   isCurrent(snapshot: ReturnType<ComposerDraft['snapshot']>) { return snapshot.generation === this.generation }
 

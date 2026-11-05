@@ -285,3 +285,18 @@ def test_outbox_reorder_route(client, local):
     assert [item["text"] for item in body["items"]] == ["c", "a", "b"]
     assert [item["text"] for item in client.get(O, headers=ADMIN).json()["items"]] == ["c", "a", "b"]
     assert client.put(f"{O}/order", headers=ADMIN, json={"ids": ["nope"]}).status_code >= 400
+
+
+def test_session_lists_the_sessions_it_replaces(client, local):
+    """续流接替的新会话（首条提问「接替会话 <旧 id>」）带上 replaces：页面据此跟过去、把草稿带上。"""
+    a, b = (f"{n}" * 8 + "-1111-2222-3333-444455556666" for n in "ab")
+    register(local.dir, 1, b, entrypoint="sdk-cli")
+    folder = local.dir / "projects" / "p"
+    folder.mkdir(parents=True)
+    def write(sid, text):
+        record = {"type": "user", "message": {"role": "user", "content": text}, "timestamp": "2026-11-05T07:00:00Z"}
+        (folder / f"{sid}.jsonl").write_text(json.dumps(record, ensure_ascii=False) + "\n")
+    write(a, "做事")
+    write(b, f"接替会话 {a}：它连续 3 次因 API 报错中断。先读交接文件 handoff/{a}.md")
+    [item] = client.get(S, headers=ADMIN).json()["auto"]
+    assert (item["id"], item["replaces"]) == (b, [a])

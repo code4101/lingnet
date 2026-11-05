@@ -62,3 +62,18 @@ test('storage being unavailable does not interrupt sending', () => {
   draft.move('cc', 'id')
   assert.equal(draft.acknowledge(draft.snapshot()), true)
 })
+
+test('a relayed session takes over the unsent draft of the session it replaces', () => {
+  const { draft, storage } = fixture()
+  draft.activate('terminal', 'old')
+  draft.update('写了一半的新消息')
+  assert.equal(draft.activate('terminal', 'new'), '')
+  assert.equal(draft.inherit('terminal', ['old']), 'old')
+  assert.equal(draft.text, '写了一半的新消息')
+  assert.equal(storage.getItem('lingnet:chat:terminal:draft:new'), '写了一半的新消息')
+  assert.equal(storage.getItem('lingnet:chat:terminal:draft:old'), null)
+  draft.activate('terminal', 'newer')
+  draft.update('新会话自己写的')
+  assert.equal(draft.inherit('terminal', ['new']), '') // 新会话已有草稿：不覆盖
+  assert.equal(draft.text, '新会话自己写的')
+})

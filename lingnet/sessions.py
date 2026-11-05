@@ -148,6 +148,8 @@ class Sessions:
             # 接替、换新的前几个会话也算进来：逻辑上是同一个会话
             item["spans"], chain = self.activity.chain_spans(path, span_kind) if path else ([], [])
             paths.update(chain)
+            # 它接替的前几个会话（近的在前）：页面据此跟到新会话，没发出的草稿一起带过去
+            item["replaces"] = [p.stem for p in chain[1:]]
             # 模型最后一次输出的时间（回复口径正在跑的那段按记录时间兜底，停下后写的元数据也会把它往后推）
             said = self.activity.spans(path, "model") if path else []
             read_at = reads.get((item["ai"], item["id"]))
