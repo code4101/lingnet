@@ -77,3 +77,35 @@ test('a relayed session takes over the unsent draft of the session it replaces',
   assert.equal(draft.inherit('terminal', ['new']), '') // 新会话已有草稿：不覆盖
   assert.equal(draft.text, '新会话自己写的')
 })
+
+test('uploaded attachments are saved per session and follow move / inherit', () => {
+  const store = new Map<string, string>()
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v) }, removeItem: (k: string) => { store.delete(k) } }
+  const img = { path: '/u/a.png', name: 'a.png', size: 1, media_type: 'image/png', kind: 'image' as const }
+  const draft = new ComposerDraft(storage)
+  draft.activate('cc', 'old')
+  draft.setFiles([img])
+  // 刷新后（新实例）照样取回；另一个会话没有
+  const reloaded = new ComposerDraft(storage)
+  reloaded.activate('cc', 'old')
+  assert.deepEqual(reloaded.files, [img])
+  const other = new ComposerDraft(storage)
+  other.activate('cc', 'x')
+  assert.deepEqual(other.files, [])
+  // 新会话分到 id：附件跟着搬
+  const fresh = new ComposerDraft(storage)
+  fresh.activate('cc', null)
+  fresh.setFiles([img])
+  fresh.move('cc', 'sid')
+  assert.equal(store.has('lingnet:chat:cc:draft-files:new'), false)
+  assert.equal(store.get('lingnet:chat:cc:draft-files:sid'), JSON.stringify([img]))
+  // 接替：只有附件、没有文字的草稿也带过来
+  const next = new ComposerDraft(storage)
+  next.activate('cc', 'new2')
+  assert.equal(next.inherit('cc', ['old']), 'old')
+  assert.deepEqual(next.files, [img])
+  assert.equal(store.has('lingnet:chat:cc:draft-files:old'), false)
+  // 清空就删键
+  next.setFiles([])
+  assert.equal(store.has('lingnet:chat:cc:draft-files:new2'), false)
+})

@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'x-markdown-vue/style'
 
 import { errorMessage, useApi, type Attachment, type OutboxItem, type QueuePlan as QueuePlanState, type Session, type TerminalKey } from './api'
 import type { DisplayItem } from './chat/display'
 import MessageItem from './chat/MessageItem.vue'
-import { ComposerDraft } from './chat/composerDraft'
+import { ComposerDraft, type DraftFile } from './chat/composerDraft'
+import { localImageUrl } from './chat/localFiles'
 import PromptRail from './chat/PromptRail.vue'
 import QueuedText from './chat/QueuedText.vue'
 import StickyPrompt from './chat/StickyPrompt.vue'
@@ -37,21 +38,31 @@ const draft = ref('')
 const reads = new TerminalReadGate()
 /** 草稿里的图片：标签 [Image #n] → 已传到本机的文件；发送时文字与图片路径按顺序分段粘贴，Claude Code 把路径转成自己的图片标签。 */
 const images = ref<{ tag: string; file: Attachment; preview: string }[]>([])
-/** 草稿按会话各存一份（同网页会话）：文字落到本机浏览器，图片只在本页记着；切换会话换成那个会话的草稿。 */
+/** 草稿按会话各存一份（同网页会话）：文字和已上传的图片都落到本机浏览器；切换会话换成那个会话的草稿。 */
 const savedDraft = new ComposerDraft({
   getItem: key => localStorage.getItem(key),
   setItem: (key, value) => localStorage.setItem(key, value),
   removeItem: key => localStorage.removeItem(key),
 })
+/** 本页记着的各会话草稿图片（带本地预览）；刷新后从浏览器里存的那份恢复、预览从灵网重新取 */
 const draftImages = new Map<string, typeof images.value>()
 let draftSession = ''
+/** 从灵网取回的预览在缓存里共用，不能收；只收本页粘贴时建的 */
+const shared = new Set<string>()
+const release = (url: string) => { if (url && !shared.has(url)) URL.revokeObjectURL(url) }
+const fromSaved = (files: DraftFile[]) => files.filter(f => f.tag).map(f => {
+  const image = reactive({ tag: f.tag!, file: f as Attachment, preview: '' })
+  localImageUrl(api, f.path).then(url => { shared.add(url); image.preview = url }).catch(() => {})
+  return image
+})
 watch(() => current.value.id, id => {
   if (draftSession) draftImages.set(draftSession, images.value)
   draftSession = id
   draft.value = savedDraft.activate(DRAFT_AI, id)
-  images.value = draftImages.get(id) ?? []
+  images.value = draftImages.get(id) ?? fromSaved(savedDraft.files)
   inheritDraft()
 }, { immediate: true, flush: 'sync' })
+watch(images, list => savedDraft.setFiles(list.map(image => ({ ...image.file, tag: image.tag }))), { deep: true, flush: 'sync' })
 /** 续流接替、换新后跟到了新会话：新会话还没写草稿，就把旧会话没发出的草稿（文字和图片）带过来。 */
 function inheritDraft() {
   const replaces = current.value.replaces ?? []
@@ -59,7 +70,7 @@ function inheritDraft() {
   const from = savedDraft.inherit(DRAFT_AI, replaces) || replaces.find(id => draftImages.get(id)?.length) || ''
   if (!from) return
   draft.value = savedDraft.text
-  images.value = draftImages.get(from) ?? []
+  images.value = draftImages.get(from) ?? fromSaved(savedDraft.files)
   draftImages.delete(from)
 }
 // 接替关系可能比会话 id 晚一步才从记录里认出来
@@ -283,14 +294,17 @@ async function send(steer = false): Promise<void> {
   try {
     const row = (await api.addOutbox('claude-code', session.id, item)).item
     if (row && current.value.id === session.id && !outbox.value.some(other => other.id === row.id)) outbox.value = [...outbox.value, row]
-    for (const image of saved.images) URL.revokeObjectURL(image.preview)
+    for (const image of saved.images) release(image.preview)
   } catch (error) {
     // 没存进灵网：草稿放回原会话（已切到别的会话就放进那个会话的草稿）
     if (current.value.id === session.id) {
       if (!draft.value) { draft.value = saved.draft; images.value = saved.images }
     } else if (!draftImages.get(session.id)?.length) {
       draftImages.set(session.id, saved.images)
-      try { if (!localStorage.getItem(draftKey(session.id))) localStorage.setItem(draftKey(session.id), saved.draft) } catch { /* 隐私模式 */ }
+      try {
+        if (!localStorage.getItem(draftKey(session.id))) localStorage.setItem(draftKey(session.id), saved.draft)
+        localStorage.setItem(draftKey(session.id).replace(':draft:', ':draft-files:'), JSON.stringify(saved.images.map(image => ({ ...image.file, tag: image.tag }))))
+      } catch { /* 隐私模式 */ }
     }
     ElMessage.error(errorMessage(error))
   }
@@ -336,7 +350,7 @@ function onItemKey(event: KeyboardEvent, item: OutboxItem) {
 }
 
 function clearImages() {
-  for (const image of images.value) URL.revokeObjectURL(image.preview)
+  for (const image of images.value) release(image.preview)
   images.value = []
 }
 
@@ -376,7 +390,7 @@ function onDrop(event: DragEvent) {
 
 function removeImage(tag: string) {
   const image = images.value.find(item => item.tag === tag)
-  if (image) URL.revokeObjectURL(image.preview)
+  if (image) release(image.preview)
   images.value = images.value.filter(item => item.tag !== tag)
   draft.value = draft.value.replace(tag, '')
 }

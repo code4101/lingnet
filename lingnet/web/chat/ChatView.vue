@@ -31,6 +31,7 @@ import { usePriorityShrink } from './composerShrink'
 import QueuePlan from './QueuePlan.vue'
 import QueuedComments from './QueuedComments.vue'
 import { queuedAt, queuedTip } from './time'
+import { localImageUrl } from './localFiles'
 import { claim, drop, isRestarting, localItems, sameSession, stash } from './localOutbox'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -539,7 +540,7 @@ function retryUpload(item: Pending) {
 }
 
 function removePending(item: Pending) {
-  if (item.preview) URL.revokeObjectURL(item.preview)
+  if (item.file && item.preview) URL.revokeObjectURL(item.preview)
   pending.value = pending.value.filter(p => p.key !== item.key)
 }
 
@@ -617,8 +618,16 @@ function onDraftChange() {
   draft.value = !!text.trim()
   savedDraft.update(text)
 }
+// 已上传的附件跟着草稿存（刷新、切回会话放回输入框）；还在上传、传失败的不存
+watch(pending, list => { if (!restoringDraft) savedDraft.setFiles(list.flatMap(p => p.uploaded ? [p.uploaded] : [])) }, { deep: true })
 async function restoreDraft(id: string | null) {
   const text = savedDraft.activate(ai, id)
+  // 换成这个会话草稿里的附件：图片预览从灵网重新取
+  for (const p of pending.value) if (p.file && p.preview) URL.revokeObjectURL(p.preview)  // 取回的预览在缓存里共用，不收
+  pending.value = savedDraft.files.map(asPending)
+  for (const p of pending.value) {
+    if (p.kind === 'image') localImageUrl(api, p.uploaded!.path).then(url => { const hit = pending.value.find(q => q.key === p.key); if (hit) hit.preview = url }).catch(() => {})
+  }
   const snapshot = savedDraft.snapshot()
   restoringDraft = true
   draft.value = !!text.trim()
