@@ -20,6 +20,7 @@ import { queuedAt, queuedTip } from './chat/time'
 import { useQueueDrag } from './chat/queueDrag'
 import QueuePlan from './chat/QueuePlan.vue'
 import QueuedComments from './chat/QueuedComments.vue'
+import { useLongPress } from './longPress'
 import { useStickToBottom } from './chat/stickToBottom'
 import { TerminalSessionCache } from './terminalSessionCache'
 
@@ -64,6 +65,17 @@ watch(() => current.value.id, id => {
 }, { immediate: true, flush: 'sync' })
 watch(images, list => savedDraft.setFiles(list.map(image => ({ ...image.file, tag: image.tag }))), { deep: true, flush: 'sync' })
 /** 续流接替、换新后跟到了新会话：新会话还没写草稿，就把旧会话没发出的草稿（文字和图片）带过来。 */
+/** 排队条的「评」很少用、不常驻：右键（触屏长按）这条才打开评论框（QueuedComments） */
+const commentRefs = new Map<string, InstanceType<typeof QueuedComments>>()
+function setCommentsRef(id: string, el: unknown) { if (el) commentRefs.set(id, el as InstanceType<typeof QueuedComments>); else commentRefs.delete(id) }
+const queueLongPress = useLongPress()
+function openComments(event: MouseEvent, item: { id: string }) {
+  queueLongPress.onContextmenu(event)
+  const c = commentRefs.get(item.id)
+  if (!c || (event.target as HTMLElement).closest('textarea')) return  // 不能评的（已在发送）、正在改字的保留浏览器菜单
+  event.preventDefault()
+  c.show()
+}
 function inheritDraft() {
   const replaces = current.value.replaces ?? []
   if (!replaces.length || draft.value || images.value.length) return
@@ -507,6 +519,8 @@ onBeforeUnmount(() => {
         <div class="queue-rows">
         <div
           v-for="item in outbox" :key="item.id" class="queued"
+          @contextmenu="openComments($event, item)" @touchstart.passive="queueLongPress.onTouchstart" @touchmove.passive="queueLongPress.onTouchmove"
+          @touchend="queueLongPress.onTouchend" @click.capture="queueLongPress.onClickCapture"
           :class="[item.state, { movable: queueDrag.movable(item) && outbox.length > 1, lifted: queueDrag.dragging.value === item.id }, queueDrag.side(item) && `drop-${queueDrag.side(item)}`]"
           :draggable="queueDrag.movable(item) && outbox.length > 1 && editingItem !== item.id"
           @dragstart="queueDrag.start($event, item)" @dragover="queueDrag.enter($event, item)"
@@ -522,7 +536,7 @@ onBeforeUnmount(() => {
             :title="editable(item) ? '点击修改' : planTip(item)" @click="editItem(item)"
           ><QueuedText :text="item.text" :attachments="item.attachments" /></span>
           <span v-if="editable(item)" class="queued-tools">
-            <QueuedComments :item="item" @changed="pullOutbox" />
+            <QueuedComments :ref="el => setCommentsRef(item.id, el)" :item="item" @changed="pullOutbox" />
             <button v-if="!item.steer && item.state !== 'uncertain' && busy" title="不等这一轮结束，立刻插进去" @click="steerItem(item)">引导</button>
             <button v-if="item.state === 'uncertain'" title="确定没发出去，重新发送" @click="resendItem(item)">重发</button>
             <button title="删除" @click="removeItem(item)">✕</button>

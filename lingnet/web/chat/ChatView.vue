@@ -30,6 +30,7 @@ import { keepVisualLineArrows } from './visualLines'
 import { usePriorityShrink } from './composerShrink'
 import QueuePlan from './QueuePlan.vue'
 import QueuedComments from './QueuedComments.vue'
+import { useLongPress } from '../longPress'
 import { queuedAt, queuedTip } from './time'
 import { localImageUrl } from './localFiles'
 import { claim, drop, isRestarting, localItems, sameSession, stash } from './localOutbox'
@@ -51,6 +52,17 @@ const RESOURCE_KEY = `lingnet:chat:${ai}:resource`
 const EFFORT_KEY = `lingnet:chat:${ai}:effort`
 const CWD_KEY = `lingnet:chat:${ai}:cwd`
 
+/** 排队条的「评」很少用、不常驻：右键（触屏长按）这条才打开评论框（QueuedComments） */
+const commentRefs = new Map<string, InstanceType<typeof QueuedComments>>()
+function setCommentsRef(id: string, el: unknown) { if (el) commentRefs.set(id, el as InstanceType<typeof QueuedComments>); else commentRefs.delete(id) }
+const queueLongPress = useLongPress()
+function openComments(event: MouseEvent, item: { id: string }) {
+  queueLongPress.onContextmenu(event)
+  const c = commentRefs.get(item.id)
+  if (!c || (event.target as HTMLElement).closest('textarea')) return  // 不能评的（已在发送）、正在改字的保留浏览器菜单
+  event.preventDefault()
+  c.show()
+}
 function readStorage(key: string) {
   try { return localStorage.getItem(key) || '' } catch { return '' }
 }
@@ -1037,6 +1049,8 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           <div class="queue-list">
             <div
               v-for="item in queued" :key="item.id" class="queued"
+              @contextmenu="openComments($event, item)" @touchstart.passive="queueLongPress.onTouchstart" @touchmove.passive="queueLongPress.onTouchmove"
+              @touchend="queueLongPress.onTouchend" @click.capture="queueLongPress.onClickCapture"
               :class="[item.state, { editing: editingQueued === item.id, movable: queueDrag.movable(item) && queued.length > 1, lifted: queueDrag.dragging.value === item.id }, queueDrag.side(item) && `drop-${queueDrag.side(item)}`]"
               :draggable="queueDrag.movable(item) && queued.length > 1 && editingQueued !== item.id"
               @dragstart="queueDrag.start($event, item)" @dragover="queueDrag.enter($event, item)"
@@ -1056,7 +1070,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
                 <QueuedImage v-for="p in item.attachments" :key="p.path" :attachment="p" />
               </span>
               <span class="queued-tools">
-                <QueuedComments :item="item" @changed="pullOutbox" />
+                <QueuedComments :ref="el => setCommentsRef(item.id, el)" :item="item" @changed="pullOutbox" />
                 <button
                   class="queued-icon" :title="item.state === 'failed' ? '就地修改，改完点重新发送' : '编辑：取回输入框修改，再发重新排队'"
                   @click="item.state === 'failed' ? startQueuedEdit(item) : editQueued(item)"
