@@ -236,12 +236,14 @@ async function pullOutbox() {
 }
 watch(() => current.value.id, () => { outbox.value = []; failedTurn.value = false; void pullOutbox() })
 
+/** 报错停下时只在队首（下一条要发的）标出来，后面的照常显示排队中 */
+const heldId = computed(() => failedTurn.value ? outbox.value.find(item => item.state === 'pending' && !item.steer)?.id : undefined)
 function outboxState(item: OutboxItem): string {
   if (item.state === 'pending') {
     if (!current.value.control) return '等会话回到终端'
     if (waiting.value) return '等确认完再发'
     if (item.steer) return '正在引导…'
-    return failedTurn.value ? '报错停下，等继续' : '排队中'
+    return item.id === heldId.value ? '报错停下，等继续' : '排队中'
   }
   return { sending: '正在发送…', sent: '已发出', failed: '未能发送，自动重试', uncertain: '不确定发没发出' }[item.state]
 }
@@ -465,7 +467,7 @@ onBeforeUnmount(() => {
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
         <div v-for="item in outbox" :key="item.id" class="queued" :class="item.state">
-          <span class="queued-state" :class="{ held: failedTurn && item.state === 'pending' && !item.steer }" :title="item.error || (failedTurn && item.state === 'pending' ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : '')">{{ outboxState(item) }}</span>
+          <span class="queued-state" :class="{ held: item.id === heldId }" :title="item.error || (item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : '')">{{ outboxState(item) }}</span>
           <textarea
             v-if="editingItem === item.id" v-model="itemDraft" class="queued-edit" rows="3"
             @keydown="onItemKey($event, item)" @blur="saveItem(item)"

@@ -27,6 +27,7 @@ import { ComposerDraft } from './composerDraft'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
  *  runId：外层列表里这个会话正在跑的 run，别处（其他标签页）发起的运行据此接上。 */
+export interface Quote { text: string; source?: string }
 const props = defineProps<{ info: ChatInfo; sessionId: string | null; runId?: string | null; cwd?: string }>()
 /** session：新会话拿到 id（外层刷新列表并选中它）；changed：一轮开始或结束，外层可提前刷新状态。 */
 const emit = defineEmits<{ session: [id: string]; changed: [] }>()
@@ -119,7 +120,16 @@ async function appendText(text: string) {
   editor.focus('last')
   onDraftChange()
 }
-defineExpose({ appendText })
+/** 引用：宿主（如读论文时选中的原文）挂到输入框上方，可挂多条、可删；发送时以引用块拼在消息前面。 */
+const quotes = ref<Quote[]>([])
+function addQuote(q: Quote) {
+  const text = q.text.trim()
+  if (text && !quotes.value.some(x => x.text === text)) quotes.value = [...quotes.value, { ...q, text }]
+}
+const quoteBlock = () => quotes.value.map(q => [
+  ...q.text.split('\n').map(line => `> ${line}`), ...(q.source ? [`> —— ${q.source}`] : []),
+].join('\n')).join('\n\n')
+defineExpose({ appendText, addQuote })
 
 /** 下拉框按选中的文字定宽，箭头紧跟文字：中文按 12px、其他字符按 7px 估算，再加左右留白和箭头。 */
 function fitWidth(text: string) {
@@ -537,6 +547,8 @@ const queuePaused = ref(false)
 const queueHolding = ref(false)
 /** 红灯：这一轮因 API 报错停着，排队的等续流「继续」或接替跑完再发 */
 const queueFailedTurn = ref(false)
+/** 报错停下时只在队首（下一条要发的）标出来，后面的照常显示排队中 */
+const heldId = computed(() => queueFailedTurn.value ? queued.value.find(item => item.state === 'pending' && !item.steer)?.id : undefined)
 let outboxTicket = 0
 async function pullOutbox() {
   const id = sessionId.value
@@ -592,7 +604,8 @@ async function restoreDraft(id: string | null) {
 
 /** 输入框里的文字和已上传附件；附件还在上传或有失败的不收。 */
 function takeInput() {
-  const text = sender.value?.getModelValue().text.trim() ?? ''
+  const typed = sender.value?.getModelValue().text.trim() ?? ''
+  const text = quotes.value.length ? `${quoteBlock()}\n\n${typed}`.trim() : typed
   if (uploading.value) { ElMessage.warning('附件还在上传'); return null }
   if (pending.value.some(p => p.failed)) { ElMessage.warning('有附件上传失败：点它重传，或移除后再发'); return null }
   const ready = pending.value.filter(p => p.uploaded)
@@ -689,6 +702,7 @@ function acknowledgeInput(snapshot: ReturnType<ComposerDraft['snapshot']>, ready
     draft.value = false
   }
   pending.value = pending.value.filter(p => !ready.includes(p))
+  quotes.value = []
 }
 
 /** 发出的消息显示在列表里；steered 表示引导进当前这一轮。 */
@@ -894,6 +908,13 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
         </div>
         <!-- 手机键盘没有 Tab：建议显示成一条，点一下填进输入框 -->
         <button v-if="narrow && suggestion && !draft && !running" class="suggestion" @click="fillSuggestion">{{ suggestion }}</button>
+        <div v-if="quotes.length" class="quotes">
+          <div v-for="(q, i) in quotes" :key="q.text" class="quote-item" :title="q.text">
+            <span class="quote-text">{{ q.text }}</span>
+            <span v-if="q.source" class="quote-src">{{ q.source }}</span>
+            <button class="remove" title="移除这条引用" @click="quotes.splice(i, 1)">✕</button>
+          </div>
+        </div>
         <div v-if="pending.length" class="pending">
           <div
             v-for="item in pending" :key="item.key" class="pending-item" :class="{ failed: item.failed }"
@@ -913,7 +934,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
           </div>
           <div class="queue-list">
             <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
-              <span class="queued-state" :class="[item.state, { held: (queueHolding || queueFailedTurn) && item.state === 'pending' && !item.steer }]" :title="item.error || (item.state !== 'pending' ? '' : queueFailedTurn ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : queueFailedTurn && !item.steer ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
+              <span class="queued-state" :class="[item.state, { held: item.id === heldId || (queueHolding && item.state === 'pending') }]" :title="item.error || (item.state !== 'pending' ? '' : item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : item.id === heldId ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"
@@ -1028,7 +1049,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 /* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
 .composer :deep(.elx-x-sender::after) { display: none; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
-.composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; align-items: center; gap: 2px; }
+.composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .model-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 /* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
 .composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
@@ -1039,6 +1060,11 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender__action-list-presets .el-button:hover) { background: #3a3f47; }
 .composer :deep(.elx-x-sender__action-list-presets .el-button.is-disabled) { background: #e5e6eb; color: #fff; }
 .composer.dragging { background: #ecf5ff; outline: 2px dashed #409eff; outline-offset: -6px; }
+.quotes { display: flex; flex-direction: column; gap: 4px; }
+.quote-item { position: relative; display: flex; flex-direction: column; gap: 1px; padding: 4px 26px 4px 8px; border-left: 3px solid #e6a23c; border-radius: 4px; background: #fdf6ec; font-size: 12px; line-height: 1.5; }
+.quote-text { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: #606266; }
+.quote-src { color: #b88230; font-size: 11.5px; }
+.quote-item .remove { top: 4px; right: 4px; }
 .pending { display: flex; flex-wrap: wrap; gap: 8px; }
 .pending-item { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 64px; max-width: 200px; height: 72px; padding: 4px; border: 1px solid #e4e7ed; border-radius: 8px; background: #fafbfc; font-size: 12px; }
 .pending-item img { max-width: 120px; max-height: 48px; border-radius: 4px; object-fit: cover; }
