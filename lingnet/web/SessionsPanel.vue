@@ -34,7 +34,7 @@ const historyLoading = ref(false)
 const historyCounts = ref<Record<string, number>>({})
 const query = ref('')
 /** 历史按来源开关：CC、CX 各一个，默认只看 CC；记住选择。 */
-const AI_SHORT: Record<string, string> = { 'claude-code': 'CC', codex: 'CX' }
+const AI_SHORT: Record<string, string> = { 'claude-code': 'CC', codex: 'CX', dsh: 'DS' }
 const DEVICE = 'device' as const
 const HISTORY_AIS_KEY = 'lingnet:sessions:history-ais'
 const historyAis = ref<string[]>((() => {
@@ -420,7 +420,7 @@ async function headAction(command: string, key: Key) {
 
 const STATUS: Record<string, string> = { busy: '工作中', idle: '空闲', waiting: '等你确认', shell: '在跑命令', closed: '已结束' }
 const title = (s: Session) => s.name || s.id.slice(0, 8)
-const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
+const AI_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', dsh: 'DeepSeek Harness' }
 /** 运行中（转圈）：状态格见 SessionState.vue。 */
 const running = (s: Session) => s.status === 'busy' || s.status === 'shell'
 /** 生命周期：每组从组里最早的记录到现在共用一条轴，每个会话在工作的时段画细线、颜色随 AI，空闲处不画；
@@ -736,6 +736,7 @@ onBeforeUnmount(() => {
 .rename { flex: 1; min-width: 0; width: 0; font: inherit; border: 1px solid #409eff; border-radius: 3px; padding: 0 3px; outline: none; }
 .ai-claude-code { --ai: #d97757; }
 .ai-codex { --ai: #4a7fd1; }
+.ai-dsh { --ai: #4d6bfe; }
 .ai-device { --ai: #529b2e; }
 .unread { display: inline-block; width: 6px; height: 6px; margin: 0 0 1px 3px; border-radius: 50%; background: #f56c6c; vertical-align: middle; }
 .hint { color: #909399; font-size: 12px; padding: 4px 8px; margin: 0; }

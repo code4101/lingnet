@@ -905,6 +905,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
         <div v-if="!sessionId && !items.length && !running" class="welcome">
           <h2>本机 {{ info.label }}</h2>
           <p v-if="ai === 'codex'">工作目录 <code>{{ workdir }}</code>。与 Codex 桌面应用共用会话：那边的会话在这里能看到、能接着聊；另外可以用灵网工具直接联系其他设备。</p>
+          <p v-else-if="ai === 'dsh'">工作目录 <code>{{ workdir }}</code>。与 dsh 网页版共用会话（<code>~/.dsh/sessions</code>），权限、技能按 dsh 自己的设置；另外可以用灵网工具直接联系其他设备。</p>
           <p v-else>工作目录 <code>{{ workdir }}</code>，加载本机的 CLAUDE.md、设置、技能与 MCP，与在终端中运行 <code>claude</code> 一致；另外可以用灵网工具直接联系其他设备。</p>
         </div>
         <template v-for="block in blocks" :key="block.key">

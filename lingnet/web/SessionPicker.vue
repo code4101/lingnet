@@ -12,7 +12,7 @@ defineProps<{
 }>()
 const emit = defineEmits<{ pick: [ai: string, id: string]; new: [ai: string]; open: [] }>()
 
-const AI_SHORT: Record<string, string> = { 'claude-code': 'cc', codex: 'cx' }
+const AI_SHORT: Record<string, string> = { 'claude-code': 'cc', codex: 'cx', dsh: 'ds' }
 const keyOf = (s: Session) => `${s.ai}/${s.id}`
 const title = (s: Session) => s.name || s.id.slice(0, 8)
 function onPick(value: string) {
@@ -49,6 +49,7 @@ function onPick(value: string) {
 .new-ai:disabled { color: #dcdfe6; border-color: #ebeef5; cursor: default; }
 .ai-claude-code { --ai: #d97757; }
 .ai-codex { --ai: #4a7fd1; }
+.ai-dsh { --ai: #4d6bfe; }
 .ai-device { --ai: #529b2e; }
 /* 弹层与选择框同宽，长名省略，右侧状态列和电脑侧栏一致 */
 .option { display: flex; align-items: center; gap: 6px; width: 100%; }
