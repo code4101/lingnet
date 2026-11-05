@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** AI 排程（网页会话、终端会话共用）：包住排队列表，排了 PLAN_MIN 条以上时右键出「AI 排程」；上方显示排程进度和结果。 */
+/** AI 排程（网页会话、终端会话共用）：包住排队列表，排了 PLAN_MIN 条以上时右键出「AI 排程」（只认右键，键盘不触发；编辑框里右键不出）；上方显示排程进度和结果。 */
 import type { QueuePlan } from '../api'
 
 /** 同后端 planner.PLAN_MIN */
@@ -12,6 +12,10 @@ const TIP = '另起一个 AI（和这个会话同一个 harness、同一个模�
 const props = defineProps<{ plan?: QueuePlan | null; movable: number }>()
 const emit = defineEmits<{ start: []; dismiss: [] }>()
 const running = () => props.plan?.state === 'running'
+/** 在编辑框里右键用系统菜单（粘贴等），不弹 AI 排程 */
+function skipEditable(e: MouseEvent) {
+  if ((e.target as HTMLElement | null)?.closest('input, textarea, [contenteditable]')) e.stopPropagation()
+}
 </script>
 
 <template>
@@ -31,8 +35,8 @@ const running = () => props.plan?.state === 'running'
       <button class="close" title="收起" @click="emit('dismiss')">✕</button>
     </template>
   </div>
-  <el-dropdown class="plan-menu" trigger="contextmenu" :disabled="movable < PLAN_MIN || running()" @command="emit('start')">
-    <slot />
+  <el-dropdown class="plan-menu" trigger="contextmenu" :trigger-keys="[]" :disabled="movable < PLAN_MIN || running()" @command="emit('start')">
+    <div @contextmenu.capture="skipEditable"><slot /></div>
     <template #dropdown>
       <el-dropdown-menu>
         <el-dropdown-item command="plan" :title="TIP">AI 排程：重排顺序、分出可并行的</el-dropdown-item>
