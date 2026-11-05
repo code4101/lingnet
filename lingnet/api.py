@@ -403,7 +403,10 @@ def peer_router(node: Node) -> APIRouter:
 
     @router.get("/resources/{resource_id}")
     def get_resource(resource_id: str):
-        item = node.host.get_resource(resource_id)
+        try:
+            item = node.host.get_resource(resource_id)
+        except LingnetError as exc:  # 宿主拒绝给 Key（如该资源已停用），带原因返回
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
         if item is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有资源 {resource_id}")
         return item
