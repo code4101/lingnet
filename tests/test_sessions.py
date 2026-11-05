@@ -313,3 +313,19 @@ def test_session_lists_the_sessions_it_replaces(client, local):
     write(b, f"接替会话 {a}：它连续 3 次因 API 报错中断。先读交接文件 handoff/{a}.md")
     [item] = client.get(S, headers=ADMIN).json()["auto"]
     assert (item["id"], item["replaces"]) == (b, [a])
+
+
+def test_outbox_queued_comment_routes(client, local):
+    """排队消息上写评论：队列视图带上评论；删掉这条排队消息，评论一起删。"""
+    O = "/api/lingnet/admin/outbox/claude-code/qc"
+    local.node.store.pause_outbox("claude-code", "qc", True)
+    item = client.post(O, headers=ADMIN, json={"channel": "chat", "text": "改一下按钮"}).json()["item"]
+    comment = client.post(f"{O}/{item['id']}/comments", headers=ADMIN, json={"remark": "顺手的小改动"}).json()
+    [listed] = client.get(O, headers=ADMIN).json()["items"]
+    assert [c["remark"] for c in listed["comments"]] == ["顺手的小改动"]
+    assert client.delete(f"{O}/{item['id']}/comments/{comment['id']}", headers=ADMIN).json() == {"ok": True}
+    assert client.get(O, headers=ADMIN).json()["items"][0]["comments"] == []
+    client.post(f"{O}/{item['id']}/comments", headers=ADMIN, json={"remark": "再写一条"})
+    client.delete(f"{O}/{item['id']}", headers=ADMIN)
+    assert local.node.feedback.queued_comments([item["id"]]) == {}
+    assert client.post(f"{O}/nope/comments", headers=ADMIN, json={"remark": "x"}).status_code == 404
