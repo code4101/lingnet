@@ -25,6 +25,7 @@ import { formatChineseCompactNumber } from '../numberFormat'
 import { currentStep, formatElapsed } from './progress'
 import { ComposerDraft } from './composerDraft'
 import { useQueueDrag } from './queueDrag'
+import { useStickToBottom } from './stickToBottom'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -285,15 +286,8 @@ const progressLine = computed(() => {
 })
 
 
-function nearBottom() {
-  const el = scroller.value
-  return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120
-}
-async function scrollToBottom(force = false) {
-  if (!force && !nearBottom()) return
-  await nextTick()
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
-}
+/** 跟随到底部：往上滚就停止跟随，滚回底部恢复（见 stickToBottom） */
+const { following: nearBottom, toBottom: scrollToBottom } = useStickToBottom(scroller)
 
 /** 历史会话的起点下标；大于 0 表示前面还有更早的消息没加载。 */
 const historyStart = ref(0), loadingEarlier = ref(false)

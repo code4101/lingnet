@@ -17,6 +17,7 @@ import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
 import { queuedAt, queuedTip } from './chat/time'
 import { useQueueDrag } from './chat/queueDrag'
+import { useStickToBottom } from './chat/stickToBottom'
 import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
@@ -151,15 +152,8 @@ function toggleProcess(key: string) {
   openProcesses.value = next
 }
 
-function nearBottom() {
-  const el = scroller.value
-  return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120
-}
-async function scrollToBottom(force = false) {
-  if (!force && !nearBottom()) return
-  await nextTick()
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
-}
+/** 跟随到底部：往上滚就停止跟随，滚回底部恢复（见 stickToBottom） */
+const { following: nearBottom, toBottom: scrollToBottom } = useStickToBottom(scroller)
 
 /** 外层切换会话时换成对应记录（有缓存先显示缓存）；会话记录增量读。 */
 async function pullItems() {
