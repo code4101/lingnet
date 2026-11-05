@@ -4,7 +4,7 @@ import { formatStamp } from './time'
 
 /** 提问概览轴（同 VS Code 滚动条上的标记）：消息区右边贴着滚动条一条竖轴，整段对话按比例折算到轴上，
  *  每条提问在它的位置画一段、长短按气泡高度折算；当前读到的那条加深。悬停看提问和回复开头，点一下跳过去。
- *  和 StickyPrompt 一样按 .user-bubble 认提问，放在消息区（scroller）里，高度为 0、钉在可见区域，不占版面。
+ *  和 StickyPrompt 一样按 .user-bubble 认提问；竖轴挂在页面最外层、按消息区的位置固定在它右缘，盖在滚动条上面，不占版面。
  *  触屏没有悬停：点一段直接跳过去，同时把这条提问的预览亮一会儿；热区加宽好点中。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
@@ -16,7 +16,7 @@ const hover = ref(-1)
 /** 悬停那段的纵向位置和回复开头（悬停时现取，回复还在出字也是最新的） */
 const peek = ref({ top: 0, reply: '' })
 /** 竖轴：钉在消息区可见范围的右缘（紧挨滚动条），高度同可见区域 */
-const box = ref({ top: '0px', right: '0px', height: '0px' })
+const box = ref({ top: '0px', left: '0px', height: '0px', display: 'none' })
 /** 每段至少这么高，热区至少这么高 */
 const MIN_BAR = 2
 const MIN_HIT = 8
@@ -41,9 +41,10 @@ function update() {
   if (!el) { marks.value = []; return }
   const bubbles = [...el.querySelectorAll<HTMLElement>('.user-bubble')]
   const rect = el.getBoundingClientRect()
-  const style = getComputedStyle(el)
   const track = el.clientHeight
-  box.value = { top: `-${style.paddingTop}`, right: `-${style.paddingRight}`, height: `${track}px` }
+  // 挂在页面最外层、按消息区的位置固定：浏览器总把滚动条画在消息区内容之上，放在消息区里就会被滚动条盖住
+  box.value = { top: `${rect.top + el.clientTop}px`, left: `${rect.left + el.clientLeft + el.clientWidth - 8}px`, height: `${track}px`,
+    display: rect.width && track ? '' : 'none' }
   // 整段对话（scrollHeight）按比例折算到轴上
   const scale = track / Math.max(el.scrollHeight, 1)
   const old = marks.value
@@ -106,7 +107,10 @@ watch(() => props.scroller, (el, old) => {
   resize.observe(el)
   schedule()
 }, { immediate: true })
+// 竖轴按页面坐标固定：窗口变了（侧栏收起、缩放）跟着挪
+window.addEventListener('resize', schedule)
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', schedule)
   props.scroller?.removeEventListener('scroll', schedule)
   observer?.disconnect()
   resize?.disconnect()
@@ -116,7 +120,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="prompt-rail">
+  <Teleport to="body">
     <div v-if="marks.length > 1" class="rail" :style="box" @mouseleave="hover = -1">
       <button
         v-for="(m, i) in marks" :key="i" type="button" class="mark" :class="{ on: i === current, hot: i === hover }"
@@ -127,14 +131,13 @@ onBeforeUnmount(() => {
         <div v-if="peek.reply" class="a">{{ peek.reply }}</div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-/* 高度 0 的吸顶锚点：竖轴挂在它下面，随滚动钉在可见区域右缘 */
-.prompt-rail { position: sticky; top: 0; height: 0; z-index: 4; margin-bottom: -10px; }
 /* 竖轴本身不挡点击，只有标记能点 */
-.rail { position: absolute; width: 8px; pointer-events: none; }
+/* 固定在消息区右缘、盖在滚动条上面（弹窗、下拉的层级更高，不会被它挡住） */
+.rail { position: fixed; z-index: 20; width: 8px; pointer-events: none; }
 .mark { position: absolute; left: 0; width: 8px; padding: 0; border: 0; background: none; cursor: pointer; display: flex; align-items: center; pointer-events: auto; }
 .mark i { display: block; width: 100%; min-height: 2px; background: #b3d4fc; border-radius: 1px; transition: background .12s; }
 .mark.hot i { background: #79bbff; }
