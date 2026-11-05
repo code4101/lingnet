@@ -27,6 +27,7 @@ import { ComposerDraft } from './composerDraft'
 import { useQueueDrag } from './queueDrag'
 import { useStickToBottom } from './stickToBottom'
 import { keepVisualLineArrows } from './visualLines'
+import { usePriorityShrink } from './composerShrink'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -289,6 +290,14 @@ const progressLine = computed(() => {
 
 /** 跟随到底部：往上滚就停止跟随，滚回底部恢复（见 stickToBottom） */
 const { following: nearBottom, toBottom: scrollToBottom } = useStickToBottom(scroller)
+/** 底栏宽度不够时依次截短：权限（审批）→ 供应 → 工作目录 → 思考强度 → 模型 */
+usePriorityShrink(() => (sender.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.elx-x-sender__prefix'), [
+  { selector: '.mode', min: 44 },
+  { selector: '.channel .provider', min: 18 },
+  { selector: '.cwd', min: 36 },
+  { selector: '.effort', min: 44 },
+  { selector: '.channel .model-name, .model', min: 36 },
+])
 
 /** 历史会话的起点下标；大于 0 表示前面还有更早的消息没加载。 */
 const historyStart = ref(0), loadingEarlier = ref(false)
@@ -1064,9 +1073,10 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender__prefix) { row-gap: 4px; height: auto !important; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
 .composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.model-picks { display: flex; flex: 1 1 150px; min-width: 0; justify-content: flex-end; align-items: center; gap: 2px; }
-/* 放不下时先截短供应/模型名（悬停看全称），剩下不足 150px 才整组换行（换行按基准宽度算，所以基准给小、再撑满）；发送键贴底，不在两行中间悬着 */
+.model-picks { display: flex; flex: 1 1 auto; min-width: 0; justify-content: flex-end; align-items: center; gap: 2px; }
+/* 放不下时按 权限→供应→目录→强度→模型 的顺序截短（composerShrink，悬停看全称），都截到最窄仍放不下才整组换行；发送键贴底，不在两行中间悬着 */
 .model-picks > :deep(.channel) { flex: 0 1 auto; min-width: 0; }
+.mode, .effort, .model { overflow: hidden; }
 .composer :deep(.elx-x-sender__updown-action-list) { align-items: flex-end; }
 /* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
 .composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
