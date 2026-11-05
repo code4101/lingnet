@@ -69,7 +69,7 @@ function pick(resource: string, model: string) {
 </template>
 
 <style scoped>
-.channel { display: flex; align-items: baseline; gap: 4px; max-width: 260px; white-space: nowrap; padding: 0 4px; border: 0; background: transparent; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
+.channel { display: flex; align-items: center; gap: 4px; max-width: 260px; white-space: nowrap; padding: 0 4px; border: 0; background: transparent; color: #606266; font: inherit; font-size: 13px; cursor: pointer; }
 .channel .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .channel:hover:not(:disabled) { color: #303133; }
 .channel:disabled { color: #c0c4cc; cursor: default; }

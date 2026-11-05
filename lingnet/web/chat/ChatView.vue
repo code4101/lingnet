@@ -1050,15 +1050,17 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .composer :deep(.elx-x-sender:focus-within) { box-shadow: 0 0 0 1px #c9cdd4, 0 6px 20px rgba(15, 23, 42, .09); }
 /* 组件用 ::after 画边框，聚焦时变成主题蓝，边框已由上面的阴影代替。 */
 .composer :deep(.elx-x-sender::after) { display: none; }
+/* 组件自带内边距只有 4px，配 20px 圆角时底栏贴着边：四周加宽 */
+.composer :deep(.elx-x-sender__content) { padding: 8px 12px 10px 10px; }
 /* 窄了一行放不下（手机、嵌在侧栏时）：权限、目录一行，模型、强度换到下一行靠右，底栏跟着长高 */
 .composer :deep(.elx-x-sender__updown-action-list),
 .composer :deep(.elx-x-sender__content--variant-updown) { height: auto !important; }
 .composer :deep(.elx-x-sender__prefix) { row-gap: 4px; height: auto !important; }
 /* 底栏左边是附件和权限，模型与思考强度靠右、挨着发送按钮（组件自己的选择器层级很深，只能用 !important 撑开）。 */
 .composer :deep(.elx-x-sender__prefix) { flex: 1 !important; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.model-picks { display: flex; flex: 0 1 auto; min-width: 150px; align-items: center; gap: 2px; margin-left: auto; }
-/* 放不下时先截短供应/模型名（悬停看全称），截到 150px 还不够才整组换行；发送键贴底，不在两行中间悬着 */
-.model-picks > .channel { flex: 0 1 auto; min-width: 0; }
+.model-picks { display: flex; flex: 1 1 150px; min-width: 0; justify-content: flex-end; align-items: center; gap: 2px; }
+/* 放不下时先截短供应/模型名（悬停看全称），剩下不足 150px 才整组换行（换行按基准宽度算，所以基准给小、再撑满）；发送键贴底，不在两行中间悬着 */
+.model-picks > :deep(.channel) { flex: 0 1 auto; min-width: 0; }
 .composer :deep(.elx-x-sender__updown-action-list) { align-items: flex-end; }
 /* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
 .composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
