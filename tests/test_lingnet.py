@@ -46,6 +46,8 @@ class QuietPlatform(GenericPlatform):
         self.notices = []
 
     def find_executable(self, name):
+        if name == "dsh":  # 可选的 AI 默认当没装，用到的测试自己装上（test_dsh）
+            return None
         return f"/usr/local/bin/{name}"
 
     def notify(self, title, body):

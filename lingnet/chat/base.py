@@ -251,6 +251,8 @@ class ChatBackend(ABC):
     default_mode: str = ""
     #: 会话按工作目录存放（Claude Code）：已有会话只能在原目录里接着聊。
     cwd_fixed = False
+    #: 可选的 AI：本机没装时不列出（见 create_chats）
+    optional = False
     run_class: type[Run]
 
     def __init__(self, node: Node):
