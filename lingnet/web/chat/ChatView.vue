@@ -289,7 +289,7 @@ const progressLine = computed(() => {
 
 
 /** 跟随到底部：往上滚就停止跟随，滚回底部恢复（见 stickToBottom） */
-const { following: nearBottom, toBottom: scrollToBottom } = useStickToBottom(scroller)
+const { following: nearBottom, toBottom: scrollToBottom, hold: holdScroll } = useStickToBottom(scroller)
 /** 底栏宽度不够时依次截短：权限（审批）→ 供应 → 工作目录 → 思考强度 → 模型 */
 usePriorityShrink(() => (sender.value?.$el as HTMLElement | undefined)?.querySelector<HTMLElement>('.elx-x-sender__prefix'), [
   { selector: '.mode', min: 44 },
@@ -434,7 +434,7 @@ function onEvent(event: RunEvent) {
       break
   }
   lastActivity = event.ts
-  if (follow) void scrollToBottom(true)
+  if (follow) void scrollToBottom()
 }
 
 /** 运行结束后补上这一轮消息的 id（实时事件里没有），之后才能对它们点赞点踩。 */
@@ -464,7 +464,9 @@ function attach(summary: RunSummary, after: number) {
   })
 }
 
-async function openSession(id: string | null) {
+/** reopen：同一会话重新加载（别处开始或结束了一轮）。用户正往上翻着看的，加载完回到原位置、不拽到底部。 */
+async function openSession(id: string | null, reopen = false) {
+  const keep = reopen && id === sessionId.value && !nearBottom() ? scroller.value?.scrollTop : undefined
   detach()
   sessionId.value = id
   chosenCwd.value = ''
@@ -488,7 +490,8 @@ async function openSession(id: string | null) {
   } finally {
     loadingHistory.value = false
   }
-  void scrollToBottom(true)
+  if (keep !== undefined && sessionId.value === id) void holdScroll(keep)
+  else void scrollToBottom(true)
 }
 
 // ---------- 附件：粘贴、拖入或选择文件，先上传，发送时随消息带上 ----------
@@ -728,7 +731,7 @@ function echoOutbox(event: { text: string; attachments: OutboxAttachment[] }, st
   lastActivity = Date.now()
   const files = (event.attachments || []).map(a => ({ path: a.path, name: a.name, size: a.size || 0 }))
   if (event.text || files.length) items.value.push({ key: nextKey(), kind: 'user', text: event.text, ts: lastActivity, files, steered })
-  void scrollToBottom(true)
+  void scrollToBottom() // 排队的消息自动发出不是用户此刻的动作：正往上翻着看就不拽下去
 }
 
 async function outboxAction(action: () => Promise<OutboxResult | { run: RunSummary | null } | unknown>) {
@@ -845,8 +848,8 @@ watch(() => props.sessionId, id => { if (id !== sessionId.value) void openSessio
 /** 列表显示这个会话有 run 而本页没接上（别处发起的）：重新加载并接上；别处的 run 结束了也重新加载补全消息。 */
 watch(() => props.runId, (next, previous) => {
   if (!sessionId.value || starting.value || loadingHistory.value) return
-  if (next && !run.value) void openSession(sessionId.value)
-  else if (!next && previous && previous !== attachedRun && !run.value) void openSession(sessionId.value)
+  if (next && !run.value) void openSession(sessionId.value, true)
+  else if (!next && previous && previous !== attachedRun && !run.value) void openSession(sessionId.value, true)
 })
 
 // 发件箱按会话从灵网取：切会话、新会话拿到 id 时取一次，之后定时取（后台派发、别的页面改动都跟得上）

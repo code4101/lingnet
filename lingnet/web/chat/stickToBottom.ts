@@ -7,6 +7,8 @@ const AT_BOTTOM = 8
  * 消息列表跟随到底部（网页会话、终端会话共用）。
  * 按用户的动作判断要不要跟：往上滚（滚轮、触屏、拖滚动条、跳到某条提问）就停止跟随，
  * 滚回底部才恢复；内容变长不算用户动作，跟随中照样贴底。
+ * 新内容到了只调 toBottom()，在真正滚的那一刻才看跟不跟；不要先判断再异步等，等的期间用户可能已经往上滚了。
+ * toBottom(true) 只给用户自己的动作（打开会话、发消息）用。
  * 不按「离底部多远」临时判断：那样只往上滚一点、或边滚边来新内容时会被一次次拽回底部，来回抽动。
  */
 export function useStickToBottom(scroller: Ref<HTMLElement | undefined | null>) {
@@ -49,10 +51,20 @@ export function useStickToBottom(scroller: Ref<HTMLElement | undefined | null>) 
     if (!following()) return
     await nextTick()
     const el = scroller.value
-    if (!el) return
+    if (!el || (!force && !following())) return // 等渲染的这一下用户也可能往上滚了
     el.scrollTo({ top: el.scrollHeight })
     lastTop = el.scrollTop
   }
 
-  return { following, toBottom }
+  /** 停在 top 这个位置并停止跟随（重新加载同一会话后回到原阅读位置） */
+  async function hold(top: number) {
+    await nextTick()
+    const el = scroller.value
+    if (!el) return
+    el.scrollTop = top
+    lastTop = el.scrollTop
+    pinned = distance(el) <= AT_BOTTOM
+  }
+
+  return { following, toBottom, hold }
 }

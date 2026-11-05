@@ -162,7 +162,6 @@ async function pullItems() {
   const ticket = reads.begin(session.id)
   if (!ticket) return
   try {
-    const follow = nearBottom()
     const first = offset === undefined
     const requestedOffset = offset
     const page = await api.terminalItems(session.id, first ? {} : { after: offset })
@@ -183,7 +182,8 @@ async function pullItems() {
     offset = page.offset
     if (page.items.length) {
       appendCompleted(items.value, page.items, () => `t${seq++}`)
-      await scrollToBottom((first && !refreshed) || follow)
+      // 跟不跟到滚的那一刻再看：请求在路上时用户可能已经往上滚了
+      await scrollToBottom(first && !refreshed)
     }
     // 第一页撑不满一屏时没法往上翻，直接再取一页
     const el = scroller.value
