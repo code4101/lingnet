@@ -943,7 +943,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
         >
           <template #prefix>
             <el-button size="small" class="attach" title="添加图片或文件" @click="fileInput?.click()">＋</el-button>
-            <el-select :model-value="permissionMode" size="small" class="mode" :style="fitWidth(info.permission_modes[permissionMode] ?? '')" :disabled="running" @update:model-value="changeMode">
+            <el-select :model-value="permissionMode" size="small" class="mode" :style="fitWidth(info.permission_modes[permissionMode] ?? '')" @update:model-value="changeMode">
               <el-option v-for="[mode, label] in modeOptions" :key="mode" :value="mode" :label="label" />
             </el-select>
             <el-popover :visible="cwdOpen" placement="top-start" :width="420" @update:visible="(v: boolean) => !v && applyCwd()">
@@ -961,13 +961,13 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             <div v-if="models.length || channels.length" class="model-picks">
               <ChannelPicker
                 v-if="channels.length" :channels="channels" :resource="resource" :auto="autoChannels[model] ?? ''" :model="model" :labels="modelLabels"
-                :disabled="running" @pick="pickChannel"
+                @pick="pickChannel"
               />
-              <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" :disabled="running" title="模型" @update:model-value="changeModel">
+              <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
               <el-select
-                :model-value="effort" size="small" class="effort" :style="fitWidth(effortLabel(effort))" :disabled="running" title="思考强度"
+                :model-value="effort" size="small" class="effort" :style="fitWidth(effortLabel(effort))" title="思考强度"
                 :placeholder="effortLabel('')" @update:model-value="changeEffort"
               >
                 <el-option v-for="e in effortOptions" :key="e" :value="e" :label="effortLabel(e)" />
