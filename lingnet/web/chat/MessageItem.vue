@@ -32,6 +32,8 @@ const user = computed(() => {
   if (item.kind === 'user') return { text: item.text, images: (item.images ?? []).map(inlineSrc), files: item.files ?? [] }
   return item.kind === 'image' ? { text: '', images: [inlineSrc(item.src)], files: [] as FileRef[] } : undefined
 })
+/** 提问时间（毫秒）：写在气泡上，右侧提问导航悬停时显示 */
+const userTs = computed(() => (props.item.kind === 'user' && props.item.ts) || undefined)
 type Piece = { text: string } | { image: number; label: string }
 const pieces = computed<Piece[]>(() => {
   if (!user.value) return []
@@ -154,7 +156,7 @@ const meta = computed(() => {
     </div>
     <!-- 提问和它下面的评论、图标同宽：评论左边与气泡左边对齐，不往左铺满整行 -->
     <div class="user-col">
-    <Bubble v-if="user.text" placement="end" shape="corner" max-width="100%" class="user-bubble">
+    <Bubble v-if="user.text" placement="end" shape="corner" max-width="100%" class="user-bubble" :data-ts="userTs">
       <template #content>
         <div class="user-text">
           <template v-for="(piece, n) in pieces" :key="n">

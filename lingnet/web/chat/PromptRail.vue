@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { formatStamp } from './time'
 
 /** 提问概览轴（同 VS Code 滚动条上的标记）：消息区右边贴着滚动条一条竖轴，整段对话按比例折算到轴上，
  *  每条提问在它的位置画一段、长短按气泡高度折算；当前读到的那条加深。悬停看提问和回复开头，点一下跳过去。
@@ -7,7 +8,8 @@ import { onBeforeUnmount, ref, watch } from 'vue'
  *  触屏没有悬停：点一段直接跳过去，同时把这条提问的预览亮一会儿；热区加宽好点中。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
-type Mark = { el: HTMLElement; prompt: string; top: number; height: number }
+/** stamp：提问的时间（气泡上的 data-ts，格式同消息旁的时间） */
+type Mark = { el: HTMLElement; prompt: string; stamp: string; top: number; height: number }
 const marks = ref<Mark[]>([])
 const current = ref(-1)
 const hover = ref(-1)
@@ -50,6 +52,7 @@ function update() {
     const top = (r.top - rect.top + el.scrollTop) * scale
     return {
       el: b, prompt: old[i]?.el === b ? old[i]!.prompt : clip((b.querySelector('.user-text') ?? b).textContent ?? '', 200),
+      stamp: Number(b.dataset.ts) ? formatStamp(Number(b.dataset.ts)) : '',
       top, height: Math.max(MIN_BAR, r.height * scale),
     }
   })
@@ -120,7 +123,7 @@ onBeforeUnmount(() => {
         :style="hit(m)" :aria-label="m.prompt" @mouseenter="enter(i)" @focus="enter(i)" @pointerup="tap(i, $event)" @click="jump(i)"
       ><i :style="{ height: `${m.height}px` }" /></button>
       <div v-if="marks[hover]" class="peek" :style="{ top: `${peek.top}px` }">
-        <div class="q">{{ marks[hover]!.prompt }}</div>
+        <div class="q"><span v-if="marks[hover]!.stamp" class="t">{{ marks[hover]!.stamp }}</span>{{ marks[hover]!.prompt }}</div>
         <div v-if="peek.reply" class="a">{{ peek.reply }}</div>
       </div>
     </div>
@@ -137,6 +140,7 @@ onBeforeUnmount(() => {
 .mark.hot i { background: #79bbff; }
 .mark.on i { background: #409eff; }
 .peek { position: absolute; right: 16px; transform: translateY(-50%); width: min(360px, 60vw); padding: 8px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08); pointer-events: none; font-size: 13px; line-height: 20px; }
+.t { margin-right: 6px; color: #909399; font-weight: 400; font-variant-numeric: tabular-nums; }
 .q { color: #303133; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .a { margin-top: 4px; color: #909399; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 /* 触屏：热区加宽到 16px（段本身仍 6px 贴右缘），预览放到轴左边不挡手指 */
