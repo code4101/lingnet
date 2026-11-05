@@ -634,7 +634,9 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </div>
-      <button class="side-settings" title="会话栏设置（侧栏空白处右键也能打开）" @click="openSettings">⚙ 设置</button>
+      <button class="side-settings" title="会话栏设置（侧栏空白处右键也能打开）" @click="openSettings">
+        <svg class="gear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>设置
+      </button>
     </aside>
     <el-dialog v-model="settingsOpen" title="会话栏设置" width="min(360px, 92vw)" append-to-body>
       <div class="setting">
@@ -673,7 +675,7 @@ onBeforeUnmount(() => {
           v-for="b in backends" :key="b.id" class="new-ai" :class="[`ai-${b.id}`, { on: !selected.id && currentInfo?.id === b.id }]"
           :disabled="!b.available" :title="`新建 ${b.label} 会话`" @click="startNew(b.id)"
         >{{ (AI_SHORT[b.id] ?? b.label).toLowerCase() }}</button>
-        <button class="new-ai gear" title="会话栏设置" @click="openSettings">⚙</button>
+        <button class="new-ai gear" title="会话栏设置" @click="openSettings"><svg class="gear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg></button>
       </div>
       <MessagesPanel v-if="selected.ai === DEVICE && selected.id" :peer="selected.id" />
       <TerminalView v-else-if="mirror && current" :session="current" />
@@ -726,7 +728,8 @@ onBeforeUnmount(() => {
 .setting-label { width: 72px; flex: none; color: #606266; font-size: 13px; cursor: help; }
 .setting .el-input-number { width: 96px; }
 .unit { margin-left: -6px; color: #909399; font-size: 12px; }
-.side-settings { flex: none; align-self: flex-start; margin: 0 0 8px 8px; padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: #909399; font: inherit; font-size: 12px; cursor: pointer; }
+.side-settings { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin: 0 0 8px 6px; padding: 5px 10px; border: 0; border-radius: 6px; background: transparent; color: #909399; font: inherit; font-size: 13px; cursor: pointer; }
+.gear-icon { width: 16px; height: 16px; flex: none; }
 .side-settings:hover { background: #f0f2f5; color: #606266; }
 :global(.sessions-context-menu) { width: max-content; }
 .timeline { position: absolute; left: 8px; right: 6px; bottom: 0; height: 1.5px; pointer-events: none; }
@@ -760,6 +763,7 @@ onBeforeUnmount(() => {
 .new-ai { flex: none; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--ai, #909399) 35%, #fff); border-radius: 4px; background: #fff; color: var(--ai, #606266); font: inherit; font-size: 13px; cursor: pointer; }
 .new-ai.on { background: color-mix(in srgb, var(--ai, #409eff) 10%, #fff); font-weight: 600; }
 .new-ai:disabled { color: #dcdfe6; border-color: #ebeef5; cursor: default; }
+.new-ai.gear { display: inline-flex; align-items: center; padding: 0 8px; color: #909399; }
 /* 手机下拉：弹层与选择框同宽，长名省略，右侧状态列和电脑侧栏一致（时间 / 转圈 / 等审批 / 未读 / 待阅读蓝点）。 */
 .option { display: flex; align-items: center; gap: 6px; width: 100%; }
 @keyframes pulse { 50% { opacity: .35 } }
