@@ -290,14 +290,15 @@ class DshRun(Run):
             await self._call("initialize", {"protocolVersion": 1, "clientCapabilities": {},
                                             "clientInfo": {"name": "lingnet", "title": "灵网", "version": "1"}})
             mcp = self._mcp_servers(node.mcp_servers(node.new_trace()))
-            if self.session_id:
+            resumed = bool(self.session_id)
+            if resumed:
                 opened = await self._call("session/resume", {"sessionId": self.session_id, "cwd": cwd, "mcpServers": mcp})
             else:
                 opened = await self._call("session/new", {"cwd": cwd, "mcpServers": mcp})
                 self.session_id = opened.get("sessionId") or self.session_id
             self.emit({"type": "session", "session_id": self.session_id, "permission_mode": self.permission_mode})
             choices = model_choices(opened.get("configOptions") or [])
-            if choices["models"]:
+            if choices["models"] and not resumed:  # 新会话报的才是 dsh 的默认模型；续接的是那个会话自己选过的
                 self.backend.remember_models(choices)
             await self._configure(choices)
             self.delivered = True
@@ -444,7 +445,7 @@ class DshChat(ChatBackend):
     label = "DeepSeek Harness"
     executable_name = "dsh"
     #: ACP 不能切权限，按 dsh 设置里的预设（mf 上是 danger-full-access）跑
-    permission_modes = {"danger-full-access": "完全访问（按 dsh 自己的权限设置）"}
+    permission_modes = {"danger-full-access": "完全访问"}
     default_mode = "danger-full-access"
     #: 会话按工作目录存放，resume 会校验回到原目录
     cwd_fixed = True
