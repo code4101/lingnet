@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import json
 import re
 import sys
@@ -31,6 +32,8 @@ from lingnet.store import Store, owner_alive
 from lingnet.sessions import Sessions
 from lingnet.terminals import Terminals
 from lingnet.outbox import Outbox
+
+log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "v1"
 LINGNET_VERSION = "0.1"
@@ -421,7 +424,7 @@ class Node:
 
         只收尾执行者已不在的轮次：同一数据目录可能还有活着的灵网（例如脚本或测试导入了宿主应用），
         它手里的轮次不能抢；认领是原子的，多个进程同时启动也只有一个续跑。"""
-        self.store.clear_dead_chat_runs()
+        self._resume_chats(self.store.clear_dead_chat_runs())
         turns = [turn for turn in self.store.unfinished_turns() if self._orphaned(turn)]
         enabled = self.config()["enabled"]
         for turn in sorted(turns, key=lambda t: t["created_at"]):
@@ -438,6 +441,25 @@ class Node:
             self._cancels[turn["id"]] = threading.Event()
             self.start_turn(turn["id"])
         return len(turns) + self.messenger.reconcile()
+
+    def _resume_chats(self, interrupted: list[dict[str, Any]]) -> None:
+        """本机对话（网页会话的 CC / Codex）被重启打断的轮次：给那个会话排一条续跑消息，由发件箱照原设置开一轮。
+        会话里已有排队的消息就不加（它们会接着推进）；同一会话连续续跑 CHAT_RESUME_MAX 次还被打断就不再续。"""
+        from lingnet.chat.base import CHAT_RESUME_MAX, resume_prompt
+        done: set[tuple[str, str]] = set()
+        for run in sorted(interrupted, key=lambda r: r["started_at"], reverse=True):
+            key = (run["ai"], run["session_id"])
+            if not run["session_id"] or key in done or run["ai"] not in self.chats:
+                continue
+            done.add(key)
+            options = {k: v for k, v in run["options"].items() if k in ("permission_mode", "model", "effort", "cwd", "resource") and v}
+            attempt = int(run["options"].get("resumes") or 0) + 1
+            if attempt > CHAT_RESUME_MAX or any(row["state"] == "pending" for row in self.store.list_outbox(*key)):
+                continue
+            try:
+                self.outbox.add(run["ai"], run["session_id"], "chat", resume_prompt(run["started_at"], attempt), [], options)
+            except Exception:  # noqa: BLE001 - 续不了只是少一次自动续跑，不挡启动
+                log.exception("排重启续跑消息失败")
 
     def _orphaned(self, turn: dict[str, Any]) -> bool:
         """执行者已不在：别的进程已退出，或就是本实例但没有线程在跑它。"""

@@ -256,6 +256,7 @@ class Store:
                           "owner": "TEXT NOT NULL DEFAULT ''"},
                 "messages": {"owner": "TEXT NOT NULL DEFAULT ''"},
                 "web_sessions": {"folder": "TEXT NOT NULL DEFAULT ''"},
+                "chat_runs": {"options": "TEXT NOT NULL DEFAULT '{}'"},
             }.items():
                 existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                 for name, declaration in fields.items():
@@ -379,20 +380,35 @@ class Store:
     def session_names(self) -> dict[tuple[str, str], str]:
         return {(row['ai'], row['session_id']): row['name'] for row in self._all('SELECT ai, session_id, name FROM session_names')}
 
-    def add_chat_run(self, run_id: str, ai: str, session_id: str | None) -> None:
+    def add_chat_run(self, run_id: str, ai: str, session_id: str | None, options: dict[str, Any] | None = None) -> None:
+        """options：这一轮的设置（permission_mode、model、effort、cwd、resource），重启后续跑照原样开。"""
         with self._connect() as conn:
-            conn.execute('INSERT OR REPLACE INTO chat_runs(run_id, ai, session_id, pid, started_at) VALUES (?, ?, ?, ?, ?)',
-                         (run_id, ai, session_id or '', os.getpid(), time.time()))
+            conn.execute('INSERT OR REPLACE INTO chat_runs(run_id, ai, session_id, pid, started_at, options) VALUES (?, ?, ?, ?, ?, ?)',
+                         (run_id, ai, session_id or '', os.getpid(), time.time(), json.dumps(options or {}, ensure_ascii=False)))
+
+    def set_chat_run_session(self, run_id: str, session_id: str) -> None:
+        """新会话拿到 id、接替换了新会话：跟着改，重启后续跑才找得到会话。"""
+        with self._connect() as conn:
+            conn.execute('UPDATE chat_runs SET session_id=? WHERE run_id=?', (session_id, run_id))
 
     def remove_chat_run(self, run_id: str) -> None:
         with self._connect() as conn:
             conn.execute('DELETE FROM chat_runs WHERE run_id=?', (run_id,))
 
-    def clear_dead_chat_runs(self) -> None:
-        """启动时清掉已退出的灵网进程留下的记录。"""
+    def clear_dead_chat_runs(self) -> list[dict[str, Any]]:
+        """启动时清掉已退出的灵网进程留下的记录，返回这些被打断的轮次（ai、session_id、started_at、options）。"""
         with self._connect() as conn:
-            dead = [(run_id,) for run_id, pid in conn.execute('SELECT run_id, pid FROM chat_runs') if not pid_alive(pid)]
-            conn.executemany('DELETE FROM chat_runs WHERE run_id=?', dead)
+            rows = conn.execute('SELECT run_id, ai, session_id, pid, started_at, options FROM chat_runs').fetchall()
+            dead = [row for row in rows if not pid_alive(row[3])]
+            conn.executemany('DELETE FROM chat_runs WHERE run_id=?', [(row[0],) for row in dead])
+        result = []
+        for run_id, ai, session_id, _, started_at, options in dead:
+            try:
+                parsed = json.loads(options or '{}')
+            except json.JSONDecodeError:
+                parsed = {}
+            result.append({"run_id": run_id, "ai": ai, "session_id": session_id, "started_at": started_at, "options": parsed})
+        return result
 
     def session_reads(self) -> dict[tuple[str, str], int]:
         return {(row['ai'], row['session_id']): row['read_at'] for row in self._all('SELECT ai, session_id, read_at FROM session_reads')}

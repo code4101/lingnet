@@ -57,6 +57,26 @@ def with_file_note(prompt: str, attachments: list[dict[str, Any]]) -> str:
     return f"{prompt}\n\n附件（已保存在本机）：\n{lines}".strip()
 
 
+#: 本机对话被重启打断后自动续跑的提示词；同一会话连续续跑超过这么多次（每次都又被打断）就不再续，等人看
+CHAT_RESUME_MAX = 5
+_RESUME_PREFIX = "【灵网自动续跑"
+
+
+def resume_prompt(started_at: float, attempt: int) -> str:
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(started_at))
+    return (f"{_RESUME_PREFIX}·第 {attempt} 次】上一轮（{when} 开始）执行到一半时，灵网或宿主重启（如改代码触发的热重载）把它意外中断了，"
+            "不是你主动停止。请先核对现场状态（文件改动、进程、租约、做到哪一步），再从中断处继续完成原任务；"
+            "原任务已经做完就说明结论。")
+
+
+def resume_attempt(prompt: str) -> int:
+    """这条提示词是第几次自动续跑；不是续跑为 0。"""
+    if not prompt.startswith(_RESUME_PREFIX):
+        return 0
+    digits = "".join(ch for ch in prompt[len(_RESUME_PREFIX):len(_RESUME_PREFIX) + 8] if ch.isdigit())
+    return int(digits or 1)
+
+
 class Run(ABC):
     #: 支持执行中追加消息：运行没结束时再发的消息直接交给这一轮的 AI（见 steer）。
     steerable = False
@@ -105,6 +125,12 @@ class Run(ABC):
         if event.get("type") == "session" and event.get("session_id"):
             # 新会话一拿到 id 就登记进「会话」的网页组
             self.backend.claim(event["session_id"])
+            store = getattr(self.backend.node, "store", None)
+            if store is not None:  # 重启后续跑按会话找：在跑的轮次跟着记新 id
+                try:
+                    store.set_chat_run_session(self.id, event["session_id"])
+                except Exception:  # noqa: BLE001
+                    pass
         if event.get("type") == "error" and not event.get("notice") and event.get("message"):
             self.last_error = str(event["message"])
         event["seq"] = len(self.events)
@@ -377,7 +403,9 @@ class ChatBackend(ABC):
         store = getattr(self.node, "store", None)
         if store is not None:  # 宿主热重载前会查（busy_in），有在跑的就推迟，免得把这一轮杀掉
             try:
-                store.add_chat_run(run.id, self.id, session_id)
+                store.add_chat_run(run.id, self.id, session_id, {
+                    "permission_mode": run.permission_mode, "model": model, "effort": effort, "cwd": workdir, "resource": resource,
+                    "resumes": resume_attempt(prompt)})
             except Exception:  # noqa: BLE001 - 记不下只影响推迟重载，不挡这一轮
                 pass
         run.task = asyncio.create_task(run.run())

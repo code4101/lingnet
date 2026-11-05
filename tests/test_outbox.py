@@ -364,3 +364,26 @@ def test_chat_message_not_lost_when_run_ends_before_delivery(box):
     assert row["text"] == "一" and row["state"] == "failed" and "API 渠道" in row["error"]
     box.add("codex", "n1", "chat", "二", [])
     assert run(box.dispatch("codex", "n1")) is None and len(chat.runs) == 1  # 未能发送的挡着，后面的不越过它
+
+
+def test_restart_resumes_interrupted_chat_runs(box):
+    """重启打断的本机对话：按原设置给会话排一条续跑；已有排队的不加，连续续跑超过上限不再续。"""
+    from types import SimpleNamespace
+    from lingnet.chat.base import CHAT_RESUME_MAX, resume_attempt
+    from lingnet.node import Node
+    store = box.store
+    opts = {"model": "gpt-x", "effort": "high", "resource": "combo", "resumes": 0}
+    store.add_chat_run("r1", "codex", "s1", opts)
+    store.add_chat_run("r2", "codex", "s1", opts)  # 同一会话两轮只续一次
+    store.add_chat_run("r3", "codex", "s2", opts | {"resumes": CHAT_RESUME_MAX})
+    store.add_chat_run("r4", "claude-code", "s3", opts)
+    box.add("claude-code", "s3", "chat", "排着的", [])
+    with store._connect() as conn:
+        conn.execute("UPDATE chat_runs SET pid=999999")
+    fake = SimpleNamespace(store=store, outbox=box, chats=box.chats)
+    Node._resume_chats(fake, store.clear_dead_chat_runs())
+    rows = store.list_outbox("codex", "s1")
+    assert len(rows) == 1 and resume_attempt(rows[0]["text"]) == 1
+    assert rows[0]["options"] == {"model": "gpt-x", "effort": "high", "resource": "combo"}
+    assert store.list_outbox("codex", "s2") == []
+    assert [r["text"] for r in store.list_outbox("claude-code", "s3")] == ["排着的"]
