@@ -404,7 +404,7 @@ function shortLabel(label: string, provider: string) {
           <div class="app-name" :title="a.note">{{ a.label }}</div>
           <div v-for="l in APP_LEVELS" :key="l" class="app-cell">
             <span v-if="a.local && l !== 'harness'" class="pick fixed">{{ l === 'model' ? (a.model || '本机默认') : '本机配置' }}</span>
-            <el-dropdown v-else-if="(appOptions(a, l).length > 1) || a.chosen[l]" trigger="click" max-height="360px" @command="(v: string) => setApp(a, l, v)">
+            <el-dropdown v-else-if="appOptions(a, l).length > 1 || (a.chosen[l] && !(a.host && l === 'harness'))" trigger="click" max-height="360px" @command="(v: string) => setApp(a, l, v)">
               <span class="pick" :class="{ chosen: a.chosen[l] }">{{ a[l] ? appText(l, a[l]) : '—' }}<span class="caret">▾</span></span>
               <template #dropdown>
                 <el-dropdown-menu>
