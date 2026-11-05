@@ -296,3 +296,13 @@ def test_reverted_session_reads_segments(tmp_path, monkeypatch):
     assert newest.name.endswith(f"_{seg}.jsonl")
     assert [i["text"] for i in codex_module.rollout_items(newest)] == ["一", "好", "二"]
     assert codex_module._created_ms(newest) == codex_module._created_ms(base)
+
+
+def test_delete_session_drops_web_row(client, lingnet, tmp_path, monkeypatch):
+    """删掉会话记录时，网页组里那一行一起去掉，不留只剩 id 的空行。"""
+    monkeypatch.setattr(codex_module, "CODEX_HOME", tmp_path / "codex")
+    session_id = write_history(tmp_path / "codex")
+    monkeypatch.setattr(CodexChat, "remove_session", lambda self, sid: None)
+    lingnet.node.store.add_web_session("codex", session_id)
+    assert client.delete(f"{URL}/sessions/{session_id}", headers=ADMIN).status_code == 200
+    assert all(row["session_id"] != session_id for row in lingnet.node.store.web_sessions())

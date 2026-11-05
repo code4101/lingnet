@@ -1247,6 +1247,9 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "会话不存在") from exc
+        # 记录删了，网页组里的那一行也一起去掉（否则留一行只剩 id 的空会话）
+        node.store.remove_web_session(ai, session_id)
+        sessions.invalidate()
         return {"ok": True}
 
     @router.get("/chat/{ai}/runs")
