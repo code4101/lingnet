@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS outbox_paused (
     session_id TEXT NOT NULL,
     PRIMARY KEY (ai, session_id)
 );
+-- 开了「AI 调度」的会话：队列每变一次就重新排程，下一条按最新规划发（见 planner.py）
+CREATE TABLE IF NOT EXISTS outbox_autoplan (
+    ai TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    -- 排程用的模型设置（JSON：model、resource、effort），开的时候页面传来
+    settings TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (ai, session_id)
+);
 -- 「会话」网页组：网页上新建或在历史里追问过、还没关闭的本机对话会话；position 是用户拖动的顺序。
 CREATE TABLE IF NOT EXISTS web_sessions (
     ai TEXT NOT NULL,
@@ -511,6 +519,7 @@ class Store:
             else:
                 db.execute("UPDATE outbox SET session_id=?, pid=? WHERE ai=? AND session_id=?", (new, pid, ai, old))
             db.execute("UPDATE OR IGNORE outbox_paused SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
+            db.execute("UPDATE OR IGNORE outbox_autoplan SET session_id=? WHERE ai=? AND session_id=?", (new, ai, old))
 
     def remove_outbox(self, item_id: str) -> None:
         with self._connect() as db:
@@ -526,6 +535,20 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO outbox_paused(ai, session_id) VALUES (?, ?)", (ai, session_id))
             else:
                 db.execute("DELETE FROM outbox_paused WHERE ai=? AND session_id=?", (ai, session_id))
+
+    def outbox_autoplan(self, ai: str, session_id: str) -> dict[str, str] | None:
+        """开了 AI 调度就返回排程用的模型设置，没开返回 None。"""
+        with self._connect() as db:
+            row = db.execute("SELECT settings FROM outbox_autoplan WHERE ai=? AND session_id=?", (ai, session_id)).fetchone()
+        return None if row is None else json.loads(row[0] or "{}")
+
+    def set_outbox_autoplan(self, ai: str, session_id: str, on: bool, settings: dict[str, str] | None = None) -> None:
+        with self._connect() as db:
+            if on:
+                db.execute("INSERT OR REPLACE INTO outbox_autoplan(ai, session_id, settings) VALUES (?, ?, ?)",
+                           (ai, session_id, json.dumps(settings or {}, ensure_ascii=False)))
+            else:
+                db.execute("DELETE FROM outbox_autoplan WHERE ai=? AND session_id=?", (ai, session_id))
 
     def create_session(self, **fields: Any) -> dict[str, Any]:
         now = time.time()

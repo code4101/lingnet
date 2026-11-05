@@ -85,6 +85,8 @@ class Outbox:
         self._loop: asyncio.AbstractEventLoop | None = None
         #: 宿主挂的定期任务（节点挂上排队评论的绑定），约每 BIND_EVERY 秒在线程里调一次
         self.after_tick: Any = None
+        #: AI 调度（节点挂上 planner.auto_gate）：(ai, 会话, 各条) → True 表示排程还没出结果，下一条先别发
+        self.gate: Any = None
         self._ticks = 0
         self._wake: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
@@ -320,6 +322,7 @@ class Outbox:
                 blocking = True
         if item is None or not item.get("control") or status == "waiting":
             return
+        held = bool(self.gate and self.gate(ai, sid, self.store.list_outbox(ai, sid)))
         ready = [row for row in rows if row["state"] == "pending"
                  or (row["state"] == "failed" and now - row["updated_at"] > RETRY_AFTER)]
         # 引导的先发，不管 CC 忙不忙
@@ -335,7 +338,7 @@ class Outbox:
         if status_at < last and now - last < SETTLE_AFTER:
             return
         queued = next((row for row in ready if not row["steer"]), None)
-        if queued and self._deliver_terminal(sid, queued):
+        if queued and not held and self._deliver_terminal(sid, queued):
             self._last_sent[sid] = time.time()
 
     def _confirmed(self, sid: str, row: dict[str, Any]) -> bool:
@@ -396,6 +399,7 @@ class Outbox:
         if not busy and self.holding():
             return None
         pending = sorted([row for row in rows if row["state"] == "pending"], key=lambda row: not row["steer"])
+        held = bool(self.gate and self.gate(ai, sid, rows))
         if busy:
             for row in [row for row in pending if row["steer"]]:
                 if busy.steerable:
@@ -409,6 +413,8 @@ class Outbox:
         if not pending or self.store.outbox_paused(ai, sid) or any(row["state"] == "failed" for row in rows):
             return None
         row = pending[0]
+        if held and not row["steer"]:
+            return None
         options = row["options"]
         self.store.update_outbox(row["id"], state="sending")
         try:
