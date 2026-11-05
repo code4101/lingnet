@@ -145,7 +145,9 @@ class Sessions:
         now = int(time.time() * 1000)
         for item in [*web, *terminal_items, *auto]:
             path = self._transcript(item["ai"], item["id"])
-            item["spans"] = self.activity.spans(path, span_kind) if path else []
+            # 接替、换新的前几个会话也算进来：逻辑上是同一个会话
+            item["spans"], chain = self.activity.chain_spans(path, span_kind) if path else ([], [])
+            paths.update(chain)
             # 模型最后一次输出的时间（回复口径正在跑的那段按记录时间兜底，停下后写的元数据也会把它往后推）
             said = self.activity.spans(path, "model") if path else []
             read_at = reads.get((item["ai"], item["id"]))

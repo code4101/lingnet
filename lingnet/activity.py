@@ -9,6 +9,9 @@
 - model 模型输出：每次请求模型，从发出（提问、工具结果写回）到这次回复的最后一块写出，含等接口的时间、不含跑工具；
   CC 看 user / assistant 记录，Codex 看 response_item 里的 reasoning、message、*_call 与 *_output。
 
+接替、换新的会话逻辑上还是同一个会话：首条提问写着「接替会话 <id>」「换新：你接着会话 <id>」，
+chain_spans 顺着它把前面几个会话的时段接到一起，生命周期才是整件事从头到现在。
+
 开销：每个文件最多每分钟检查一次（时间轴不需要更细）；检查时只读上次之后新写入的部分、只扫时间戳不解析整行 JSON，
 历史部分算过就缓存着，不重算。
 """
@@ -30,6 +33,10 @@ MAX_SPANS = 400
 #: 模型输出口径一轮里有很多段，多留一些
 MAX_DETAIL = 1500
 KINDS = ("turn", "model")
+#: 顺着接替往前找最多几代
+MAX_CHAIN = 30
+_PARENT = re.compile(r"(?:接替会话|换新：你接着会话) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})".encode())
+_USER_TEXT = re.compile(rb'"content"\s*:\s*(?:"|\[\s*\{[^{}]*?"text"\s*:\s*")')
 _STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]{10,40})"')
 _DURATION = re.compile(rb'"durationMs"\s*:\s*(\d+)')
 #: 一行里前两个 "type"：CC 的 user / system 行第一个是记录类型，assistant 行第一个是 message；Codex 第一个是 response_item 等，第二个是 payload 的类型
@@ -50,6 +57,8 @@ class _State:
         self.model_from = 0  # 这次请求模型从何时发出，0 = 不知道（没在等模型）
         self.tool_from = 0  # 这批工具调用从何时发出，0 = 没有在跑的
         self.returned = False  # 这批工具已有结果写回：模型再出声就是下一批了
+        self.parent = ""  # 首条提问里写的「接替会话 <id>」：这个会话接着哪个会话
+        self.head_done = False  # 首条提问已看过
 
     def view(self, kind: str = "turn") -> list[list[int]]:
         if kind == "model":
@@ -83,6 +92,8 @@ class Activity:
                 end = data.rfind(b"\n") + 1  # 最后一行可能还没写完，留到下次
                 for line in data[:end].splitlines():
                     match = _STAMP.search(line)
+                    if not state.head_done:
+                        _head(state, line)
                     if match and (ts := iso_ms(match.group(1).decode("ascii", "ignore"))):
                         _scan(state, line, ts)
                 state.offset += end
@@ -92,10 +103,43 @@ class Activity:
                         spans[: len(head)] = [[head[0][0], head[-1][1]]]
             return state.view(kind)
 
+    def parent(self, path: Path) -> str:
+        """这个会话接替的会话 id（首条提问里写的），没有为空；先调过 spans 才有。"""
+        with self._lock:
+            state = self._files.get(path)
+            return state.parent if state else ""
+
+    def chain_spans(self, path: Path, kind: str = "turn") -> tuple[list[list[int]], list[Path]]:
+        """连同它接替的前几个会话（记录在同一目录，CC 的 <id>.jsonl）一起的时段，按时间先后；另返回用到的文件。"""
+        spans, paths, seen = [], [], set()
+        while path is not None and path not in seen and len(seen) < MAX_CHAIN:
+            seen.add(path)
+            paths.append(path)
+            spans[:0] = self.spans(path, kind)
+            parent = self.parent(path)
+            path = path.with_name(f"{parent}{path.suffix}") if parent else None
+            if path is not None and not path.is_file():
+                path = None
+        spans.sort(key=lambda span: span[0])
+        return spans, paths
+
     def forget(self, keep: set[Path]) -> None:
         with self._lock:
             for path in [path for path in self._files if path not in keep]:
                 del self._files[path]
+
+
+def _head(state: _State, line: bytes) -> None:
+    """首条用户提问：看它是不是接替某个会话。"""
+    head = line[:8192]
+    if not re.search(rb'"type"\s*:\s*"user"', head) or b'"isMeta":true' in head:
+        return
+    match = _USER_TEXT.search(head)
+    if match is None or head[match.end():match.end() + 1] == b"<":  # /clear 等命令和它的说明行：接着看下一条
+        return
+    state.head_done = True
+    if parent := _PARENT.match(head, match.end()):
+        state.parent = parent.group(1).decode()
 
 
 def _scan(state: _State, line: bytes, ts: int) -> None:

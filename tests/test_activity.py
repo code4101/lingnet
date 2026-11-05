@@ -140,3 +140,22 @@ def test_busy_in_counts_running_chats(tmp_path):
     store.add_chat_run("r2", "claude-code", None)
     store.remove_chat_run("r2")
     assert busy_in(tmp_path) == 0
+
+
+def test_chain_spans_follow_handoff_and_renew(tmp_path):
+    """接替、换新出来的会话：顺着首条提问里的会话 id 把前面几个会话的时段接上；/clear 命令行跳过。"""
+    a, b, c = (f"{n}" * 8 + "-1111-2222-3333-444455556666" for n in "abc")
+
+    def write(sid, text, hour):
+        user = {"type": "user", "message": {"role": "user", "content": text}, "timestamp": f"2026-11-04T{hour:02d}:00:00Z"}
+        done = {"type": "system", "subtype": "turn_duration", "durationMs": 1800_000, "timestamp": f"2026-11-04T{hour:02d}:30:00Z"}
+        lines = [user, done] if not text.startswith("<") else [user, {**user, "message": {"role": "user", "content": f"换新：你接着会话 {b}，读交接文件"}}, done]
+        (tmp_path / f"{sid}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8")
+
+    write(a, "第一条提问", 1)
+    write(b, f"接替会话 {a}：它连续 3 次因 API 报错中断。", 3)
+    write(c, "<command-name>/clear</command-name>", 5)
+    spans, paths = Activity().chain_spans(tmp_path / f"{c}.jsonl")
+    assert [p.stem for p in paths] == [c, b, a]
+    assert len(spans) == 3 and spans[0][0] < spans[1][0] < spans[2][0]
+    assert Activity().chain_spans(tmp_path / f"{a}.jsonl")[0] == spans[:1]
