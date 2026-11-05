@@ -274,3 +274,14 @@ def test_session_stopped_on_api_error_is_marked_failed(client, local):
     path.write_text("".join(json.dumps(r) + "\n" for r in (user, error, {"type": "user", "message": {"content": "继续"}}, reply)))
     register(local.dir, 1, "auto-err", entrypoint="sdk-cli")
     assert client.get(S, headers=ADMIN).json()["auto"][0]["failed"] is False
+
+
+def test_outbox_reorder_route(client, local):
+    """PUT /outbox/{ai}/{sid}/order 不被 /{item_id} 截走；返回新顺序，传错的报 400 类错误。"""
+    O = "/api/lingnet/admin/outbox/claude-code/q1"
+    local.node.store.pause_outbox("claude-code", "q1", True)  # 暂停：只排不发
+    ids = [client.post(O, headers=ADMIN, json={"channel": "chat", "text": t}).json()["item"]["id"] for t in "abc"]
+    body = client.put(f"{O}/order", headers=ADMIN, json={"ids": [ids[2], ids[0], ids[1]]}).json()
+    assert [item["text"] for item in body["items"]] == ["c", "a", "b"]
+    assert [item["text"] for item in client.get(O, headers=ADMIN).json()["items"]] == ["c", "a", "b"]
+    assert client.put(f"{O}/order", headers=ADMIN, json={"ids": ["nope"]}).status_code >= 400

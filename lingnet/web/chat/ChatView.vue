@@ -24,6 +24,7 @@ import { provideFeedback } from './feedback'
 import { formatChineseCompactNumber } from '../numberFormat'
 import { currentStep, formatElapsed } from './progress'
 import { ComposerDraft } from './composerDraft'
+import { useQueueDrag } from './queueDrag'
 import { queuedAt, queuedTip } from './time'
 
 /** 一个 AI 的本机对话；会话列表由外层「会话」栏管理，这里只显示 sessionId 指定的会话（null 为新会话）。
@@ -738,6 +739,8 @@ async function outboxAction(action: () => Promise<OutboxResult | { run: RunSumma
     void pullOutbox()
   }
 }
+/** 拖动调整排队顺序 */
+const queueDrag = useQueueDrag(queued, ids => outboxAction(() => api.reorderOutbox(ai, sessionId.value!, ids)))
 const resumeQueue = () => outboxAction(() => api.pauseOutbox(ai, sessionId.value!, false))
 /** 立即发送（引导）；未能发送的「重试」就是重发。 */
 function steerQueued(item: OutboxItem) {
@@ -935,7 +938,13 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
           <div class="queue-list">
-            <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
+            <div
+              v-for="item in queued" :key="item.id" class="queued"
+              :class="[item.state, { editing: editingQueued === item.id, movable: queueDrag.movable(item) && queued.length > 1, lifted: queueDrag.dragging.value === item.id }, queueDrag.side(item) && `drop-${queueDrag.side(item)}`]"
+              :draggable="queueDrag.movable(item) && queued.length > 1 && editingQueued !== item.id"
+              @dragstart="queueDrag.start($event, item)" @dragover="queueDrag.enter($event, item)"
+              @drop="queueDrag.drop($event, item)" @dragend="queueDrag.end"
+            >
               <span class="queued-state" :class="[item.state, { held: item.id === heldId || (queueHolding && item.state === 'pending') }]" :title="item.error || (item.state !== 'pending' ? '' : item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : queuedTip(item))">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : item.id === heldId ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : queuedAt(item) }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
@@ -1113,6 +1122,10 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 .queue-resume:hover { background: #e5e6eb; }
 .queued { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; }
 .queued + .queued { border-top: 1px solid #f5f6f7; }
+.queued.movable { cursor: grab; }
+.queued.lifted { opacity: .4; }
+.queued.drop-before { box-shadow: inset 0 2px 0 #409eff; }
+.queued.drop-after { box-shadow: inset 0 -2px 0 #409eff; }
 .queued.editing { height: auto; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
 .queued.failed .queued-text { cursor: text; }
 .queued-edit { flex: 1; min-width: 0; resize: vertical; font: inherit; line-height: 1.5; padding: 3px 6px; border: 1px solid #409eff; border-radius: 4px; outline: none; }

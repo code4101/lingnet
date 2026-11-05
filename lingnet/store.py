@@ -241,6 +241,9 @@ def owner_alive(owner: str) -> bool:
     return pid.isdigit() and pid_alive(int(pid))
 
 
+#: 发件箱的排序键：拖动过的按 position，旧行（position 为 0）按加入时间
+_OUTBOX_ORDER = "CASE WHEN position > 0 THEN position ELSE created_at END"
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
@@ -257,6 +260,8 @@ class Store:
                 "messages": {"owner": "TEXT NOT NULL DEFAULT ''"},
                 "web_sessions": {"folder": "TEXT NOT NULL DEFAULT ''"},
                 "chat_runs": {"options": "TEXT NOT NULL DEFAULT '{}'"},
+                # 发件箱的顺序（用户可拖动）；旧行为 0，按加入时间排
+                "outbox": {"position": "REAL NOT NULL DEFAULT 0"},
             }.items():
                 existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                 for name, declaration in fields.items():
@@ -447,7 +452,7 @@ class Store:
     def add_outbox(self, **fields: Any) -> dict[str, Any]:
         now = time.time()
         row = {"id": uuid.uuid4().hex, "request_id": uuid.uuid4().hex, "state": "pending", "created_at": now,
-               "updated_at": now, **fields}
+               "updated_at": now, "position": now, **fields}
         row = _encode_outbox(row)
         with self._connect() as db:
             db.execute(f"INSERT OR IGNORE INTO outbox ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
@@ -463,8 +468,19 @@ class Store:
         if ai is not None:
             sql, params = sql + " WHERE ai=? AND session_id=?", (ai, session_id)
         with self._connect() as db:
-            rows = db.execute(sql + " ORDER BY created_at, rowid", params).fetchall()
+            rows = db.execute(sql + f" ORDER BY {_OUTBOX_ORDER}, rowid", params).fetchall()
         return [_outbox_row(row) for row in rows]  # type: ignore[misc]
+
+    def reorder_outbox(self, item_ids: list[str]) -> None:
+        """按给出的顺序重排这几条：把它们原有的位置值重新分配，不动夹在中间的其他条，也不算编辑（不改 updated_at）。"""
+        if not item_ids:
+            return
+        with self._connect() as db:
+            marks = ", ".join("?" * len(item_ids))
+            keys = sorted(key for key, in db.execute(f"SELECT {_OUTBOX_ORDER} FROM outbox WHERE id IN ({marks})", item_ids))
+            if len(keys) != len(set(item_ids)):
+                raise LookupError("队列已经变了")
+            db.executemany("UPDATE outbox SET position=? WHERE id=?", list(zip(keys, item_ids)))
 
     def update_outbox(self, item_id: str, **fields: Any) -> None:
         fields = _encode_outbox({**fields, "updated_at": time.time()})

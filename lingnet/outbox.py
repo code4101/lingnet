@@ -165,6 +165,16 @@ class Outbox:
         self.wake()
         return self._public(self._row(ai, session_id, item_id))
 
+    def reorder(self, ai: str, session_id: str, item_ids: list[str]) -> list[dict[str, Any]]:
+        """拖动调整顺序：item_ids 是这个会话里还没发出的几条（排队、未能发送、不确定）的新顺序。"""
+        with self._lock:
+            movable = {row["id"] for row in self.store.list_outbox(ai, session_id) if row["state"] in EDITABLE}
+            if len(set(item_ids)) != len(item_ids) or not set(item_ids) <= movable:
+                raise LingnetError("队列已经变了（有的已发出或删掉），请再拖一次")
+            self.store.reorder_outbox(item_ids)
+        self.wake()
+        return self.view(ai, session_id)["items"]
+
     def remove(self, ai: str, session_id: str, item_id: str) -> None:
         with self._lock:
             self._row(ai, session_id, item_id)

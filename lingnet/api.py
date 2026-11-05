@@ -159,6 +159,11 @@ class OutboxEdit(BaseModel):
     steer: Optional[bool] = None
 
 
+class OutboxOrder(BaseModel):
+    #: 这个会话里还没发出的几条的新顺序
+    ids: list[str] = Field(max_length=500)
+
+
 class OutboxPause(BaseModel):
     paused: bool
 
@@ -1133,6 +1138,12 @@ def admin_router(node: Node, chats: dict[str, ChatBackend], service: dict[str, A
         await run_in_threadpool(outbox.pause, ai, session_id, payload.paused)
         run = None if payload.paused else await outbox.dispatch(ai, session_id)
         return {"paused": payload.paused, "run": run.summary() if run else None}
+
+    @router.put("/outbox/{ai}/{session_id}/order")
+    async def outbox_reorder(ai: str, session_id: str, payload: OutboxOrder):
+        items = await run_in_threadpool(_call, outbox.reorder, ai, session_id, payload.ids)
+        run = await outbox.dispatch(ai, session_id)
+        return {"items": items, "run": run.summary() if run else None}
 
     @router.put("/outbox/{ai}/{session_id}/{item_id}")
     async def outbox_edit(ai: str, session_id: str, item_id: str, payload: OutboxEdit):

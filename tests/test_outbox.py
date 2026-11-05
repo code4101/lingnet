@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from lingnet.errors import NotDelivered
+from lingnet.errors import LingnetError, NotDelivered
 from lingnet.outbox import Outbox, to_parts
 from lingnet.store import Store
 
@@ -387,3 +387,20 @@ def test_restart_resumes_interrupted_chat_runs(box):
     assert rows[0]["options"] == {"model": "gpt-x", "effort": "high", "resource": "combo"}
     assert store.list_outbox("codex", "s2") == []
     assert [r["text"] for r in store.list_outbox("claude-code", "s3")] == ["排着的"]
+
+
+def test_reorder_changes_send_order_without_counting_as_edit(box):
+    """拖动调整顺序：发送照新顺序；不算编辑（最后编辑时间不变）；已发出的不能拖。"""
+    for text in ("一", "二", "三"):
+        box.add("claude-code", "s1", "terminal", text, [])
+    ids = {item["text"]: item["id"] for item in box.view("claude-code", "s1")["items"]}
+    before = {item["id"]: item["updated_at"] for item in box.view("claude-code", "s1")["items"]}
+    items = box.reorder("claude-code", "s1", [ids["三"], ids["一"], ids["二"]])
+    assert [item["text"] for item in items] == ["三", "一", "二"]
+    assert all(item["updated_at"] == before[item["id"]] for item in items)
+    run(box.tick())
+    assert [parts for _, parts in box.terminals.sent] == [[{"text": "三"}]]
+    with pytest.raises(LingnetError):
+        box.reorder("claude-code", "s1", [ids["一"], ids["三"]])  # 「三」已发出
+    box.reorder("claude-code", "s1", [ids["二"], ids["一"]])
+    assert [text for text, state in states(box, "claude-code", "s1") if state == "pending"] == ["二", "一"]

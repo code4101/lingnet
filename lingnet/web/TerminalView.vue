@@ -16,6 +16,7 @@ import { provideFeedback } from './chat/feedback'
 import { currentStep, parseTerminalStatus } from './chat/progress'
 import { TerminalReadGate } from './terminalReadGate'
 import { queuedAt, queuedTip } from './chat/time'
+import { useQueueDrag } from './chat/queueDrag'
 import { TerminalSessionCache } from './terminalSessionCache'
 
 /** 终端组、自动组的一个 CC 会话：增量读会话记录；终端组（control）能发消息、按键，自动组只读。 */
@@ -281,6 +282,8 @@ async function outboxAction(action: () => Promise<unknown>) {
   await pullOutbox()
 }
 const steerItem = (item: OutboxItem) => outboxAction(() => api.editOutbox(item.ai, item.session_id, item.id, { steer: true }))
+/** 拖动调整排队顺序 */
+const queueDrag = useQueueDrag(outbox, ids => outboxAction(() => api.reorderOutbox(outbox.value[0]!.ai, outbox.value[0]!.session_id, ids)))
 const removeItem = (item: OutboxItem) => outboxAction(() => api.removeOutbox(item.ai, item.session_id, item.id))
 async function resendItem(item: OutboxItem) {
   try {
@@ -467,7 +470,13 @@ onBeforeUnmount(() => {
 
     <footer v-if="session.control" class="composer" @dragover.prevent @drop.prevent="onDrop">
       <div v-if="outbox.length" class="queue">
-        <div v-for="item in outbox" :key="item.id" class="queued" :class="item.state">
+        <div
+          v-for="item in outbox" :key="item.id" class="queued"
+          :class="[item.state, { movable: queueDrag.movable(item) && outbox.length > 1, lifted: queueDrag.dragging.value === item.id }, queueDrag.side(item) && `drop-${queueDrag.side(item)}`]"
+          :draggable="queueDrag.movable(item) && outbox.length > 1 && editingItem !== item.id"
+          @dragstart="queueDrag.start($event, item)" @dragover="queueDrag.enter($event, item)"
+          @drop="queueDrag.drop($event, item)" @dragend="queueDrag.end"
+        >
           <span class="queued-state" :class="{ held: item.id === heldId }" :title="item.error || (item.id === heldId ? '这一轮因 API 报错停下，等续流「继续」正常跑完再发' : item.state === 'pending' && !item.steer ? queuedTip(item) : '')">{{ outboxState(item) }}</span>
           <textarea
             v-if="editingItem === item.id" v-model="itemDraft" class="queued-edit" rows="3"
@@ -532,6 +541,10 @@ onBeforeUnmount(() => {
 .queued-state { flex: none; padding: 0 6px; border-radius: 4px; background: #e9ecf1; color: #606266; font-size: 12px; line-height: 20px; white-space: nowrap; }
 .queued-state.held { background: #fdf6ec; color: #e6a23c; }
 .queued.failed, .queued.uncertain { background: #fef0f0; }
+.queued.movable { cursor: grab; }
+.queued.lifted { opacity: .4; }
+.queued.drop-before { box-shadow: 0 -2px 0 #409eff; }
+.queued.drop-after { box-shadow: 0 2px 0 #409eff; }
 .queued.failed .queued-state, .queued.uncertain .queued-state { background: #fde2e2; color: #f56c6c; }
 .queued-tools { flex: none; display: flex; gap: 2px; }
 .queued-tools button { border: 0; background: none; color: #909399; font: inherit; font-size: 12px; cursor: pointer; padding: 0 4px; }

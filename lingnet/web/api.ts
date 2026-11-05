@@ -422,6 +422,8 @@ export function createApi(binding: LingnetHostBinding) {
       data(http.put<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`, change, { timeout: 30_000 })),
     resendOutbox: (ai: string, id: string, itemId: string) =>
       data(http.post<OutboxResult>(`${ADMIN}/outbox/${ai}/${id}/${itemId}/resend`, undefined, { timeout: 30_000 })),
+    reorderOutbox: (ai: string, id: string, ids: string[]) =>
+      data(http.put<{ items: OutboxItem[] }>(`${ADMIN}/outbox/${ai}/${id}/order`, { ids }, { timeout: 30_000 })),
     removeOutbox: (ai: string, id: string, itemId: string) => data(http.delete<{ ok: boolean }>(`${ADMIN}/outbox/${ai}/${id}/${itemId}`)),
     pauseOutbox: (ai: string, id: string, paused: boolean) =>
       data(http.put<{ paused: boolean; run: RunSummary | null }>(`${ADMIN}/outbox/${ai}/${id}/paused`, { paused }, { timeout: 30_000 })),
