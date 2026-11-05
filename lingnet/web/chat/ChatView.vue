@@ -109,6 +109,18 @@ async function fillSuggestion() {
   onDraftChange()
 }
 
+/** 外层往输入框追加一段文字（如读论文时引用选中的原文），接在已有内容后面。 */
+async function appendText(text: string) {
+  const editor = sender.value?.getSender()
+  if (!editor) return
+  const old = (sender.value?.getModelValue().text ?? '').replace(/\s+$/, '')
+  await editor.reset()
+  await editor.setChatNode(((old ? `${old}\n` : '') + text).split('\n').map(line => [{ type: 'Write' as const, text: line }]))
+  editor.focus('last')
+  onDraftChange()
+}
+defineExpose({ appendText })
+
 /** 下拉框按选中的文字定宽，箭头紧跟文字：中文按 12px、其他字符按 7px 估算，再加左右留白和箭头。 */
 function fitWidth(text: string) {
   const width = [...text].reduce((sum, ch) => sum + (/[\u2E80-\uFFFF]/.test(ch) ? 12 : 7), 0)
@@ -117,10 +129,10 @@ function fitWidth(text: string) {
 
 // ---------- 工作目录：底栏只显示最后一层，点开看全称、改目录 ----------
 
-/** 新会话用上次选的目录（按 AI 记住），已有会话用它原来的目录；chosenCwd 是这次在页面上改的。 */
+/** 新会话用外层指定的目录（如读论文时的论文目录），没指定就用上次选的（按 AI 记住）；已有会话用它原来的目录；chosenCwd 是这次在页面上改的。 */
 const chosenCwd = ref('')
 const workdir = computed(() => chosenCwd.value
-  || (sessionId.value ? props.cwd || props.info.cwd : readStorage(CWD_KEY) || props.info.cwd))
+  || (sessionId.value ? props.cwd || props.info.cwd : props.cwd || readStorage(CWD_KEY) || props.info.cwd))
 const workdirName = computed(() => workdir.value.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || workdir.value)
 /** Claude Code 的会话按目录存放，已有会话只能在原目录里接着聊。 */
 const cwdLocked = computed(() => !!sessionId.value && !!props.info.cwd_fixed)
@@ -135,7 +147,7 @@ function applyCwd() {
   if (!sessionId.value) writeStorage(CWD_KEY, next)
 }
 /** 发给后端的目录：只有页面上改过、或新会话用了记住的目录时才带上，其余交给后端按会话决定。 */
-const runCwd = () => chosenCwd.value || (sessionId.value ? '' : readStorage(CWD_KEY))
+const runCwd = () => chosenCwd.value || (sessionId.value ? '' : props.cwd || readStorage(CWD_KEY))
 const modeOptions = computed(() => Object.entries(props.info.permission_modes))
 
 // ---------- 模型与思考强度：选择按 AI 记住；模型不支持记住的强度时回到该模型的默认 ----------
