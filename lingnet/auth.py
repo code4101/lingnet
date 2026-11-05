@@ -58,47 +58,78 @@ class FailureLimiter:
 
 
 class HostVerifier:
-    """把请求带来的宿主登录令牌交给宿主核验（宿主接口返回 2xx 即为管理员），成功结果缓存一会儿。"""
+    """把请求带来的宿主登录令牌交给宿主核验（宿主接口返回 2xx 即为管理员）。
 
-    def __init__(self, url: str, ttl: float = 60):
-        self.url, self.ttl = url, ttl
-        self._cache: dict[str, float] = {}
+    结果三种：ok、denied（宿主明确拒绝，401/403）、unavailable（宿主重启中、超时或 5xx）。
+    宿主连不上时，近期核验通过过的令牌照常放行，免得宿主热重载那几秒把在用的页面踢下线。
+    """
+
+    def __init__(self, url: str, ttl: float = 60, grace: float = 6 * 3600):
+        self.url, self.ttl, self.grace = url, ttl, grace
+        self._verified: dict[str, float] = {}  # 令牌摘要 → 最近一次核验通过的时刻
         self._lock = threading.Lock()
 
-    def verify(self, authorization: str) -> bool:
-        if not self.url or not bearer(authorization):
-            return False
-        key = hashlib.sha256(authorization.encode()).hexdigest()
-        now = time.monotonic()
+    @staticmethod
+    def _key(authorization: str) -> str:
+        return hashlib.sha256(authorization.encode()).hexdigest()
+
+    def _verified_within(self, key: str, seconds: float) -> bool:
         with self._lock:
-            if self._cache.get(key, 0) > now:
-                return True
+            return time.monotonic() - self._verified.get(key, float("-inf")) < seconds
+
+    def cached(self, authorization: str) -> bool:
+        return bool(self.url and bearer(authorization)) and self._verified_within(self._key(authorization), self.ttl)
+
+    def verify(self, authorization: str) -> str:
+        if not self.url or not bearer(authorization):
+            return "denied"
+        key = self._key(authorization)
+        if self._verified_within(key, self.ttl):
+            return "ok"
         request = urllib.request.Request(self.url, headers={"Authorization": authorization})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 宿主在本机，不走代理
         try:
             with opener.open(request, timeout=5) as response:
-                ok = 200 <= response.status < 300
+                result = "ok" if 200 <= response.status < 300 else "unavailable"
+        except urllib.error.HTTPError as error:
+            result = "denied" if error.code in (401, 403) else "unavailable"
         except (urllib.error.URLError, OSError, ValueError):
-            ok = False
-        if ok:
-            with self._lock:
-                self._cache = {k: v for k, v in self._cache.items() if v > now}
-                self._cache[key] = now + self.ttl
-        return ok
+            result = "unavailable"
+        now = time.monotonic()
+        with self._lock:
+            if result == "ok":
+                self._verified = {k: v for k, v in self._verified.items() if now - v < self.grace}
+                self._verified[key] = now
+            elif result == "denied":
+                self._verified.pop(key, None)
+        if result == "unavailable" and self._verified_within(key, self.grace):
+            return "ok"
+        return result
 
 
 def admin_guard(admin_token, verifier: HostVerifier | None, limiter: FailureLimiter):
-    """管理接口的依赖：本机管理口令（lna_…）或宿主核验通过的登录令牌。"""
+    """管理接口的依赖：本机管理口令（lna_…）或宿主核验通过的登录令牌。
+
+    只有带了凭据却被否决才计入失败次数；没带凭据、宿主暂时连不上都不算（后者回 503，页面不会当成登录失效）。
+    """
 
     def guard(request: Request):
-        source = client_key(request)
-        limiter.check(source)
         authorization = request.headers.get("authorization", "")
         token = bearer(authorization)
+        if not token:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要宿主管理员登录或灵网管理口令",
+                                headers={"WWW-Authenticate": "Bearer"})
+        if verifier and verifier.cached(authorization):
+            return
+        source = client_key(request)
+        limiter.check(source)
         if token.startswith("lna_") and hmac.compare_digest(token.encode(), admin_token().encode()):
             return
-        if verifier and verifier.verify(authorization):
+        result = verifier.verify(authorization) if verifier else "denied"
+        if result == "ok":
             return
+        if result == "unavailable":
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "宿主正在重启，暂时无法核验登录，请稍候重试")
         limiter.record(source)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要宿主管理员登录或灵网管理口令",
                             headers={"WWW-Authenticate": "Bearer"})

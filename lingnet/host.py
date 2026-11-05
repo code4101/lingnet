@@ -84,9 +84,9 @@ class ServiceHost(Host):
         self.info = read_host_info(self.directory)
         self.name = self.info.get("name") or "lingnet"
         self.limiter = FailureLimiter()
-        verifier = HostVerifier(self.info["auth_url"]) if self.info.get("auth_url") else None
+        self.verifier = HostVerifier(self.info["auth_url"]) if self.info.get("auth_url") else None
         store = ConfigStore(self.directory)
-        self._guard = admin_guard(store.admin_token, verifier, self.limiter)
+        self._guard = admin_guard(store.admin_token, self.verifier, self.limiter)
 
     def data_dir(self) -> Path:
         return self.directory.parent

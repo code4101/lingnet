@@ -82,3 +82,25 @@ def test_terminal_input_endpoint_retries_do_not_write_twice(service, tmp_path, m
     for _ in range(3):
         assert client.post('/api/lingnet/admin/terminals/session/input', headers=admin, json=payload).status_code == 200
     assert len(calls) == 1
+
+
+def test_host_restart_does_not_log_out_or_rate_limit(tmp_path):
+    """宿主热重载那几秒连不上：用过的登录令牌照常放行，新令牌回 503（页面不当成登录失效），都不计失败次数。"""
+    server = HTTPServer(("127.0.0.1", 0), FakeHostAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (tmp_path / "host.json").write_text(json.dumps({"name": "TestHost", "auth_url": f"http://127.0.0.1:{server.server_port}/check",
+                                                    "node_defaults": {"cwd": str(tmp_path)}}))
+    service = Service(tmp_path)
+    host = service.lingnet.node.host
+    host.limiter.per_source = 2
+    client = TestClient(service.app)
+    login = {"Authorization": "Bearer host-admin"}
+    assert client.get("/api/lingnet/admin/node", headers=login).status_code == 200
+    server.shutdown()
+    server.server_close()
+    host.verifier.ttl = 0  # 让短缓存过期，逼它真去问宿主
+    for _ in range(5):
+        assert client.get("/api/lingnet/admin/node", headers=login).status_code == 200
+        assert client.get("/api/lingnet/admin/node", headers={"Authorization": "Bearer new"}).status_code == 503
+        assert client.get("/api/lingnet/admin/node").status_code == 401
+    assert client.get("/api/lingnet/admin/node", headers=login).status_code == 200
