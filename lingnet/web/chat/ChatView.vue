@@ -139,10 +139,13 @@ const quoteBlock = () => quotes.value.map(q => [
 defineExpose({ appendText, addQuote })
 
 /** 下拉框按选中的文字定宽，箭头紧跟文字：中文按 12px、其他字符按 7px 估算，再加左右留白和箭头。 */
-function fitWidth(text: string) {
+/** 下拉框按文字定宽；arrow 为假时不留箭头的位置（底栏只在最后的强度后面留一个箭头，同 Codex） */
+function fitWidth(text: string, arrow = true) {
   const width = [...text].reduce((sum, ch) => sum + (/[\u2E80-\uFFFF]/.test(ch) ? 12 : 7), 0)
-  return { width: `${width + 34}px` }
+  return { width: `${width + (arrow ? 34 : 18)}px` }
 }
+/** 不用审批、完全访问这类权限标成橙色提醒（同 Codex 的「完全访问」） */
+const DANGER_MODES = new Set(['bypassPermissions', 'danger-full-access'])
 
 // ---------- 工作目录：底栏只显示最后一层，点开看全称、改目录 ----------
 
@@ -1015,7 +1018,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
         >
           <template #prefix>
             <el-button size="small" class="attach" title="添加图片或文件" @click="fileInput?.click()">＋</el-button>
-            <el-select :model-value="permissionMode" size="small" class="mode" :style="fitWidth(info.permission_modes[permissionMode] ?? '')" @update:model-value="changeMode">
+            <el-select :model-value="permissionMode" size="small" class="mode" :class="{ danger: DANGER_MODES.has(permissionMode) }" :style="fitWidth(info.permission_modes[permissionMode] ?? '', false)" @update:model-value="changeMode">
               <el-option v-for="[mode, label] in modeOptions" :key="mode" :value="mode" :label="label" />
             </el-select>
             <el-popover :visible="cwdOpen" placement="top-start" :width="420" @update:visible="(v: boolean) => !v && applyCwd()">
@@ -1035,7 +1038,7 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
                 v-if="channels.length" :channels="channels" :resource="resource" :auto="autoChannels[model] ?? ''" :model="model" :labels="modelLabels"
                 @pick="pickChannel"
               />
-              <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model)" title="模型" @update:model-value="changeModel">
+              <el-select v-else :model-value="model" size="small" class="model" :style="fitWidth(currentModel?.label ?? model, false)" title="模型" @update:model-value="changeModel">
                 <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.label" />
               </el-select>
               <el-select
@@ -1096,6 +1099,9 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
 /* 放不下时按 权限→供应→目录→强度→模型 的顺序截短（composerShrink，悬停看全称），都截到最窄仍放不下才整组换行；发送键贴底，不在两行中间悬着 */
 .model-picks > :deep(.channel) { flex: 0 1 auto; min-width: 0; }
 .mode, .effort, .model { overflow: hidden; }
+/* 同 Codex：权限、供应/模型不画下拉箭头，只在最后的思考强度后面留一个；悬停照样有浅灰底，看得出能点 */
+.composer .mode :deep(.el-select__suffix), .composer .model :deep(.el-select__suffix), .composer :deep(.channel .caret) { display: none; }
+.composer .mode.danger :deep(.el-select__selected-item) { color: #e6772e; }
 .composer :deep(.elx-x-sender__updown-action-list) { align-items: flex-end; }
 /* 下拉框去掉边框，平时只是一段灰字，悬停或打开时浅灰底。 */
 .composer :deep(.el-select__wrapper) { min-height: 28px; padding: 0 8px; border-radius: 14px; background: transparent; box-shadow: none; }
