@@ -340,6 +340,7 @@ class ClaudeRun(Run):
                 error = f"{type(exc).__name__}: {exc}"
             if error is None:
                 return
+            self.light = "red"  # 报错停着：续流「继续」或接替跑完前，队列不往下发
             if self._progressed:
                 failures = 0
             retry_max = self._setting("chat_retry_max", RETRY_MAX)
@@ -400,6 +401,8 @@ class ClaudeRun(Run):
         （同一会话 resume）；正常结束返回 None。"""
         self._progressed = False
         self._accepting = True
+        if self.light == "red":
+            self.light = "yellow"  # 续流接着跑了
         transient_message = None
         try:
             # 渠道按 AI 搭配「应用」里的灵网会话 cc：会话里没选模型就用那里的模型
@@ -446,6 +449,12 @@ class ClaudeRun(Run):
                             # 中途 API 报错：交给 execute 发送一次带原因的重试事件。
                             return reason
                         transient_message = None
+                    if isinstance(message, ResultMessage) and not self.interrupted and self.session_id and (
+                            transient_message or ((message.result or "").lstrip().startswith("API Error")
+                                                  and transient_error((message.result or "")[:200]))):
+                        # 报错后 CC 也会出一个不带出错标记的结果（正文就是「API Error: 499 …」）：不算这一轮跑完，
+                        # 不 settle（不亮绿灯、不放行队列），交给 execute 续流。
+                        return transient_message or message.result
                     self.handle(message)
                     if suggesting:
                         if isinstance(message, dict) and message.get("type") == "prompt_suggestion":

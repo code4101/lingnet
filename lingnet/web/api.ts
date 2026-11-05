@@ -156,7 +156,7 @@ export interface OutboxItem {
   id: string; ai: string; session_id: string; channel: 'terminal' | 'chat'; text: string; attachments: OutboxAttachment[]
   steer: boolean; state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain'; error: string; created_at: number; sent_at: number
 }
-/** failed_turn：终端会话这一轮因 API 报错停下，排队的等续流「继续」跑完再发；holding：灵网更新等着重启，本机对话排队的重启后再发。 */
+/** failed_turn：这一轮因 API 报错停下（终端会话看会话记录，网页会话看红灯），排队的等续流「继续」跑完再发；holding：灵网更新等着重启，本机对话排队的重启后再发。 */
 export interface OutboxView { items: OutboxItem[]; paused: boolean; failed_turn?: boolean; holding?: boolean }
 /** 改动发件箱后立刻派发一次：开起了新的一轮本机对话就带回 run，页面直接接上。 */
 export interface OutboxResult { item?: OutboxItem; run: RunSummary | null }

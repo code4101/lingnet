@@ -89,14 +89,20 @@ class Outbox:
         self._last_sent: dict[str, float] = {}
         #: 为了「引导」而打断的那一轮（Codex）：它停下不算手动停止，不暂停队列
         self.forced_runs: set[str] = set()
+        #: 已因红灯结束暂停过队列的轮次（每轮只暂停一次，人点「继续」后不再反复暂停）
+        self.red_runs: set[str] = set()
 
     # ---------- 页面操作 ----------
 
     def view(self, ai: str, session_id: str) -> dict[str, Any]:
-        """failed_turn：终端会话这一轮因 API 报错停下，排队的要等续流接着跑完才发。"""
+        """failed_turn：这一轮因 API 报错停下（终端会话看会话记录，网页会话看红灯），排队的要等续流接着跑完才发。"""
         rows = self.store.list_outbox(ai, session_id)
-        failed = any(row["channel"] == "terminal" and row["state"] == "pending" for row in rows) \
-            and self.terminals.turn_failed(session_id)
+        pending = [row for row in rows if row["state"] == "pending"]
+        chat = self.chats.get(ai)
+        failed = (any(row["channel"] == "terminal" for row in pending) and self.terminals.turn_failed(session_id)) \
+            or (any(row["channel"] == "chat" for row in pending) and chat is not None and any(
+                run.light == "red" and not run.done and (run.session_id == session_id or getattr(run, "replaces", None) == session_id)
+                for run in chat.runs.values()))
         return {"items": [self._public(row) for row in rows],
                 "paused": self.store.outbox_paused(ai, session_id), "failed_turn": failed, "holding": self.holding()}
 
@@ -352,9 +358,15 @@ class Outbox:
         if chat is None:
             return None
         # 正在接替这个会话的一轮（新会话还没拿到 id）也算占着它：排队的等接替跑完、转到新会话再发
-        runs = [run for run in chat.runs.values() if not run.done
-                and (run.session_id == sid or getattr(run, "replaces", None) == sid)]
-        busy = next((run for run in runs if run.busy), None)
+        mine = [run for run in chat.runs.values() if run.session_id == sid or getattr(run, "replaces", None) == sid]
+        runs = [run for run in mine if not run.done]
+        # 信号灯：只有这个会话所有没结束的轮次都是绿灯（正常出了结果）才往下发；黄灯在跑、红灯报错停着等续流
+        busy = next((run for run in runs if run.light != "green"), None)
+        # 红灯结束（续流、接替都没成）：队列暂停在原位，等人看过后点「继续」
+        for run in mine:
+            if run.done and run.light == "red" and run.id not in self.red_runs:
+                self.red_runs.add(run.id)
+                self.pause(ai, sid, True)
         if not busy and self.holding():
             return None
         pending = sorted([row for row in rows if row["state"] == "pending"], key=lambda row: not row["steer"])

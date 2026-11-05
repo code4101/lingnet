@@ -51,6 +51,11 @@ class FakeRun:
     def __init__(self, backend, prompt, sid, steerable):
         self.id, self.prompt, self.session_id, self.steerable = f"r{len(backend.runs)}", prompt, sid, steerable
         self.done, self.busy, self.events, self.steers = False, True, [], []
+        self.red = False  # 因 API 报错停着
+
+    @property
+    def light(self):
+        return "red" if self.red else "yellow" if self.busy else "green"
 
     def emit(self, event):
         self.events.append(event)
@@ -304,3 +309,24 @@ def test_pause_after_manual_stop(box):
 def test_parts_put_images_where_tags_are():
     assert to_parts("看 [Image #1] 这里", [{"tag": "[Image #1]", "path": "/a.png"}]) == [
         {"text": "看 "}, {"path": "/a.png"}, {"text": " 这里"}]
+
+
+def test_chat_red_light_holds_queue(box):
+    """网页会话报错停着（红灯）：进程空闲也不发下一条；续流跑完转绿才发；红灯结束则暂停队列。"""
+    chat = box.chats["codex"]
+    box.add("codex", "r1", "chat", "一", [])
+    first = run(box.dispatch("codex", "r1"))
+    box.add("codex", "r1", "chat", "二", [])
+    first.busy, first.red = False, True  # API 499，CC 出了个结果、进程空闲
+    assert run(box.dispatch("codex", "r1")) is None
+    assert box.view("codex", "r1")["failed_turn"]
+    first.red = False  # 「继续」正常跑完
+    second = run(box.dispatch("codex", "r1"))
+    assert second.prompt == "二" and not box.view("codex", "r1")["failed_turn"]
+    box.add("codex", "r1", "chat", "三", [])
+    second.done, second.busy, second.red = True, False, True  # 续流、接替都没成
+    assert run(box.dispatch("codex", "r1")) is None
+    assert box.view("codex", "r1")["paused"]
+    box.pause("codex", "r1", False)  # 人看过后点「继续」：不再反复暂停
+    third = run(box.dispatch("codex", "r1"))
+    assert third.prompt == "三" and len(chat.runs) == 3

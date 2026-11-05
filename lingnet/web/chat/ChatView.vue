@@ -523,10 +523,12 @@ function onDrop(event: DragEvent) {
 const queued = ref<OutboxItem[]>([])
 const queuePaused = ref(false)
 const queueHolding = ref(false)
+/** 红灯：这一轮因 API 报错停着，排队的等续流「继续」或接替跑完再发 */
+const queueFailedTurn = ref(false)
 let outboxTicket = 0
 async function pullOutbox() {
   const id = sessionId.value
-  if (!id) { queued.value = []; queuePaused.value = false; return }
+  if (!id) { queued.value = []; queuePaused.value = false; queueFailedTurn.value = false; return }
   const ticket = ++outboxTicket
   try {
     const view = await api.outbox(ai, id)
@@ -534,6 +536,7 @@ async function pullOutbox() {
     queued.value = view.items
     queuePaused.value = view.paused
     queueHolding.value = !!view.holding
+    queueFailedTurn.value = !!view.failed_turn
     // 发件箱在后台开起了下一轮：接上它（从头读事件，第一条就是发的那条消息）
     if (!run.value && !starting.value) {
       const active = (await api.listRuns(ai)).find(r => r.session_id === id && !r.done)
@@ -893,12 +896,12 @@ onBeforeUnmount(() => { controller?.abort(); clearInterval(clock); clearInterval
         <input ref="fileInput" type="file" multiple hidden @change="onPickFiles" />
         <div v-if="queued.length" class="queue">
           <div v-if="queuePaused && !running" class="queue-paused">
-            <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '已停止这一轮，队列已暂停' }}</span>
+            <span>{{ queued.some(item => item.state === 'failed') ? '有消息未能发送，队列已暂停' : '这一轮没正常跑完，队列已暂停' }}</span>
             <button class="queue-resume" @click="resumeQueue">继续</button>
           </div>
           <div class="queue-list">
             <div v-for="item in queued" :key="item.id" class="queued" :class="[item.state, { editing: editingQueued === item.id }]">
-              <span class="queued-state" :class="[item.state, { held: queueHolding && item.state === 'pending' }]" :title="item.error || (queueHolding && item.state === 'pending' ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
+              <span class="queued-state" :class="[item.state, { held: (queueHolding || queueFailedTurn) && item.state === 'pending' && !item.steer }]" :title="item.error || (item.state !== 'pending' ? '' : queueFailedTurn ? '这一轮因 API 报错停下，等续流「继续」或接替正常跑完再发' : queueHolding ? '灵网更新完要重启，重启会打断正在跑的一轮，所以这条等重启后再发' : '')">{{ item.state === 'sending' ? '正在发送…' : item.state === 'failed' ? '未能发送' : queuePaused ? '已暂停' : queueFailedTurn && !item.steer ? '报错停下，等继续' : queueHolding ? '更新中，重启后发' : '排队中' }}</span>
               <textarea
                 v-if="editingQueued === item.id" v-model="queuedDraft" class="queued-edit" rows="3"
                 :ref="(el: unknown) => (el as HTMLTextAreaElement | null)?.focus()"

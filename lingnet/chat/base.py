@@ -81,6 +81,10 @@ class Run(ABC):
         self.auto_rounds = 0
         #: 这一轮已出结果，进程只是在等收尾消息（如「猜你下一句」）：对页面和会话已算空闲，新一轮来了就直接结束它。
         self.settled = False
+        #: 队列信号灯，发件箱只在绿灯时给这个会话发下一条：
+        #: yellow 正在跑；red 因 API 报错停着（等续流「继续」、接替新会话，或已放弃）；green 这一轮正常出了结果或正常结束。
+        #: 只看显式的灯，不从「空闲」「出过结果」去猜：报错时 CC 也会出一个结果、进程也会空闲。
+        self.light = "yellow"
         self.started_at = int(time.time() * 1000)
         self.events: list[dict[str, Any]] = []
         self.done = False
@@ -132,6 +136,8 @@ class Run(ABC):
             for future in self.pending.values():
                 if not future.done():
                     future.set_result({"allow": False, "message": "运行已结束"})
+            if self.light == "yellow":  # 没出过结果就结束了（Codex、手动停止、普通报错）：照旧放行队列
+                self.light = "green"
             self.done = True
             self.finished_at = time.time()
             store = getattr(self.backend.node, "store", None)
@@ -180,6 +186,7 @@ class Run(ABC):
         """这一轮已出结果：告诉页面可以当作结束了（停止转圈、发排队的消息），之后的收尾消息照常推送。"""
         if not self.settled:
             self.settled = True
+            self.light = "green"
             self.emit({"type": "settled", "session_id": self.session_id})
 
     def summary(self) -> dict[str, Any]:
