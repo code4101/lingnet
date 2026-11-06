@@ -7,7 +7,7 @@ import { timeTicks, type Tick } from './timeTicks'
  *  每条提问在它的位置画一段、长短按气泡高度折算；当前读到的那条加深。悬停看提问和回复开头，点一下跳过去。
  *  和 StickyPrompt 一样按 .user-bubble 认提问；竖轴挂在页面最外层、按消息区的位置固定在它右缘，盖在滚动条上面，不占版面。
  *  触屏没有悬停：点一段直接跳过去，同时把这条提问的预览亮一会儿；热区加宽好点中。
- *  轴上同时画时间刻度（timeTicks.ts）：换天一道深色横线伸出轴外，空间够时再画浅色整点短线，天刻度旁标日期。 */
+ *  轴上同时画时间刻度（timeTicks.ts）：换天一道深色横线伸出轴外，空间够时再画浅色整点短线，悬停刻度才显示日期、时间。 */
 const props = defineProps<{ scroller?: HTMLElement }>()
 
 /** stamp：提问的时间（气泡上的 data-ts，格式同消息旁的时间） */
@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
       <div
         v-for="(t, i) in ticks" :key="`t${t.ts}`" class="tick" :class="{ day: t.day, hot: i === tickHover }" :style="{ top: `${t.y}px` }"
         @pointerenter="tickHover = i" @pointerleave="tickHover = -1" @pointerup="tapTick(i, $event)"
-      ><i /><span v-if="t.day || i === tickHover" class="label">{{ t.label }}</span></div>
+      ><i /><span v-if="i === tickHover" class="label">{{ t.label }}</span></div>
       <button
         v-for="(m, i) in marks" :key="i" type="button" class="mark" :class="{ on: i === current, hot: i === hover }"
         :style="hit(m)" :aria-label="m.prompt" @mouseenter="enter(i)" @focus="enter(i)" @pointerup="tap(i, $event)" @click="jump(i)"
