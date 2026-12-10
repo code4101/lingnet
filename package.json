@@ -1,0 +1,57 @@
+{
+  "name": "lingnet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first AI conversation and multi-device collaboration workspace.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/code4101/lingnet.git"
+  },
+  "homepage": "https://github.com/code4101/lingnet#readme",
+  "bugs": {
+    "url": "https://github.com/code4101/lingnet/issues"
+  },
+  "type": "module",
+  "bin": { "lingnet": "bin/lingnet.js" },
+  "files": ["bin", "dist", "server", "src", "host-preview.js", "index.html", "README.md"],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5182 --strictPort",
+    "server": "node --experimental-strip-types server/main.ts",
+    "check:concurrency": "node scripts/concurrency-check.mjs",
+    "recovery": "node server/recovery-cli.ts",
+    "peer": "node server/peer-cli.ts",
+    "parity:audit": "node scripts/parity-audit.ts",
+    "build": "node server/main.ts --check-imports && tsc --noEmit && vite build",
+    "build:standalone": "node scripts/build-standalone.ts",
+    "pack:smoke": "node scripts/smoke-package.ts",
+    "prepack": "node scripts/build-standalone.ts",
+    "test": "node --test tests/*.test.ts",
+    "test:iterm2": "node scripts/smoke-iterm2.ts",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "echarts": "^6.0.0",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "yazl": "3.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/yazl": "3.3.1",
+    "@vitejs/plugin-react": "^5.1.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1"
+  }
+}

@@ -1,0 +1,82 @@
+.sticky-prompt { position: sticky; top: 0; height: 0; z-index: 5; }
+.sticky-prompt button {
+  position: absolute; inset-inline: calc(-1 * var(--conversation-inset));
+  display: flex; align-items: flex-start; gap: 8px; padding: 6px 16px; border: 0;
+  border-bottom: 1px solid #ebeef5; background: rgb(244 244 245 / .96); backdrop-filter: blur(4px);
+  color: #303133; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer;
+}
+.sticky-prompt button:hover { background: #ebedf0; }
+.sticky-prompt button > span:first-child { flex: none; color: #909399; }
+.sticky-prompt button > span:last-child { min-width: 0; white-space: pre-wrap; }
+.sticky-prompt button > span:last-child, .prompt-rail-preview div, .prompt-rail-preview p {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+/* 只比正文和滚动条高一层；工具面板、弹层、对话框要能盖住它。 */
+.prompt-rail { position: fixed; z-index: 1; width: 8px; pointer-events: none; }
+.prompt-rail button {
+  position: absolute; display: flex; align-items: center; padding: 0; border: 0;
+  background: none; pointer-events: auto; touch-action: none;
+}
+.prompt-rail-mark { right: 0; width: 8px; cursor: pointer; z-index: 2; }
+.prompt-rail-mark i { width: 100%; min-height: 2px; border-radius: 1px; background: #b3d4fc; pointer-events: none; }
+.prompt-rail-mark[data-preview=true] i { background: #79bbff; }
+.prompt-rail-mark[aria-current=true] i { background: #409eff; }
+.prompt-rail-mark[data-auto-read-only] i { background: #f7e3a8; }
+.prompt-rail-mark[data-auto-read-only][data-preview=true] i { background: #efd08a; }
+.prompt-rail-mark[data-auto-read-only][aria-current=true] i { background: #d9b45c; }
+.prompt-rail-mark[data-watched] i { background: #f0c04a; }
+.prompt-rail-mark[data-watched][data-preview=true] i { background: #e6a23c; }
+.prompt-rail-mark[data-watched][aria-current=true] i { background: #c78a12; }
+.prompt-rail-day { right: 0; width: 20px; height: 18px; transform: translateY(-50%); z-index: 1; }
+.prompt-rail-day i { margin-left: auto; width: 20px; height: 2px; border-radius: 1px; background: #606266; pointer-events: none; }
+.prompt-rail.has-branches .prompt-rail-day i { width: 8px; }
+.prompt-rail-day span, .prompt-rail-preview {
+  position: absolute; transform: translateY(-50%); border: 1px solid #e4e7ed; background: #fff;
+  box-shadow: 0 4px 16px rgb(0 0 0 / .08); pointer-events: none;
+}
+.prompt-rail-day span {
+  right: 26px; top: 50%; padding: 2px 6px; border-radius: 3px; border: 0; background: rgb(255 255 255 / .85);
+  box-shadow: 0 1px 4px rgb(0 0 0 / .12); font-variant-numeric: tabular-nums;
+  color: #303133; white-space: nowrap; font-size: 11px; line-height: 15px;
+}
+.prompt-rail-preview {
+  right: 16px; width: min(360px, 60vw); padding: 8px 12px; border-radius: 10px;
+  color: #303133; font-size: 13px; line-height: 20px;
+}
+.prompt-rail-preview div { font-weight: 600; }
+.prompt-rail-preview time { margin-right: 6px; color: #909399; font-weight: 400; font-variant-numeric: tabular-nums; }
+.prompt-rail-preview .prompt-rail-watched {
+  display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 3px;
+  background: #fdf3d7; color: #9a6a00; font-size: 11px; font-weight: 600;
+}
+.prompt-rail-preview .prompt-rail-auto-read {
+  display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 3px;
+  background: #fdf8e8; color: #9a7a2e; font-size: 11px; font-weight: 600;
+}
+.prompt-rail-preview p { margin: 4px 0 0; color: #909399; -webkit-line-clamp: 3; }
+@media (hover: none) {
+  .prompt-rail-mark { width: 16px; left: -8px; justify-content: flex-end; }
+  .prompt-rail-mark i { width: 6px; }
+  .prompt-rail-day { width: 40px; }
+  .prompt-rail-preview { right: 22px; width: min(300px, 70vw); }
+}
+
+/* 分支树占用滚动条左侧的车道，主提问线仍贴着滚动条。 */
+.prompt-rail-branch-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.prompt-rail-branch-lines path {
+  fill: none; stroke: #c8b6e8; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
+}
+.prompt-rail-branch-lines path[data-draft] { stroke-dasharray: 3 2; stroke: #c9c9cf; }
+.prompt-rail-branch {
+  position: absolute; width: 12px; height: 12px; padding: 0; border: 0; background: none;
+  cursor: pointer; z-index: 3; touch-action: manipulation;
+}
+.prompt-rail-branch i {
+  display: block; width: 7px; height: 7px; margin: 2.5px; border-radius: 50%;
+  border: 1.5px solid #9d7cc9; background: #fff; box-sizing: border-box; pointer-events: none;
+}
+.prompt-rail-branch[data-draft] i { border-style: dashed; border-color: #a8a8b0; }
+.prompt-rail-branch[data-missing] i { border-color: #c0c4cc; background: #f4f4f5; }
+.prompt-rail-branch:hover i, .prompt-rail-branch:focus-visible i { background: #9d7cc9; }
+.prompt-rail-branch[data-draft]:hover i, .prompt-rail-branch[data-draft]:focus-visible i { background: #d9d9de; }
+.prompt-rail-branch-preview div { color: #7b5aa6; }

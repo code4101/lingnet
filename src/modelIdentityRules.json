@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "native_free_namespace": "opencode",
+  "prefix": "^(?:gpt|o[0-9]|codex|chatgpt|chat-latest|claude|deepseek|qwen|qwq|gemini|gemma|glm|chatglm|kimi|moonshot|minimax|abab|grok|doubao|llama|mistral|mimo|nemotron|longcat|big-pickle|beam|flint|iceman|inkling)",
+  "routing_suffixes": [":batch", ":nitro", ":floor", ":exacto"]
+}

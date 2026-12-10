@@ -1,0 +1,54 @@
+/* 对齐一代 ToolCard / ToolGroup：一行灰字，点开后在浅灰圆角框里看命令和输出 */
+.execution-process { min-width: 0; color: #8a8f99; font-size: 13px; }
+.execution-heading { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 2px 0; color: inherit; font: inherit; text-align: start; }
+button.execution-heading:hover, button.execution-heading:focus-visible { color: #4b5058; }
+.execution-heading svg, .execution-label { flex: none; }
+.execution-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.execution-heading > svg:last-child { opacity: 0; }
+button.execution-heading:is(:hover,:focus-visible,[aria-expanded=true]) > svg:last-child { opacity: 1; }
+button.execution-heading[aria-expanded=true] > svg:last-child { transform: rotate(90deg); }
+.execution-body { display: grid; min-width: 0; gap: 2px; }
+.execution-body[hidden], .execution-details[hidden] { display: none; }
+.execution-nested { margin-inline-start: 20px; margin-block: 2px; }
+.execution-tool { min-width: 0; }
+.execution-tool:is([data-state=failed],[data-state=denied]) .execution-label { color: #d4645f; }
+.execution-tool[data-state=running] .execution-label { animation: execution-breathe 1.4s ease-in-out infinite; }
+@keyframes execution-breathe { 50% { opacity: .45; } }
+.execution-details { margin: 4px 0 6px 20px; border-radius: 8px; background: #f6f7f9; overflow: hidden; }
+.execution-details section { margin: 0; }
+.execution-details pre { margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  color: #3c4048; font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; }
+.execution-details section + section { border-top: 1px solid #eceef2; }
+.execution-details .execution-output pre { color: #6b707a; }
+.execution-tool:is([data-state=failed],[data-state=denied]) .execution-output { background: #fdf3f3; }
+.execution-tool:is([data-state=failed],[data-state=denied]) .execution-output pre,
+.execution-details [role=alert] { color: #c45656; }
+.execution-details :is(small, [role=status], [role=alert]) { display: block; margin: 0; padding: 2px 12px 6px; font-size: 12px; }
+/* 对齐一代 TranscriptProcess：一轮结束后折叠成「用时 …」一行，下边一条分隔线 */
+.execution-process, .execution-steps { display: flex; flex-direction: column; gap: 2px; }
+.execution-steps[hidden] { display: none; }
+.execution-fold { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 0 8px; border-bottom: 1px solid #ebeef5;
+  color: #909399; font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
+.execution-fold-label { flex: none; }
+.execution-fold .execution-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.execution-fold:hover, .execution-fold:focus-visible { color: #606266; }
+.execution-fold[aria-expanded=true] > svg { transform: rotate(90deg); }
+/* 一轮的过程记录：思考、正文与工具按发生顺序排列；结束后整体折叠。 */
+.turn-trace-body[hidden] { display: none; }
+.trace-text { min-width: 0; }
+/* 进行中的正文是正在输出的答复，用正文排版，避免看起来像被折叠成过程摘要。 */
+.trace-text.live { color: #303133; font-size: 14px; line-height: 1.7; }
+.trace-thinking-head { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: none;
+  color: #909399; font: inherit; font-size: 13px; text-align: start; }
+.trace-thinking-head:hover, .trace-thinking-head:focus-visible { color: #606266; }
+.trace-thinking-head[aria-expanded=true] > svg { transform: rotate(90deg); }
+.trace-thinking-head .live { animation: execution-breathe 1.4s ease-in-out infinite; }
+.trace-thinking-body { margin-top: 4px; padding: 2px 0 2px 12px; border-left: 2px solid #ebeef5; color: #909399;
+  font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+/* 进行中的思考可能很长，默认只露出几行并跟随最新内容，避免整段推理把人往下推。 */
+.trace-thinking-body.live { max-height: 11em; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+@media (hover: none) {
+  button.execution-heading { min-height: 32px; }
+  button.execution-heading > svg:last-child { opacity: 1; }
+}

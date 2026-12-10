@@ -1,0 +1,245 @@
+.codex-quota-page {
+  --quota-panel-width: 420px;
+  --quota-panel-max-width: calc(var(--quota-panel-width) * 2 + 18px);
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 32px 28px 48px;
+  background: #fff;
+  color: #1f2937;
+}
+
+.codex-quota-page h2 { margin: 0; }
+.codex-quota-page h2 { font-size: 13px; font-weight: 600; }
+.codex-quota-page a { text-decoration: none; }
+.codex-quota-page a:hover { text-decoration: underline; }
+.codex-quota-page button:disabled { cursor: not-allowed; }
+
+.codex-quota-page p[role="alert"] { color: #a63339; }
+
+.codex-quota-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  max-width: var(--quota-panel-max-width);
+  align-items: start;
+}
+
+.codex-quota-toolbar {
+  display: flex;
+  justify-content: flex-start;
+  max-width: var(--quota-panel-max-width);
+  margin: 0 0 12px;
+}
+
+.codex-quota-config-button {
+  padding: 4px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #475569;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.codex-quota-config-button[aria-pressed="true"] {
+  border-color: #334155;
+  background: #334155;
+  color: #fff;
+}
+
+.codex-quota-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--quota-panel-width);
+  padding: 8px 18px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: #fff;
+  box-sizing: border-box;
+  scroll-margin-block-start: 10px;
+}
+
+.codex-quota-panel.is-dragging { opacity: .6; border-style: dashed; }
+
+/* Borders only mark draggable cards while configuring; normal reading mode
+   keeps the page clean and relies on headings to separate subjects. */
+.codex-quota-grid.is-configuring .codex-quota-panel { border-color: #e9eef4; }
+
+/* A subject owns one row; its parts unfold as columns so mixed owners such as
+   OpenAI (account quota + API credits) stay compact instead of stacking. */
+.codex-quota-panel[data-quota-card="openai"] { max-width: var(--quota-panel-max-width); }
+
+.codex-quota-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+.codex-quota-columns > .codex-quota-subsection { margin-top: 0; }
+.codex-quota-columns > .codex-quota-subsection + .codex-quota-subsection {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.codex-quota-subsection { margin-top: 14px; }
+.codex-quota-subsection + .codex-quota-subsection {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f5;
+}
+
+.codex-quota-subheading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.codex-quota-subheading h3 { margin: 0; font: inherit; }
+
+.codex-quota-subheading a { color: #475569; }
+
+.codex-quota-subheading > .codex-quota-values,
+.codex-quota-subheading > .codex-quota-tooltip {
+  margin-inline-start: auto;
+  margin-inline-end: 12px;
+}
+
+.codex-quota-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.codex-quota-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+  margin-inline-end: 12px;
+}
+
+.codex-quota-grip {
+  flex: none;
+  color: #d3dce6;
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: -2px;
+  cursor: grab;
+  user-select: none;
+}
+
+.codex-quota-panel:hover .codex-quota-grip { color: #94a3b8; }
+
+.codex-quota-order-error {
+  margin: 0 0 12px;
+  color: #a63339;
+  font-size: 12px;
+}
+
+.codex-quota-empty {
+  margin: 0 0 12px;
+  max-width: var(--quota-panel-width);
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.codex-quota-heading h2 a { color: #334155; }
+.codex-quota-status-link {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.codex-quota-visible {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #64748b;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.codex-quota-visible input {
+  margin: 0;
+  accent-color: #334155;
+}
+
+.codex-quota-panel p {
+  margin: 10px 0 0;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.codex-quota-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.codex-quota-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 13px; }
+.codex-quota-row > span:first-child { color: #64748b; }
+.codex-quota-values { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.codex-quota-value, .codex-quota-balance {
+  color: #475569;
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.codex-quota-window { margin-inline-end: 4px; color: #94a3b8; }
+.codex-quota-window.is-pace-hidden { color: #334155; }
+.codex-quota-value[aria-pressed] { cursor: pointer; }
+.codex-quota-value[data-level="low"] { color: #dc2626; }
+.codex-quota-value[data-level="warn"] { color: #b45309; }
+.codex-quota-value[data-level="stale"] { color: #a8b3c2; }
+
+.codex-quota-tooltip { position: relative; display: inline-flex; }
+.codex-quota-balance, .codex-quota-status-dot, button.codex-quota-value {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  line-height: inherit;
+}
+
+.codex-quota-status-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: #dc6868;
+}
+
+.codex-quota-status-dot.is-warning { color: #d99a32; }
+.codex-quota-status-dot > span { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.codex-quota-tooltip-text {
+  position: absolute;
+  z-index: 5;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 115px));
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: #303133;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.codex-quota-tooltip-line { display: block; }
+
+.codex-quota-row .codex-quota-tooltip-text,
+.codex-quota-heading .codex-quota-tooltip-text,
+.codex-quota-subheading .codex-quota-tooltip-text { inset-inline: auto 0; }
+.codex-quota-chart { margin-top: 8px; }
+.codex-quota-plot { height: 140px; min-width: 0; width: 100%; }
+.codex-quota-daily { height: 236px; margin-top: 8px; min-width: 0; width: 100%; }
